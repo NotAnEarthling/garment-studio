@@ -121,15 +121,16 @@ pub(crate) fn macro_mix(m: &Model, p: &Macro) -> MacroMix {
     }
     // Brustform (örtliche MakeHuman-Ziele), nur beim weiblichen Anteil
     let female = 1.0 - p.gender.clamp(0.0, 1.0);
-    for (name, v) in [
-        ("breast-point-decr", p.breast_round),
-        ("breast-volume-vert-down", p.breast_teardrop),
+    // Rund wirkt in voller Stärke, darüber entstehen Dellen; die Tropfenform wirkt schwach
+    // und bleibt bis zum Doppelten glatt.
+    for (name, v, gain) in [
+        ("breast-point-decr", p.breast_round, 1.0),
+        ("breast-volume-vert-down", p.breast_teardrop, 2.0),
     ] {
-        // Die Ziele wirken schwach; bis zum Doppelten bleibt die Form glatt.
         add(
             &mut mix.fixed,
             name.to_string(),
-            2.0 * v.clamp(0.0, 1.0) * female,
+            gain * v.clamp(0.0, 1.0) * female,
         );
     }
     mix

@@ -51,9 +51,10 @@ pub const HAIR_TONES: [(&str, [u8; 3]); 7] = [
     ("Grau", [158, 156, 150]),
 ];
 
-/// Voreinstellung der Brustform (runder und tropfenförmiger als die Rohdaten).
-pub const BREAST_ROUND: f32 = 1.0;
-pub const BREAST_TEARDROP: f32 = 0.25;
+/// Voreinstellung der Brustform: die Rohdaten sind schon rund, sobald die Warze
+/// weggeformt ist; dazu leicht birnenförmig.
+pub const BREAST_ROUND: f32 = 0.0;
+pub const BREAST_TEARDROP: f32 = 0.15;
 
 /// Einstellungen einer Figur.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1057,7 +1058,7 @@ fn uncovered(m: &Model) -> Vec<bool> {
         .collect()
 }
 
-/// Glättet die Brustwarzen unter dem aufgemalten Oberteil weg (der Stoff überspannt sie).
+/// Formt die Brustwarzen weg (mit und ohne aufgemalte Unterwäsche; die Brust soll rund sein).
 /// Warze und Hof sind im MakeHuman-Netz deutlich feiner vermascht als die übrige Brust;
 /// diese Stelle wird je Seite gesucht und mit Laplace-Glättung zu einer glatten Haut
 /// zwischen ihrem Rand eingeebnet. Die Gesamtform kommt aus den MakeHuman-Zielen (siehe
@@ -1069,9 +1070,7 @@ fn soften_breasts(
     heads: &[Vec3],
     tails: &[Vec3],
 ) {
-    if !params.underwear {
-        return;
-    }
+    // auch ohne Unterwäsche: die Brust soll rund sein, ohne Warze
     let uw = Underwear::new(params, m, pos, heads, tails);
     let Some(top) = uw.top else {
         return;

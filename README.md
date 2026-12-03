@@ -55,8 +55,8 @@ Fenster **Datei → Menschenfigur anpassen …**:
 
 - **Grundfiguren:** Frau (Gr. 38 und 44), Mann (Gr. 50 und 56), Kind (Gr. 146).
 - **Körperbau:** weiblich–männlich, Alter (11 bis 90 Jahre), Muskeln, Körperfett, Brust
-  (Volumen, Festigkeit, Form: rund und Tropfenform; voreingestellt rund und leicht
-  birnenförmig).
+  (Volumen, Festigkeit, Form: flacher und Tropfenform; voreingestellt rund und leicht
+  birnenförmig, ohne Brustwarzen).
 - **16 Maße in cm:** Körpergröße, Brust, Unterbrust, Taille, Hüfte, Hals, Schulterbreite,
   Rückenlänge, Armlänge, Oberarm, Handgelenk, Schrittlänge, Oberschenkel, Knie, Wade, Knöchel.
   Ein festgelegtes Maß wird eingepasst (Umfänge wie mit dem Maßband als konvexe Hülle des
@@ -66,7 +66,7 @@ Fenster **Datei → Menschenfigur anpassen …**:
 - **Aussehen:** Hautfarben mit weicher Lichtstreuung und Umgebungsverdeckung, Augen mit Iris,
   aufgemalter Kurzhaarschnitt (abschaltbar, Haarfarbe wählbar), Augenbrauen und Lippen,
   aufgemalte Unterwäsche (abschaltbar). Der Körper wird einmal glatt unterteilt
-  (Loop-Unterteilung), unter dem Oberteil sind die Brustwarzen weggeformt.
+  (Loop-Unterteilung).
 - **Skelett:** 53 Knochen mit den Namen des MPFB-Rigs „game_engine“ (wie in SaddleQuest). Die
   gewählte Pose ist die Bindehaltung im GLB-Export.
 - **Kollision:** Abstandsfeld aus dem Körpernetz, wie bei der Puppe.
@@ -80,7 +80,7 @@ Fenster **Datei → Menschenfigur anpassen …**:
 | --- |
 | ![Gesichter](docs/bilder/avatar-haar.png) |
 
-| Brustform: oben Rohdaten, unten Voreinstellung (rund, leicht tropfenförmig), je ohne und mit Unterwäsche |
+| Brustform in der Voreinstellung (rund, leicht birnenförmig), ohne und mit Unterwäsche |
 | --- |
 | ![Brustform](docs/bilder/avatar-brust.png) |
 

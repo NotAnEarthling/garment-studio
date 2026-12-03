@@ -190,8 +190,8 @@ impl AvatarPanel {
         if p.gender < 0.99 {
             ui.add(egui::Slider::new(&mut p.cup, 0.0..=1.0).text("Brustvolumen"));
             ui.add(egui::Slider::new(&mut p.firmness, 0.0..=1.0).text("Brustfestigkeit"));
-            ui.add(egui::Slider::new(&mut p.breast_round, 0.0..=1.0).text("Brust rund"))
-                .on_hover_text("0 = spitzer, 1 = runder");
+            ui.add(egui::Slider::new(&mut p.breast_round, 0.0..=1.0).text("Brust flacher"))
+                .on_hover_text("flacher und breiter auslaufend");
             ui.add(egui::Slider::new(&mut p.breast_teardrop, 0.0..=1.0).text("Brust Tropfenform"))
                 .on_hover_text("Volumen nach unten verlagert (birnenförmig)");
         }

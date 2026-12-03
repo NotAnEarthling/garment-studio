@@ -272,8 +272,8 @@ fn haar_brauen_und_lippen_sind_aufgemalt() {
 }
 
 #[test]
-fn brustwarzen_verschwinden_unter_dem_oberteil() {
-    // vorderster Punkt um die Brustwarze mit und ohne Unterwäsche
+fn brustwarzen_sind_weggeformt() {
+    // vorderster Punkt um die Brustwarze mit und ohne Unterwäsche: beide Male geglättet
     let front = |underwear: bool| {
         let mut p = HumanParams::preset(Figure::Woman);
         p.underwear = underwear;
@@ -289,6 +289,5 @@ fn brustwarzen_verschwinden_unter_dem_oberteil() {
     };
     let (bare, covered) = (front(false), front(true));
     println!("vorn ohne {bare:?}, mit Oberteil {covered:?}");
-    assert!(bare.z - covered.z > 0.002);
-    assert!(bare.z - covered.z < 0.012);
+    assert!((bare.z - covered.z).abs() < 0.0005);
 }
