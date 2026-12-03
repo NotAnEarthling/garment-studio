@@ -108,6 +108,7 @@ fn piece(
         internal_shapes: vec![],
         state: PieceState::Active,
         seam_allowance: 10.0,
+        layer: 0,
     }
 }
 
@@ -192,6 +193,7 @@ pub fn tshirt_project() -> Project {
         sim: default_sim(),
         pins: vec![],
         grading: None,
+        trims: Default::default(),
     }
 }
 
@@ -342,5 +344,214 @@ pub fn rectangle_piece(id: &str, name: &str, w: f64, h: f64, x: f64, y: f64) -> 
         internal_shapes: vec![],
         state: PieceState::Active,
         seam_allowance: 0.0,
+        layer: 0,
     }
+}
+
+/// Vorderteil des T-Shirts in zwei Hälften, die sich um `overlap` mm über die
+/// vordere Mitte hinaus erstrecken. Die Hälfte auf der −x-Seite heißt „rechts“
+/// (rechte Körperseite), Kanten: 0 Saum, 1 vordere Kante, 2 Halsloch,
+/// 3 Schulter, 4 Armloch, 5 Seite. Die linke Hälfte: 0 Saum, 1 Seite,
+/// 2 Armloch, 3 Schulter, 4 Halsloch, 5 vordere Kante (von oben nach unten).
+fn split_front(p: &mut Project, overlap: f64, neck_drop: f64) {
+    let Some(i) = p.piece_index("front") else {
+        return;
+    };
+    let front = p.pieces.remove(i);
+    let neck = 690.0 - neck_drop;
+    let right = Piece {
+        outline: vec![
+            Op::corner(-270.0, 0.0),
+            Op::corner(overlap, 0.0),
+            Op::corner(overlap, neck).with_out([-30.0, 0.0]),
+            Op::corner(-75.0, 690.0).with_in([0.0, -0.6 * neck_drop]),
+            Op::corner(-190.0, 650.0).with_out([-8.0, -85.0]),
+            Op::corner(-270.0, 450.0).with_in([55.0, 15.0]),
+        ],
+        id: "frontR".into(),
+        name: "Vorderteil rechts".into(),
+        sheet: front.sheet.map(|s| [s[0] - 40.0, s[1]]),
+        ..front.clone()
+    };
+    let left = Piece {
+        outline: vec![
+            Op::corner(-overlap, 0.0),
+            Op::corner(270.0, 0.0),
+            Op::corner(270.0, 450.0).with_out([-55.0, 15.0]),
+            Op::corner(190.0, 650.0).with_in([8.0, -85.0]),
+            Op::corner(75.0, 690.0).with_out([0.0, -0.6 * neck_drop]),
+            Op::corner(-overlap, neck).with_in([30.0, 0.0]),
+        ],
+        id: "frontL".into(),
+        name: "Vorderteil links".into(),
+        sheet: front.sheet.map(|s| [s[0] + 40.0, s[1]]),
+        ..front
+    };
+    p.pieces.insert(i, left);
+    p.pieces.insert(i, right);
+    // Kanten des alten Vorderteils auf die Hälften verteilen
+    let map = |e: usize| match e {
+        1 => Some(("frontL", 1)),
+        2 => Some(("frontL", 2)),
+        3 => Some(("frontL", 3)),
+        6 => Some(("frontR", 3)),
+        7 => Some(("frontR", 4)),
+        8 => Some(("frontR", 5)),
+        _ => None,
+    };
+    for s in &mut p.seams {
+        for side in s.a.iter_mut().chain(s.b.iter_mut()) {
+            if side.piece_id == "front"
+                && let Some((id, e)) = map(side.edge)
+            {
+                side.piece_id = id.into();
+                side.edge = e;
+            }
+        }
+    }
+}
+
+/// Hemd mit Knopfleiste: zwei Vorderteile aus Popeline, die sich um 36 mm
+/// überlappen, fünf Knöpfe rechts, zugeknöpfte Knopflöcher links (oben),
+/// Steppnähte an Knopfleiste und Saum.
+pub fn shirt_project() -> Project {
+    use crate::trims::{Button, Buttonhole, Topstitch};
+    let mut p = tshirt_project();
+    p.name = "Hemd mit Knopfleiste".into();
+    split_front(&mut p, 18.0, 70.0);
+    for pc in &mut p.pieces {
+        pc.fabric_id = "poplin".into();
+        if pc.id == "frontL" {
+            // die Hälfte mit den Knopflöchern liegt oben
+            pc.placement.distance = 6.0;
+            pc.layer = 1;
+        }
+    }
+    let ys = [110.0, 220.0, 330.0, 440.0, 550.0];
+    for (k, y) in ys.iter().enumerate() {
+        let b = format!("knopf{}", k + 1);
+        p.trims.buttons.push(Button::new(&b, "frontR", [0.0, *y]));
+        let mut h = Buttonhole::new(&format!("knopfloch{}", k + 1), "frontL", [0.0, *y]);
+        h.angle = 90.0;
+        h.button = Some(b);
+        p.trims.buttonholes.push(h);
+    }
+    let mut stitch = |id: &str, piece: &str, edge: usize, inset: f64, rows: u32, gap: f64| {
+        let mut t = Topstitch::new(id, SeamSide::whole(piece, edge));
+        t.inset = inset;
+        t.rows = rows;
+        t.row_gap = gap;
+        t.color = [250, 250, 246];
+        p.trims.topstitches.push(t);
+    };
+    stitch("stepp-leiste", "frontL", 5, 3.0, 2, 30.0);
+    stitch("stepp-saum-l", "frontL", 0, 10.0, 1, 6.0);
+    stitch("stepp-saum-r", "frontR", 0, 10.0, 1, 6.0);
+    stitch("stepp-saum-h", "back", 0, 10.0, 1, 6.0);
+    p
+}
+
+/// Sweatjacke mit Reißverschluss vorn: zwei Vorderteile, die an der vorderen
+/// Mitte aneinanderstoßen, dazwischen ein teilbarer Reißverschluss.
+pub fn jacket_project() -> Project {
+    use crate::trims::{Topstitch, Zipper};
+    let mut p = tshirt_project();
+    p.name = "Jacke mit Reißverschluss".into();
+    split_front(&mut p, 0.0, 70.0);
+    for pc in &mut p.pieces {
+        pc.fabric_id = "fleece".into();
+    }
+    // beide Seiten von unten nach oben
+    let mut z = Zipper::new(
+        "reissverschluss",
+        SeamSide::whole("frontR", 1),
+        SeamSide {
+            piece_id: "frontL".into(),
+            edge: 5,
+            from: 1.0,
+            to: 0.0,
+        },
+        SeamDirection::Same,
+    );
+    z.width = 6.0;
+    p.trims.zippers.push(z);
+    for (id, piece, edge) in [
+        ("stepp-rv-r", "frontR", 1),
+        ("stepp-rv-l", "frontL", 5),
+        ("stepp-saum-r", "frontR", 0),
+        ("stepp-saum-l", "frontL", 0),
+        ("stepp-saum-h", "back", 0),
+    ] {
+        let mut t = Topstitch::new(id, SeamSide::whole(piece, edge));
+        t.inset = if id.contains("rv") { 8.0 } else { 15.0 };
+        t.rows = if id.contains("saum") { 2 } else { 1 };
+        t.row_gap = 6.0;
+        t.color = [60, 62, 70];
+        p.trims.topstitches.push(t);
+    }
+    p
+}
+
+/// Rock mit verdecktem Reißverschluss in der linken Seitennaht (obere 18 cm),
+/// Steppnähten am Bund und am Saum.
+pub fn skirt_zipper_project() -> Project {
+    use crate::trims::{Topstitch, Zipper};
+    let mut p = skirt_project();
+    p.name = "Rock mit Reißverschluss".into();
+    // Seitennaht „side-r“: Vorderteil Kante 3 läuft vom Bund (0) zum Saum (1),
+    // Rückenteil Kante 1 vom Saum (0) zum Bund (1). Oben 18 cm Reißverschluss.
+    let edge = crate::geometry::edge_length(&p.piece("front").unwrap().outline, 3);
+    let z = (180.0 / edge).clamp(0.05, 0.8);
+    if let Some(s) = p.seams.iter_mut().find(|s| s.id == "side-r") {
+        s.a = vec![SeamSide {
+            piece_id: "front".into(),
+            edge: 3,
+            from: z,
+            to: 1.0,
+        }];
+        s.b = vec![SeamSide {
+            piece_id: "back".into(),
+            edge: 1,
+            from: 0.0,
+            to: 1.0 - z,
+        }];
+    }
+    // schließt von unten nach oben
+    let mut z = Zipper::new(
+        "reissverschluss",
+        SeamSide {
+            piece_id: "front".into(),
+            edge: 3,
+            from: z,
+            to: 0.0,
+        },
+        SeamSide {
+            piece_id: "back".into(),
+            edge: 1,
+            from: 1.0 - z,
+            to: 1.0,
+        },
+        SeamDirection::Same,
+    );
+    z.teeth_color = [30, 32, 38];
+    z.tape_color = [30, 32, 38];
+    z.metal = false;
+    z.width = 4.0;
+    z.closed = 1.0;
+    p.trims.zippers.push(z);
+    for (id, piece, edge, inset, rows) in [
+        ("stepp-saum-v", "front", 0, 12.0, 2),
+        ("stepp-saum-h", "back", 0, 12.0, 2),
+        ("stepp-bund-o", "band", 2, 4.0, 1),
+        ("stepp-bund-u", "band", 0, 4.0, 1),
+    ] {
+        let mut t = Topstitch::new(id, SeamSide::whole(piece, edge));
+        t.inset = inset;
+        t.rows = rows;
+        t.row_gap = 6.0;
+        t.color = [214, 150, 60];
+        t.thread = 1.0;
+        p.trims.topstitches.push(t);
+    }
+    p
 }

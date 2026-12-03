@@ -175,6 +175,13 @@ pub struct Piece {
     /// für Zeichnung und Ausgabe, die Simulation rechnet mit der Nählinie.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub seam_allowance: f64,
+    /// Lage: Teile mit höherer Lage liegen außen (Knopfleiste, Tasche, Jacke über Hemd).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub layer: u32,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -468,6 +475,9 @@ pub struct Project {
     /// Größensatz; ohne ihn gibt es nur die gezeichnete Größe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grading: Option<crate::grading::Grading>,
+    /// Steppnähte, Knöpfe, Knopflöcher, Reißverschlüsse.
+    #[serde(default, skip_serializing_if = "crate::trims::Trims::is_empty")]
+    pub trims: crate::trims::Trims,
 }
 
 impl Project {
@@ -488,6 +498,7 @@ impl Project {
                 !self.pieces.iter().any(|p| &p.id == id)
                     && !self.seams.iter().any(|s| &s.id == id)
                     && !self.pins.iter().any(|s| &s.id == id)
+                    && !self.trims.contains(id)
                     && !self.pieces.iter().any(|p| {
                         p.internal_lines.iter().any(|l| &l.id == id)
                             || p.internal_shapes.iter().any(|l| &l.id == id)

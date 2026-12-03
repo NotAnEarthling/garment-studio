@@ -1,0 +1,384 @@
+//! Zubehör: Steppnähte, Knöpfe, Knopflöcher und Reißverschlüsse.
+//!
+//! Alles liegt in den 2D-Koordinaten der Schnittteile (mm). Steppnähte und
+//! Reißverschlüsse sitzen auf Konturkanten (wie Nahtabschnitte), Knöpfe und
+//! Knopflöcher an einer Stelle im Teil. Ein Knopfloch kann einem Knopf
+//! zugeordnet sein: Dann ist das Kleidungsstück an dieser Stelle zugeknöpft.
+
+use crate::geometry::{P2, edge_table_default, point_at_fraction};
+use crate::types::{Piece, SeamDirection, SeamSide, Vec2};
+use serde::{Deserialize, Serialize};
+
+/// Farbe als sRGB.
+pub type Rgb = [u8; 3];
+
+/// Steppnaht (Ziernaht) parallel zu einer Kante.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Topstitch {
+    pub id: String,
+    /// Kantenabschnitt, an dem die Naht entlangläuft
+    pub side: SeamSide,
+    /// Abstand der ersten Reihe zur Kante (mm)
+    pub inset: f64,
+    /// Anzahl paralleler Reihen (1 bis 3)
+    pub rows: u32,
+    /// Abstand zwischen den Reihen (mm)
+    pub row_gap: f64,
+    /// Stichlänge (mm)
+    pub stitch_length: f64,
+    /// Fadenstärke (sichtbare Breite eines Stichs, mm)
+    pub thread: f64,
+    pub color: Rgb,
+}
+
+impl Topstitch {
+    pub fn new(id: &str, side: SeamSide) -> Self {
+        Self {
+            id: id.into(),
+            side,
+            inset: 6.0,
+            rows: 1,
+            row_gap: 6.0,
+            stitch_length: 3.0,
+            thread: 0.8,
+            color: [235, 200, 120],
+        }
+    }
+}
+
+/// Form eines Knopfs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ButtonStyle {
+    /// Flacher Knopf mit vier Löchern
+    #[default]
+    FourHole,
+    /// Flacher Knopf mit zwei Löchern
+    TwoHole,
+    /// Gewölbter Knopf mit Öse auf der Rückseite
+    Shank,
+    /// Druckknopf / Jeansknopf aus Metall
+    Snap,
+}
+
+impl ButtonStyle {
+    pub const ALL: [ButtonStyle; 4] = [Self::FourHole, Self::TwoHole, Self::Shank, Self::Snap];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FourHole => "Vier Löcher",
+            Self::TwoHole => "Zwei Löcher",
+            Self::Shank => "Ösenknopf",
+            Self::Snap => "Metallknopf",
+        }
+    }
+    pub fn is_metal(self) -> bool {
+        self == Self::Snap
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Button {
+    pub id: String,
+    pub piece_id: String,
+    /// Mitte im Teil (mm)
+    pub at: Vec2,
+    /// Durchmesser (mm)
+    pub diameter: f64,
+    /// Höhe (mm)
+    pub thickness: f64,
+    #[serde(default)]
+    pub style: ButtonStyle,
+    pub color: Rgb,
+    /// Gewicht (g); geht in die Masse des Stoffs unter dem Knopf ein
+    pub weight: f64,
+}
+
+impl Button {
+    pub fn new(id: &str, piece_id: &str, at: Vec2) -> Self {
+        Self {
+            id: id.into(),
+            piece_id: piece_id.into(),
+            at,
+            diameter: 14.0,
+            thickness: 2.6,
+            style: ButtonStyle::FourHole,
+            color: [240, 236, 226],
+            weight: 0.6,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Buttonhole {
+    pub id: String,
+    pub piece_id: String,
+    /// Mitte im Teil (mm)
+    pub at: Vec2,
+    /// Richtung in Grad (0 = waagerecht im Teil)
+    pub angle: f64,
+    /// Länge des Schlitzes (mm)
+    pub length: f64,
+    /// Fadenfarbe der Umrandung
+    pub color: Rgb,
+    /// Zugeknöpft mit diesem Knopf
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<String>,
+}
+
+impl Buttonhole {
+    pub fn new(id: &str, piece_id: &str, at: Vec2) -> Self {
+        Self {
+            id: id.into(),
+            piece_id: piece_id.into(),
+            at,
+            angle: 0.0,
+            length: 17.0,
+            color: [240, 236, 226],
+            button: None,
+        }
+    }
+}
+
+/// Reißverschluss zwischen zwei Kantenabschnitten. Er schließt von Anfang
+/// (`from`) zum Ende (`to`) beider Seiten; `closed` sagt, wie weit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Zipper {
+    pub id: String,
+    pub a: SeamSide,
+    pub b: SeamSide,
+    pub direction: SeamDirection,
+    /// Anteil, der geschlossen ist (0 = offen, 1 = ganz zu)
+    pub closed: f64,
+    /// Breite der verzahnten Kette (mm), etwa 5 für eine Jacke
+    pub width: f64,
+    pub teeth_color: Rgb,
+    pub tape_color: Rgb,
+    /// Metallzähne (glänzend) statt Kunststoff
+    #[serde(default)]
+    pub metal: bool,
+    /// Gewicht je Meter (g)
+    pub weight: f64,
+}
+
+impl Zipper {
+    pub fn new(id: &str, a: SeamSide, b: SeamSide, direction: SeamDirection) -> Self {
+        Self {
+            id: id.into(),
+            a,
+            b,
+            direction,
+            closed: 1.0,
+            width: 5.0,
+            teeth_color: [190, 192, 198],
+            tape_color: [40, 42, 48],
+            metal: true,
+            weight: 25.0,
+        }
+    }
+    pub fn sides(&self) -> [&SeamSide; 2] {
+        [&self.a, &self.b]
+    }
+}
+
+/// Alles Zubehör eines Projekts.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Trims {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub topstitches: Vec<Topstitch>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttons: Vec<Button>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buttonholes: Vec<Buttonhole>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zippers: Vec<Zipper>,
+}
+
+impl Trims {
+    pub fn is_empty(&self) -> bool {
+        self.topstitches.is_empty()
+            && self.buttons.is_empty()
+            && self.buttonholes.is_empty()
+            && self.zippers.is_empty()
+    }
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.topstitches
+            .iter()
+            .map(|x| x.id.as_str())
+            .chain(self.buttons.iter().map(|x| x.id.as_str()))
+            .chain(self.buttonholes.iter().map(|x| x.id.as_str()))
+            .chain(self.zippers.iter().map(|x| x.id.as_str()))
+    }
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids().any(|x| x == id)
+    }
+    pub fn button(&self, id: &str) -> Option<&Button> {
+        self.buttons.iter().find(|b| b.id == id)
+    }
+    /// Entfernt alles, was an einem Teil hängt.
+    pub fn remove_piece(&mut self, piece_id: &str) {
+        self.topstitches.retain(|t| t.side.piece_id != piece_id);
+        self.buttons.retain(|b| b.piece_id != piece_id);
+        self.buttonholes.retain(|b| b.piece_id != piece_id);
+        self.zippers
+            .retain(|z| z.a.piece_id != piece_id && z.b.piece_id != piece_id);
+        self.unlink_missing();
+    }
+    /// Entfernt ein Teil des Zubehörs nach Kennung.
+    pub fn remove(&mut self, id: &str) -> bool {
+        let before = self.ids().count();
+        self.topstitches.retain(|t| t.id != id);
+        self.buttons.retain(|b| b.id != id);
+        self.buttonholes.retain(|b| b.id != id);
+        self.zippers.retain(|z| z.id != id);
+        self.unlink_missing();
+        self.ids().count() != before
+    }
+    /// Knopflöcher, deren Knopf fehlt, sind wieder offen.
+    fn unlink_missing(&mut self) {
+        let buttons: Vec<String> = self.buttons.iter().map(|b| b.id.clone()).collect();
+        for h in &mut self.buttonholes {
+            if h.button.as_ref().is_some_and(|b| !buttons.contains(b)) {
+                h.button = None;
+            }
+        }
+    }
+    /// Verschiebt Knöpfe und Knopflöcher eines Teils (etwa beim Spiegeln).
+    pub fn map_points(&mut self, piece_id: &str, f: impl Fn(Vec2) -> Vec2) {
+        for b in self.buttons.iter_mut().filter(|b| b.piece_id == piece_id) {
+            b.at = f(b.at);
+        }
+        for h in self.buttonholes.iter_mut().filter(|b| b.piece_id == piece_id) {
+            let tip = [
+                h.at[0] + h.angle.to_radians().cos(),
+                h.at[1] + h.angle.to_radians().sin(),
+            ];
+            let (a, t) = (f(h.at), f(tip));
+            h.at = a;
+            h.angle = (t[1] - a[1]).atan2(t[0] - a[0]).to_degrees();
+        }
+    }
+}
+
+/// Punkte eines Kantenabschnitts, in Richtung `from` → `to`, etwa alle `step` mm.
+pub fn side_polyline(piece: &Piece, side: &SeamSide, step: f64) -> Vec<P2> {
+    if side.edge >= piece.outline.len() {
+        return vec![];
+    }
+    let t = edge_table_default(&piece.outline, side.edge);
+    let len = t.length * (side.to - side.from).abs();
+    let n = ((len / step.max(0.1)).ceil() as usize).clamp(1, 4000);
+    (0..=n)
+        .map(|k| point_at_fraction(&t, side.from + (side.to - side.from) * k as f64 / n as f64))
+        .collect()
+}
+
+/// Innennormale (zum Teil hin) einer Kante gegen den Uhrzeigersinn an Punkt `k`.
+pub fn inward(poly: &[P2], k: usize, reversed: bool) -> P2 {
+    let m = poly.len();
+    let (a, b) = if k == 0 {
+        (poly[0], poly[1])
+    } else if k == m - 1 {
+        (poly[m - 2], poly[m - 1])
+    } else {
+        (poly[k - 1], poly[k + 1])
+    };
+    let d = [b[0] - a[0], b[1] - a[1]];
+    let l = d[0].hypot(d[1]).max(1e-12);
+    // Kontur gegen den Uhrzeigersinn: innen liegt links der Laufrichtung
+    let n = [-d[1] / l, d[0] / l];
+    if reversed { [-n[0], -n[1]] } else { n }
+}
+
+/// Polylinie parallel zu `poly` im Abstand `d` nach innen (Kontur gegen den
+/// Uhrzeigersinn; `reversed`, wenn `poly` gegen die Konturrichtung läuft).
+pub fn inset_polyline(poly: &[P2], d: f64, reversed: bool) -> Vec<P2> {
+    if poly.len() < 2 {
+        return poly.to_vec();
+    }
+    (0..poly.len())
+        .map(|k| {
+            let n = inward(poly, k, reversed);
+            [poly[k][0] + n[0] * d, poly[k][1] + n[1] * d]
+        })
+        .collect()
+}
+
+/// Kürzt eine Polylinie an beiden Enden um `a` bzw. `b` mm.
+pub fn trim_polyline(poly: &[P2], a: f64, b: f64) -> Vec<P2> {
+    let len: f64 = poly
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .sum();
+    if len <= a + b + 1e-6 {
+        return vec![];
+    }
+    resample_between(poly, a, len - b)
+}
+
+/// Abschnitt einer Polylinie zwischen den Bogenlängen `s0` und `s1`.
+fn resample_between(poly: &[P2], s0: f64, s1: f64) -> Vec<P2> {
+    let mut out = Vec::new();
+    let mut acc = 0.0;
+    for w in poly.windows(2) {
+        let l = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        let (lo, hi) = (acc, acc + l);
+        if hi >= s0 && lo <= s1 && l > 0.0 {
+            let ta = ((s0 - lo) / l).clamp(0.0, 1.0);
+            let tb = ((s1 - lo) / l).clamp(0.0, 1.0);
+            let at = |t: f64| [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t];
+            if out.is_empty() {
+                out.push(at(ta));
+            }
+            out.push(at(tb));
+        }
+        acc = hi;
+    }
+    out
+}
+
+/// Die Reihen einer Steppnaht im Teil (mm). Liegt der Abschnitt an einer
+/// Ecke, beginnt die Reihe um ihren Abstand später, damit sich Steppnähte
+/// benachbarter Kanten in der Ecke treffen.
+pub fn topstitch_rows(piece: &Piece, t: &Topstitch) -> Vec<Vec<P2>> {
+    let base = side_polyline(piece, &t.side, 2.0);
+    if base.len() < 2 {
+        return vec![];
+    }
+    let reversed = t.side.from > t.side.to;
+    let at_corner = |f: f64| !(1e-6..=1.0 - 1e-6).contains(&f);
+    (0..t.rows.clamp(1, 3))
+        .filter_map(|r| {
+            let d = t.inset + t.row_gap * r as f64;
+            let row = inset_polyline(&base, d, reversed);
+            let a = if at_corner(t.side.from) { d } else { 0.0 };
+            let b = if at_corner(t.side.to) { d } else { 0.0 };
+            let row = trim_polyline(&row, a, b);
+            (row.len() >= 2).then_some(row)
+        })
+        .collect()
+}
+
+/// Einzelne Stiche einer Reihe: Anfang und Ende je Stich. Zwischen zwei
+/// Stichen bleibt ein Viertel der Stichlänge frei.
+pub fn stitches(row: &[P2], stitch_length: f64) -> Vec<[P2; 2]> {
+    let len: f64 = row
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .sum();
+    let pitch = stitch_length.max(0.5);
+    let n = (len / pitch).round().max(1.0) as usize;
+    let pitch = len / n as f64;
+    (0..n)
+        .filter_map(|k| {
+            let s0 = k as f64 * pitch + pitch * 0.125;
+            let s1 = s0 + pitch * 0.75;
+            let seg = resample_between(row, s0, s1);
+            (seg.len() >= 2).then(|| [seg[0], *seg.last().unwrap()])
+        })
+        .collect()
+}

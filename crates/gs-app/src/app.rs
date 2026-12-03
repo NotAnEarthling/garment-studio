@@ -1022,6 +1022,7 @@ impl eframe::App for GarmentApp {
                         && sim.structure == structure_key(&project) =>
                 {
                     sim.sync_fixed(&project, &self.ctx);
+                    sim.sync_trims(&project, &self.ctx, &self.renderer);
                     self.built_revision = Some(self.history.revision());
                 }
                 _ => {

@@ -114,7 +114,7 @@ pub fn layout_uvs(mesh: &GarmentMesh, padding_mm: f64) -> Vec<[f32; 2]> {
 pub fn finalize_geometry(mesh: &GarmentMesh, pos: &[[f32; 4]]) -> (Vec<Vec3>, Vec<Vec3>) {
     let n = mesh.vertex_count();
     let mut positions: Vec<Vec3> = pos.iter().take(n).map(|p| Vec3::from_slice(p)).collect();
-    let (members, offsets) = weld_groups(&mesh.seam_pairs, n);
+    let (members, offsets) = weld_groups(&mesh.weld_pairs(), n);
     let group_avg = |arr: &mut Vec<Vec3>| {
         for g in offsets.windows(2) {
             let ms = &members[g[0] as usize..g[1] as usize];

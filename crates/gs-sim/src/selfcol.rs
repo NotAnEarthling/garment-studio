@@ -30,6 +30,13 @@ pub fn self_active(sew: f32) -> bool {
     sew <= 0.3
 }
 
+/// Hat das Projekt Teile in verschiedenen Lagen? Dann stoßen diese Lagen schon
+/// während des Nähens aneinander, damit die obere außen bleibt.
+pub fn has_layers(setup: &SimSetup) -> bool {
+    let first = setup.contact.first().map_or(0.0, |c| c[3]);
+    setup.contact.iter().any(|c| c[3] != first)
+}
+
 /// Raster und Ausnahmen für die Selbstkollision, aus der Ruhelage berechnet.
 #[derive(Clone, Debug, Default)]
 pub struct SelfSetup {
@@ -132,7 +139,14 @@ impl SelfGrid {
 }
 
 /// Ein Durchgang Selbstkollision auf der CPU.
-pub fn self_collide(setup: &SimSetup, grid: &mut SelfGrid, x: &mut [[f32; 4]], prev: &[[f32; 4]]) {
+/// `layers_only`: nur Punkte und Dreiecke verschiedener Lagen (während des Nähens).
+pub fn self_collide(
+    setup: &SimSetup,
+    grid: &mut SelfGrid,
+    x: &mut [[f32; 4]],
+    prev: &[[f32; 4]],
+    layers_only: bool,
+) {
     let s = &setup.self_col;
     if s.cell <= 0.0 {
         return;
@@ -152,7 +166,7 @@ pub fn self_collide(setup: &SimSetup, grid: &mut SelfGrid, x: &mut [[f32; 4]], p
     let xs: &[[f32; 4]] = x;
     let body = |(i, out): (usize, &mut [f32; 4])| {
         *out = xs[i];
-        let d = vertex_push(i, xs, prev, setup, count, slots, mask);
+        let d = vertex_push(i, xs, prev, setup, count, slots, mask, layers_only);
         out[0] += d.x;
         out[1] += d.y;
         out[2] += d.z;
@@ -185,6 +199,7 @@ fn vertex_push(
     count: &[u32],
     slots: &[u32],
     mask: u32,
+    layers_only: bool,
 ) -> Vec3 {
     let s = &setup.self_col;
     let wi = x[i][3];
@@ -206,7 +221,7 @@ fn vertex_push(
         let used = (count[h] as usize).min(SLOTS);
         for k in 0..used {
             let t = setup.triangles[slots[h * SLOTS + k] as usize];
-            if let Some(push) = tri_push(i, xi, pi, t, x, prev, setup) {
+            if let Some(push) = tri_push(i, xi, pi, t, x, prev, setup, layers_only) {
                 sum += push;
                 hits += 1;
             }
@@ -228,8 +243,13 @@ fn tri_push(
     x: &[[f32; 4]],
     prev: &[[f32; 4]],
     setup: &SimSetup,
+    layers_only: bool,
 ) -> Option<Vec3> {
     let s = &setup.self_col;
+    let (my_layer, tri_layer) = (setup.contact[i][3], setup.contact[t[0] as usize][3]);
+    if layers_only && my_layer == tri_layer {
+        return None;
+    }
     let me = s.info[i];
     let wi = x[i][3];
     let thick = setup.contact[i][0];
@@ -275,7 +295,10 @@ fn tri_push(
     );
     let pn = (pb - pa).cross(pc - pa);
     let dp = (pi - pa).dot(pn);
-    let side = if dp.abs() > 1e-12 {
+    // verschiedene Lagen: die höhere liegt auf der Außenseite (Dreiecksnormale zeigt nach außen)
+    let side = if my_layer != tri_layer {
+        if my_layer > tri_layer { 1.0 } else { -1.0 }
+    } else if dp.abs() > 1e-12 {
         dp.signum()
     } else if d != 0.0 {
         d.signum()

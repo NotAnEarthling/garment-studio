@@ -9,9 +9,11 @@ pub mod geometry;
 pub mod grading;
 pub mod presets;
 pub mod serialize;
+pub mod trims;
 mod types;
 
-pub use commands::{Command, History, MirrorAxis};
+pub use commands::{Command, History, MirrorAxis, Trim};
 pub use grading::{GradeSize, Grading};
 pub use serialize::{ProjectError, parse_project, serialize_project};
+pub use trims::{Button, ButtonStyle, Buttonhole, Topstitch, Trims, Zipper};
 pub use types::*;

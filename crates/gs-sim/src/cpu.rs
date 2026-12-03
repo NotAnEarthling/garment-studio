@@ -36,6 +36,8 @@ pub struct CpuSolver {
     grabbed: Option<(usize, Vec3)>,
     time: f32,
     grid: SelfGrid,
+    /// verschiedene Lagen stoßen schon beim Nähen aneinander
+    layered: bool,
 }
 
 impl CpuSolver {
@@ -44,7 +46,9 @@ impl CpuSolver {
         let x = setup.particles.clone();
         let inv_mass = x.iter().map(|p| p[3]).collect();
         let grid = SelfGrid::new(&setup.self_col, n);
+        let layered = setup.self_col.cell > 0.0 && crate::selfcol::has_layers(&setup);
         let mut s = Self {
+            layered,
             setup,
             sdf,
             prev: x.clone(),
@@ -82,7 +86,9 @@ impl CpuSolver {
             self.solve_constraints(dt, sew);
             self.weld(weld_strength(self.time, sew_time));
             if self_active(sew) {
-                self_collide(&self.setup, &mut self.grid, &mut self.x, &self.prev);
+                self_collide(&self.setup, &mut self.grid, &mut self.x, &self.prev, false);
+            } else if self.layered {
+                self_collide(&self.setup, &mut self.grid, &mut self.x, &self.prev, true);
             }
             self.collide(1.0 - sew);
             self.update_velocity(dt, damping);
@@ -138,7 +144,7 @@ impl CpuSolver {
             }
             let prm = params[k];
             let rest = if ConstraintKind::from_f32(prm[2]) == ConstraintKind::Seam {
-                prm[0] * scale
+                (prm[0] * scale).max(prm[3])
             } else {
                 prm[0]
             };
@@ -249,7 +255,7 @@ impl CpuSolver {
                 return;
             }
             let p = Vec3::from_slice(x);
-            let d = sdf.value(p) - contact[i][0];
+            let d = sdf.value(p) - contact[i][0] - contact[i][2];
             if d >= 0.0 {
                 return;
             }

@@ -227,6 +227,7 @@ impl View3d {
             avatar: Some(&app.avatar_gpu),
             prop: app.prop_gpu.as_ref(),
             cloth: app.sim.as_ref().map(|s| &s.cloth),
+            trims: app.sim.as_ref().map(|s| &s.trims),
             show_avatar: app.show_avatar,
         };
         let mut enc = rs

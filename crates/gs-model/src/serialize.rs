@@ -129,6 +129,33 @@ pub fn parse_project(json: &str) -> Result<Project, ProjectError> {
             format!("Pin {}: Teil {} fehlt", pin.id, pin.piece_id)
         })?;
     }
+    let t = &p.trims;
+    let side_ok = |side: &SeamSide| {
+        p.piece(&side.piece_id).is_some_and(|pc| side.edge < pc.outline.len())
+            && side.from.is_finite()
+            && side.to.is_finite()
+    };
+    for x in &t.topstitches {
+        check(side_ok(&x.side), || format!("Steppnaht {}: Kante fehlt", x.id))?;
+    }
+    for z in &t.zippers {
+        check(side_ok(&z.a) && side_ok(&z.b), || {
+            format!("Reißverschluss {}: Kante fehlt", z.id)
+        })?;
+    }
+    for b in &t.buttons {
+        check(p.piece(&b.piece_id).is_some(), || {
+            format!("Knopf {}: Teil {} fehlt", b.id, b.piece_id)
+        })?;
+    }
+    for h in &t.buttonholes {
+        check(p.piece(&h.piece_id).is_some(), || {
+            format!("Knopfloch {}: Teil {} fehlt", h.id, h.piece_id)
+        })?;
+        check(h.button.as_ref().is_none_or(|b| t.button(b).is_some()), || {
+            format!("Knopfloch {}: Knopf fehlt", h.id)
+        })?;
+    }
     if let Some(g) = &p.grading {
         check(
             !g.sizes.is_empty() && g.base < g.sizes.len() && g.active < g.sizes.len(),

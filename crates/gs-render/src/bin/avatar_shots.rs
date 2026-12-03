@@ -53,6 +53,7 @@ fn main() {
                 avatar: Some(&gpu),
                 prop: None,
                 cloth: None,
+                trims: None,
                 show_avatar: true,
             },
         )
@@ -220,6 +221,7 @@ fn main() {
                     avatar: Some(&gpu),
                     prop: None,
                     cloth: Some(&cloth),
+                    trims: None,
                     show_avatar: true,
                 },
             ));

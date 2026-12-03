@@ -5,7 +5,28 @@ use crate::geometry::{
     P2, bounds, dist_to_polygon, edge_control_points, edge_length, edge_table_default, is_straight,
     outline_polygon, param_at_fraction, point_at_fraction, point_in_polygon, split_bezier,
 };
+use crate::trims::{Button, Buttonhole, Topstitch, Zipper};
 use crate::types::*;
+
+/// Ein Stück Zubehör (für [`Command::SetTrim`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Trim {
+    Topstitch(Topstitch),
+    Button(Button),
+    Buttonhole(Buttonhole),
+    Zipper(Zipper),
+}
+
+impl Trim {
+    pub fn id(&self) -> &str {
+        match self {
+            Trim::Topstitch(x) => &x.id,
+            Trim::Button(x) => &x.id,
+            Trim::Buttonhole(x) => &x.id,
+            Trim::Zipper(x) => &x.id,
+        }
+    }
+}
 
 /// Alle Änderungen am Dokument laufen über diese Befehle.
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +136,10 @@ pub enum Command {
     RemovePin(String),
     /// Entfernt alle Pins (oder nur die eines Teils).
     ClearPins(Option<String>),
+    /// Legt Zubehör an oder ersetzt das mit derselben Kennung.
+    SetTrim(Trim),
+    /// Entfernt Zubehör; ein Knopf öffnet dabei die zugehörigen Knopflöcher.
+    RemoveTrim(String),
     /// Setzt die Bézier-Griffe eines Konturpunkts (relativ zum Punkt).
     SetHandles {
         id: String,
@@ -228,6 +253,151 @@ fn map_seam_sides(p: &mut Project, piece_id: &str, f: impl Fn(&SeamSide) -> Opti
             (!a.is_empty() && !b.is_empty()).then(|| Seam { a, b, ..s.clone() })
         })
         .collect();
+    let one = |s: &SeamSide| {
+        if s.piece_id == piece_id {
+            f(s)
+        } else {
+            Some(s.clone())
+        }
+    };
+    let t = &mut p.trims;
+    t.topstitches = t
+        .topstitches
+        .iter()
+        .filter_map(|x| {
+            Some(Topstitch {
+                side: one(&x.side)?,
+                ..x.clone()
+            })
+        })
+        .collect();
+    t.zippers = t
+        .zippers
+        .iter()
+        .filter_map(|z| {
+            Some(Zipper {
+                a: one(&z.a)?,
+                b: one(&z.b)?,
+                ..z.clone()
+            })
+        })
+        .collect();
+}
+
+fn check_side(p: &Project, side: &SeamSide) -> Result<(), String> {
+    let pc = p
+        .piece(&side.piece_id)
+        .ok_or_else(|| format!("Teil {} gibt es nicht", side.piece_id))?;
+    if side.edge >= pc.outline.len() {
+        return Err(format!("Kante {} gibt es an {} nicht", side.edge, pc.name));
+    }
+    if !(0.0..=1.0).contains(&side.from)
+        || !(0.0..=1.0).contains(&side.to)
+        || (side.to - side.from).abs() < 1e-3
+    {
+        return Err("Abschnitt muss zwischen 0 und 1 liegen und Länge haben".into());
+    }
+    Ok(())
+}
+
+fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
+    let id = trim.id();
+    if id.is_empty() {
+        return Err("Zubehör braucht eine Kennung".into());
+    }
+    let exists = p.trims.contains(id);
+    if !exists && p.piece(id).is_some() {
+        return Err(format!("Kennung {id} ist schon vergeben"));
+    }
+    let has_piece = |pid: &str| {
+        p.piece(pid)
+            .map(|_| ())
+            .ok_or_else(|| format!("Teil {pid} gibt es nicht"))
+    };
+    let pos = |v: f64, lo: f64, hi: f64| if v.is_finite() { v.clamp(lo, hi) } else { lo };
+    let mut next = p.clone();
+    let t = &mut next.trims;
+    // dieselbe Kennung in einer anderen Liste wäre doppelt
+    let kind_matches = match trim {
+        Trim::Topstitch(_) => t.topstitches.iter().any(|x| x.id == id),
+        Trim::Button(_) => t.buttons.iter().any(|x| x.id == id),
+        Trim::Buttonhole(_) => t.buttonholes.iter().any(|x| x.id == id),
+        Trim::Zipper(_) => t.zippers.iter().any(|x| x.id == id),
+    };
+    if exists && !kind_matches {
+        return Err(format!("Kennung {id} gehört zu anderem Zubehör"));
+    }
+    fn upsert<T: Clone>(list: &mut Vec<T>, x: T, same: impl Fn(&T) -> bool) {
+        match list.iter_mut().find(|e| same(e)) {
+            Some(e) => *e = x,
+            None => list.push(x),
+        }
+    }
+    match trim {
+        Trim::Topstitch(x) => {
+            check_side(p, &x.side)?;
+            let x = Topstitch {
+                inset: pos(x.inset, 0.0, 200.0),
+                rows: x.rows.clamp(1, 3),
+                row_gap: pos(x.row_gap, 1.0, 100.0),
+                stitch_length: pos(x.stitch_length, 1.0, 20.0),
+                thread: pos(x.thread, 0.2, 4.0),
+                ..x.clone()
+            };
+            upsert(&mut t.topstitches, x, |e| e.id == id);
+        }
+        Trim::Button(x) => {
+            has_piece(&x.piece_id)?;
+            let x = Button {
+                diameter: pos(x.diameter, 4.0, 80.0),
+                thickness: pos(x.thickness, 0.5, 20.0),
+                weight: pos(x.weight, 0.0, 50.0),
+                ..x.clone()
+            };
+            upsert(&mut t.buttons, x, |e| e.id == id);
+        }
+        Trim::Buttonhole(x) => {
+            has_piece(&x.piece_id)?;
+            if let Some(b) = &x.button {
+                let button = p
+                    .trims
+                    .button(b)
+                    .ok_or_else(|| format!("Knopf {b} gibt es nicht"))?;
+                if button.piece_id == x.piece_id {
+                    return Err("Knopf und Knopfloch liegen auf demselben Teil".into());
+                }
+            }
+            let x = Buttonhole {
+                length: pos(x.length, 4.0, 100.0),
+                angle: if x.angle.is_finite() { x.angle.rem_euclid(360.0) } else { 0.0 },
+                ..x.clone()
+            };
+            // ein Knopf steckt in höchstens einem Loch
+            if let Some(b) = &x.button {
+                for h in t.buttonholes.iter_mut() {
+                    if h.id != x.id && h.button.as_ref() == Some(b) {
+                        h.button = None;
+                    }
+                }
+            }
+            upsert(&mut t.buttonholes, x, |e| e.id == id);
+        }
+        Trim::Zipper(x) => {
+            check_side(p, &x.a)?;
+            check_side(p, &x.b)?;
+            if x.a.piece_id == x.b.piece_id && x.a.edge == x.b.edge {
+                return Err("Ein Reißverschluss braucht zwei verschiedene Kanten".into());
+            }
+            let x = Zipper {
+                closed: pos(x.closed, 0.0, 1.0),
+                width: pos(x.width, 2.0, 20.0),
+                weight: pos(x.weight, 0.0, 500.0),
+                ..x.clone()
+            };
+            upsert(&mut t.zippers, x, |e| e.id == id);
+        }
+    }
+    Ok(next)
 }
 
 impl Command {
@@ -249,6 +419,7 @@ impl Command {
                 next.pieces.retain(|x| &x.id != id);
                 next.seams.retain(|s| !s.touches(id));
                 next.pins.retain(|x| &x.piece_id != id);
+                next.trims.remove_piece(id);
                 Ok(next)
             }
             Command::RenamePiece { id, name } => map_piece(p, id, |pc| {
@@ -597,6 +768,14 @@ impl Command {
                 Ok(())
             }),
             Command::MirrorPiece { id, axis } => mirror_command(p, id, *axis),
+            Command::SetTrim(t) => set_trim(p, t),
+            Command::RemoveTrim(id) => {
+                let mut next = p.clone();
+                if !next.trims.remove(id) {
+                    return Err(format!("Zubehör {id} gibt es nicht"));
+                }
+                Ok(next)
+            }
             Command::DuplicateMirrored { id, new_id } => duplicate_mirrored(p, id, new_id),
             Command::Unfold { id, edge } => unfold(p, id, *edge),
             Command::AddDart {
@@ -766,12 +945,14 @@ fn mirror_command(p: &Project, id: &str, axis: MirrorAxis) -> Result<Project, St
             ..s.clone()
         })
     });
+    let refl = |q: Vec2| match axis {
+        MirrorAxis::Vertical => [2.0 * cx - q[0], q[1]],
+        MirrorAxis::Horizontal => [q[0], 2.0 * cy - q[1]],
+    };
     for pin in next.pins.iter_mut().filter(|x| x.piece_id == id) {
-        pin.at = match axis {
-            MirrorAxis::Vertical => [2.0 * cx - pin.at[0], pin.at[1]],
-            MirrorAxis::Horizontal => [pin.at[0], 2.0 * cy - pin.at[1]],
-        };
+        pin.at = refl(pin.at);
     }
+    next.trims.map_points(id, refl);
     Ok(next)
 }
 

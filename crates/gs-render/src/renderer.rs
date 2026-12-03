@@ -301,6 +301,135 @@ impl ClothGpu {
     }
 }
 
+/// Zubehör auf der GPU: ein Compute-Shader setzt die Punkte in jedem Bild aus den
+/// Stoffpositionen, gezeichnet wird wie die Figur.
+pub struct TrimGpu {
+    positions: wgpu::Buffer,
+    normals: wgpu::Buffer,
+    colors: wgpu::Buffer,
+    extra: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    index_count: u32,
+    count: u32,
+    group: wgpu::BindGroup,
+    _keep: Vec<wgpu::Buffer>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct TrimVertexGpu {
+    tri: [u32; 4],
+    bary: [f32; 4],
+    gx: [f32; 4],
+    gy: [f32; 4],
+    off: [f32; 4],
+    nrm: [f32; 4],
+}
+
+impl TrimGpu {
+    pub fn new(
+        renderer: &Renderer,
+        device: &wgpu::Device,
+        cloth: &ClothGpu,
+        trims: &gs_mesh::TrimMesh,
+    ) -> Self {
+        let buf = |label, contents: &[u8], usage| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage,
+            })
+        };
+        let ext = |a: [f32; 3]| [a[0], a[1], a[2], 0.0];
+        let mut verts: Vec<TrimVertexGpu> = trims
+            .vertices
+            .iter()
+            .map(|v| TrimVertexGpu {
+                tri: [v.anchor.tri[0], v.anchor.tri[1], v.anchor.tri[2], 0],
+                bary: ext(v.anchor.bary),
+                gx: ext(v.anchor.gx),
+                gy: ext(v.anchor.gy),
+                off: ext(v.offset),
+                nrm: ext(v.normal),
+            })
+            .collect();
+        let count = verts.len();
+        if verts.is_empty() {
+            verts.push(bytemuck::Zeroable::zeroed());
+        }
+        let mut colors: Vec<[u8; 4]> = trims.vertices.iter().map(|v| v.color).collect();
+        let mut extra: Vec<[u8; 4]> = trims
+            .vertices
+            .iter()
+            .map(|v| [0, if v.metal { 255 } else { 0 }, 0, 0])
+            .collect();
+        let mut idx = trims.indices.clone();
+        if colors.is_empty() {
+            colors.push([0; 4]);
+            extra.push([0; 4]);
+        }
+        if idx.is_empty() {
+            idx.push(0);
+        }
+        let size = (verts.len() as u64) * 16;
+        let out = |label| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            })
+        };
+        let positions = out("Zubehör Punkte");
+        let normals = out("Zubehör Normalen");
+        let params = buf(
+            "Zubehör Parameter",
+            bytemuck::cast_slice(&[count as u32, 0, 0, 0]),
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let bind = buf(
+            "Zubehör Bindung",
+            bytemuck::cast_slice(&verts),
+            wgpu::BufferUsages::STORAGE,
+        );
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Zubehör"),
+            layout: &renderer.trim_layout,
+            entries: &[&params, &cloth.positions, &bind, &positions, &normals]
+                .iter()
+                .enumerate()
+                .map(|(i, b)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: b.as_entire_binding(),
+                })
+                .collect::<Vec<_>>(),
+        });
+        Self {
+            positions,
+            normals,
+            colors: buf(
+                "Zubehör Farben",
+                bytemuck::cast_slice(&colors),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            extra: buf(
+                "Zubehör Material",
+                bytemuck::cast_slice(&extra),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            indices: buf(
+                "Zubehör Dreiecke",
+                bytemuck::cast_slice(&idx),
+                wgpu::BufferUsages::INDEX,
+            ),
+            index_count: trims.indices.len() as u32,
+            count: count as u32,
+            group,
+            _keep: vec![params, bind],
+        }
+    }
+}
+
 /// Was gezeichnet wird.
 #[derive(Default)]
 pub struct Scene<'a> {
@@ -308,6 +437,8 @@ pub struct Scene<'a> {
     /// Requisit (Stuhl, Fahrrad); wird auch bei ausgeblendeter Figur gezeigt
     pub prop: Option<&'a AvatarGpu>,
     pub cloth: Option<&'a ClothGpu>,
+    /// Zubehör auf dem Stoff (muss zu `cloth` gehören)
+    pub trims: Option<&'a TrimGpu>,
     pub show_avatar: bool,
 }
 
@@ -318,6 +449,8 @@ pub struct Renderer {
     ground_pipe: wgpu::RenderPipeline,
     normal_pipe: wgpu::ComputePipeline,
     normal_layout: wgpu::BindGroupLayout,
+    trim_pipe: wgpu::ComputePipeline,
+    trim_layout: wgpu::BindGroupLayout,
 }
 
 impl Renderer {
@@ -475,6 +608,34 @@ impl Renderer {
             compilation_options: Default::default(),
             cache: None,
         });
+        let trim_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Zubehör"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("trims.wgsl").into()),
+        });
+        let rw = wgpu::BufferBindingType::Storage { read_only: false };
+        let trim_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Zubehör"),
+            entries: &[
+                e(0, wgpu::BufferBindingType::Uniform),
+                e(1, ro),
+                e(2, ro),
+                e(3, rw),
+                e(4, rw),
+            ],
+        });
+        let trim_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Zubehör"),
+            bind_group_layouts: &[Some(&trim_layout)],
+            immediate_size: 0,
+        });
+        let trim_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Zubehör"),
+            layout: Some(&trim_pl),
+            module: &trim_module,
+            entry_point: Some("cs_trims"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
         Self {
             camera_buf,
             camera_group,
@@ -482,6 +643,8 @@ impl Renderer {
             ground_pipe,
             normal_pipe,
             normal_layout,
+            trim_pipe,
+            trim_layout,
         }
     }
 
@@ -510,6 +673,15 @@ impl Renderer {
             pass.set_pipeline(&self.normal_pipe);
             pass.set_bind_group(0, &c.normal_group, &[]);
             pass.dispatch_workgroups(c.count.div_ceil(64), 1, 1);
+        }
+        if let Some(t) = scene.trims.filter(|t| t.count > 0) {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Zubehör"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.trim_pipe);
+            pass.set_bind_group(0, &t.group, &[]);
+            pass.dispatch_workgroups(t.count.div_ceil(64), 1, 1);
         }
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("3D-Ansicht"),
@@ -562,6 +734,14 @@ impl Renderer {
             pass.set_vertex_buffer(3, c.colors.slice(..));
             pass.set_index_buffer(c.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..c.index_count, 0, 0..1);
+        }
+        if let Some(t) = scene.trims.filter(|t| t.index_count > 0) {
+            pass.set_vertex_buffer(0, t.positions.slice(..));
+            pass.set_vertex_buffer(1, t.normals.slice(..));
+            pass.set_vertex_buffer(2, t.colors.slice(..));
+            pass.set_vertex_buffer(3, t.extra.slice(..));
+            pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..t.index_count, 0, 0..1);
         }
     }
 

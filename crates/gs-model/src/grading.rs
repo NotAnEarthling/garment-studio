@@ -178,6 +178,20 @@ pub fn graded(project: &Project, size: usize) -> Project {
             pin.at = [pin.at[0] + d[0], pin.at[1] + d[1]];
         }
     }
+    // Knöpfe und Knopflöcher wandern mit dem Teil
+    let moved = |piece_id: &str, at: crate::Vec2| match project.piece(piece_id) {
+        Some(pc) => {
+            let d = displacement_at(pc, at, step);
+            [at[0] + d[0], at[1] + d[1]]
+        }
+        None => at,
+    };
+    for b in &mut out.trims.buttons {
+        b.at = moved(&b.piece_id, b.at);
+    }
+    for h in &mut out.trims.buttonholes {
+        h.at = moved(&h.piece_id, h.at);
+    }
     out
 }
 

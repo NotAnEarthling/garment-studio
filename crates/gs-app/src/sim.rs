@@ -3,7 +3,8 @@
 use glam::Vec3;
 use gs_avatar::{AvatarData, Sdf};
 use gs_model::{PieceState, Project, serialize_project};
-use gs_render::{ClothGpu, Renderer, piece_color};
+use gs_mesh::build_trim_mesh;
+use gs_render::{ClothGpu, Renderer, TrimGpu, piece_color};
 use gs_sim::refit::{RefitPlan, RefitRun, RefitStep};
 use gs_sim::transfer::prepare_simulation_from;
 use gs_sim::{
@@ -38,12 +39,37 @@ impl AnySolver {
 pub fn structure_key(project: &Project) -> String {
     let mut p = project.clone();
     p.pins.clear();
+    p.trims = sim_trims(project);
     for pc in &mut p.pieces {
         if pc.state == PieceState::Frozen {
             pc.state = PieceState::Active;
         }
     }
     serialize_project(&p)
+}
+
+/// Der Teil des Zubehörs, der die Simulation betrifft (Lage, Gewicht, Verbindungen).
+/// Farben, Formen und Steppnähte ändern nur die Darstellung.
+fn sim_trims(project: &Project) -> gs_model::Trims {
+    let mut t = project.trims.clone();
+    t.topstitches.clear();
+    for b in &mut t.buttons {
+        b.color = [0; 3];
+        b.style = Default::default();
+        b.thickness = 0.0;
+    }
+    for h in &mut t.buttonholes {
+        h.color = [0; 3];
+        h.length = 0.0;
+        h.angle = 0.0;
+    }
+    for z in &mut t.zippers {
+        z.teeth_color = [0; 3];
+        z.tape_color = [0; 3];
+        z.width = 0.0;
+        z.metal = false;
+    }
+    t
 }
 
 /// Festgehaltene Punkte: Pin mit Ziel oder eingefroren an der aktuellen Lage (`None`).
@@ -72,6 +98,9 @@ pub struct Simulation {
     fixed: HashMap<u32, Option<Vec3>>,
     pub solver: AnySolver,
     pub cloth: ClothGpu,
+    /// Zubehör auf dem Stoff und der Stand, aus dem es gebaut ist
+    pub trims: TrimGpu,
+    trims_from: gs_model::Trims,
     pub running: bool,
     pub metrics: Option<Metrics>,
     /// Rechenzeit des letzten Bildes (CPU) bzw. Zeit für das Einreihen (GPU), ms
@@ -183,7 +212,15 @@ impl Simulation {
                 (AnySolver::Cpu(s), cloth)
             }
         };
+        let trims = TrimGpu::new(
+            renderer,
+            &ctx.device,
+            &cloth,
+            &build_trim_mesh(project, &prep.mesh),
+        );
         Ok(Self {
+            trims,
+            trims_from: project.trims.clone(),
             structure: structure_key(project),
             built_from: project.clone(),
             followed: false,
@@ -294,6 +331,21 @@ impl Simulation {
         if let AnySolver::Cpu(s) = &self.solver {
             self.cloth.upload(&ctx.queue, s.x());
         }
+    }
+
+    /// Übernimmt geändertes Zubehör, wenn nur seine Darstellung betroffen ist.
+    pub fn sync_trims(&mut self, project: &Project, ctx: &GpuContext, renderer: &Renderer) {
+        if project.trims == self.trims_from {
+            return;
+        }
+        self.trims = TrimGpu::new(
+            renderer,
+            &ctx.device,
+            &self.cloth,
+            &build_trim_mesh(project, &self.prep.mesh),
+        );
+        self.trims_from = project.trims.clone();
+        self.built_from.trims = project.trims.clone();
     }
 
     pub fn positions(&mut self) -> Vec<[f32; 4]> {
