@@ -235,3 +235,60 @@ fn konfektionsgroessen_werden_erreicht_und_erkannt() {
     let h = build_human(&HumanParams::preset(Figure::WomanCurvy));
     assert_eq!(SizeSystem::Women.nearest(&h.measured), 44);
 }
+
+#[test]
+fn haar_brauen_und_lippen_sind_aufgemalt() {
+    let mut p = HumanParams::preset(Figure::Woman);
+    p.hair_rgb = [30, 26, 24];
+    let a = build_human(&p).avatar;
+    let colors = a.colors.as_ref().unwrap();
+    let head = bone_pos(&a, "head");
+    let near = |c: &[u8; 4], rgb: [u8; 3]| (0..3).all(|k| (c[k] as i32 - rgb[k] as i32).abs() < 40);
+    let hair = colors.iter().filter(|c| near(c, p.hair_rgb)).count();
+    println!("Haarpunkte {hair}");
+    assert!(hair > 500);
+    // Lippen: rötlicher als die Haut, vorn unterhalb der Nase
+    let lips = a
+        .positions
+        .iter()
+        .zip(colors)
+        .filter(|(q, c)| {
+            q.z > 0.08 && q.y > head.y - 0.06 && q.y < head.y && c[0] as i32 - c[1] as i32 > 55
+        })
+        .count();
+    println!("Lippenpunkte {lips}");
+    assert!(lips > 20);
+    // ohne Haar keine Haarfarbe
+    p.hair = false;
+    let a = build_human(&p).avatar;
+    let hair = a
+        .colors
+        .as_ref()
+        .unwrap()
+        .iter()
+        .filter(|c| near(c, p.hair_rgb))
+        .count();
+    assert!(hair < 200, "nur Brauen: {hair}");
+}
+
+#[test]
+fn brustwarzen_verschwinden_unter_dem_oberteil() {
+    // vorderster Punkt um die Brustwarze mit und ohne Unterwäsche
+    let front = |underwear: bool| {
+        let mut p = HumanParams::preset(Figure::Woman);
+        p.underwear = underwear;
+        let a = build_human(&p).avatar;
+        let n = a.parts[0].first_index as usize
+            ..(a.parts[0].first_index + a.parts[0].index_count) as usize;
+        a.indices[n]
+            .iter()
+            .map(|&i| a.positions[i as usize])
+            .filter(|q| q.x > 0.09 && q.x < 0.12 && q.y > 1.21 && q.y < 1.25)
+            .max_by(|a, b| a.z.total_cmp(&b.z))
+            .unwrap()
+    };
+    let (bare, covered) = (front(false), front(true));
+    println!("vorn ohne {bare:?}, mit Oberteil {covered:?}");
+    assert!(bare.z - covered.z > 0.002);
+    assert!(bare.z - covered.z < 0.012);
+}

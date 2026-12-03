@@ -11,6 +11,7 @@ mod measure;
 mod pose;
 mod shape;
 mod sizes;
+mod subdiv;
 
 pub use measure::Measure;
 pub use pose::{BB_DROP, CRANK_ANGLE, ChairFit, Pose, RideFit, SeatFit, foot_pitch};
@@ -38,6 +39,22 @@ pub const SKIN_TONES: [(&str, [u8; 3]); 6] = [
     ("Dunkel", [92, 60, 42]),
 ];
 
+/// Haarfarben (sRGB) für Kopfhaar und Augenbrauen; frei wählbar über
+/// [`HumanParams::hair_rgb`].
+pub const HAIR_TONES: [(&str, [u8; 3]); 7] = [
+    ("Schwarz", [30, 26, 24]),
+    ("Dunkelbraun", [58, 42, 32]),
+    ("Braun", [96, 68, 46]),
+    ("Dunkelblond", [138, 108, 72]),
+    ("Blond", [196, 166, 112]),
+    ("Rot", [138, 66, 36]),
+    ("Grau", [158, 156, 150]),
+];
+
+/// Voreinstellung der Brustform (runder und tropfenförmiger als die Rohdaten).
+pub const BREAST_ROUND: f32 = 1.0;
+pub const BREAST_TEARDROP: f32 = 0.25;
+
 /// Einstellungen einer Figur.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -53,11 +70,19 @@ pub struct HumanParams {
     /// Brust (nur weiblicher Anteil), 0…1
     pub cup: f32,
     pub firmness: f32,
+    /// Brustform: 0 wie in den MakeHuman-Daten (eher spitz) … 1 rund
+    pub breast_round: f32,
+    /// Brustform: 0 … 1 Volumen nach unten (Tropfenform)
+    pub breast_teardrop: f32,
     /// Sollmaße in cm; nicht angegebene Maße folgen dem Körperbau
     pub measurements: BTreeMap<Measure, f32>,
     pub pose: Pose,
     pub skin_rgb: [u8; 3],
     pub eye_rgb: [u8; 3],
+    /// Kurzhaarschnitt und Augenbrauen (aufgemalt)
+    pub hair_rgb: [u8; 3],
+    /// Kopfhaar aufmalen (kurz geschoren); aus: kahl
+    pub hair: bool,
     /// aufgemalte Unterwäsche (Slip, bei Frauen und Kindern auch Oberteil)
     pub underwear: bool,
 }
@@ -162,10 +187,14 @@ impl HumanParams {
             weight,
             cup,
             firmness: 0.5,
+            breast_round: BREAST_ROUND,
+            breast_teardrop: BREAST_TEARDROP,
             measurements: m.iter().copied().collect(),
             pose: Pose::APose,
             skin_rgb: SKIN_TONES[1].1,
             eye_rgb: [86, 110, 140],
+            hair_rgb: HAIR_TONES[2].1,
+            hair: true,
             underwear: true,
         }
     }
@@ -178,6 +207,8 @@ impl HumanParams {
             weight: self.weight,
             cup: self.cup,
             firmness: self.firmness,
+            breast_round: self.breast_round,
+            breast_teardrop: self.breast_teardrop,
         }
     }
 }
@@ -200,8 +231,8 @@ struct Rest {
     positions: Vec<Vec3>,
     heads: Vec<Vec3>,
     tails: Vec<Vec3>,
-    /// je Körperpunkt: Abstand zum Rand der aufgemalten Unterwäsche (m, positiv innen)
-    cover: Vec<f32>,
+    /// Ebenen der Unterwäsche (für die Punkte der Unterteilung)
+    underwear: Option<Underwear>,
 }
 
 fn regions() -> &'static Regions {
@@ -426,19 +457,26 @@ pub fn build_human(params: &HumanParams) -> Human {
     {
         *p += shift;
     }
-    let cover = if params.underwear {
-        let c = underwear(params, m, &positions, &heads, &tails);
+    soften_breasts(params, m, &mut positions, &heads, &tails);
+    if params.underwear {
+        // Slip leicht glätten (Stoff überspannt Mulden); das Oberteil nicht, sonst wird die
+        // Brust kegelförmig
+        let uw = Underwear::new(params, m, &positions, &heads, &tails);
+        let brief = Underwear { top: None, ..uw };
+        let excl = uncovered(m);
+        let c: Vec<f32> = (0..m.body_vertex_count)
+            .map(|i| brief.cover(positions[i], excl[i]))
+            .collect();
         smooth_covered(&mut positions, &m.indices, &c);
-        // Ränder auf der geglätteten Form neu bestimmen, damit sie gerade bleiben
-        underwear(params, m, &positions, &heads, &tails)
-    } else {
-        vec![-1.0; m.body_vertex_count]
-    };
+    }
+    let underwear = params
+        .underwear
+        .then(|| Underwear::new(params, m, &positions, &heads, &tails));
     let rest = Rest {
         positions,
         heads,
         tails,
-        cover,
+        underwear,
     };
     let (avatar, seat) = pose_avatar(params, &rest);
     Human {
@@ -456,6 +494,8 @@ impl Human {
         self.params.pose = params.pose;
         self.params.skin_rgb = params.skin_rgb;
         self.params.eye_rgb = params.eye_rgb;
+        self.params.hair_rgb = params.hair_rgb;
+        self.params.hair = params.hair;
         self.params.name = params.name.clone();
         (self.avatar, self.seat) = pose_avatar(&self.params, &self.rest);
     }
@@ -469,6 +509,8 @@ impl Human {
             || a.weight != params.weight
             || a.cup != params.cup
             || a.firmness != params.firmness
+            || a.breast_round != params.breast_round
+            || a.breast_teardrop != params.breast_teardrop
             || a.measurements != params.measurements
             || a.underwear != params.underwear
     }
@@ -509,13 +551,29 @@ fn pose_avatar(params: &HumanParams, rest: &Rest) -> (AvatarData, Option<SeatFit
         &m.skin_joints,
         &m.skin_weights,
     );
-    // Nach dem Posieren wieder auf den Boden stellen (auf dem Fahrrad: Räder auf den Boden)
+    // Nach dem Posieren wieder auf den Boden stellen (auf dem Fahrrad: Räder auf den Boden);
+    // maßgeblich ist der unterteilte (geglättete) Körper, der an den Sohlen etwas höher liegt
     let floor = match &seat {
         Some(SeatFit::Bicycle(r)) => r.bottom_bracket.y - (r.wheel_radius - BB_DROP),
-        _ => positions[..m.body_vertex_count]
-            .iter()
-            .map(|p| p.y)
-            .fold(f32::INFINITY, f32::min),
+        _ => {
+            let [bf, bc] = m.body_tris;
+            let mut p = positions.clone();
+            let mut idx = m.indices.clone();
+            let (mut j, mut w) = (m.skin_joints.clone(), m.skin_weights.clone());
+            let mut scratch = vec![0.0f32; p.len()];
+            let body = subdiv::loop_subdivide(
+                &mut p,
+                &mut idx,
+                bf * 3..(bf + bc) * 3,
+                &mut j,
+                &mut w,
+                &mut scratch,
+            );
+            idx[body]
+                .iter()
+                .map(|&i| p[i as usize].y)
+                .fold(f32::INFINITY, f32::min)
+        }
     };
     if let Some(s) = &mut seat {
         s.translate(Vec3::new(0.0, -floor, 0.0));
@@ -589,15 +647,57 @@ fn pose_avatar(params: &HumanParams, rest: &Rest) -> (AvatarData, Option<SeatFit
         m,
         2,
     );
-    let colors = surface_colors(params, m, &positions, &indices, &eyes);
-    let mut overlay = rest.cover.clone();
-    overlay.resize(positions.len(), -1.0);
+    // Körper einmal glatt unterteilen (rundere Formen, wie MakeHuman sie zeigt). Die
+    // Unterwäsche-Kanten werden auf der ebenso unterteilten Grundhaltung neu bestimmt,
+    // damit sie gerade bleiben.
     let [bf, bc] = m.body_tris;
+    let mut rest_pos = rest.positions.clone();
+    rest_pos.resize(positions.len(), Vec3::ZERO);
+    let mut excl: Vec<f32> = uncovered(m).iter().map(|&e| e as u8 as f32).collect();
+    excl.resize(positions.len(), 1.0);
+    let mut rest_idx = indices.clone();
+    let (mut rj, mut rw) = (joints.clone(), weights.clone());
+    subdiv::loop_subdivide(
+        &mut rest_pos,
+        &mut rest_idx,
+        bf * 3..(bf + bc) * 3,
+        &mut rj,
+        &mut rw,
+        &mut excl,
+    );
+    let mut overlay = vec![-1.0f32; positions.len()];
+    let body = subdiv::loop_subdivide(
+        &mut positions,
+        &mut indices,
+        bf * 3..(bf + bc) * 3,
+        &mut joints,
+        &mut weights,
+        &mut overlay,
+    );
+    if let Some(uw) = &rest.underwear {
+        for &i in &indices[body.clone()] {
+            let i = i as usize;
+            overlay[i] = uw.cover(rest_pos[i], excl[i] > 0.0);
+        }
+    }
+    let eye_start = eye_start + (body.len() - bc * 3);
+    let face = Face::new(m, &rest.positions, rest.heads[m.bone("head")]);
+    let mut colors = surface_colors(params, &positions, &indices, body.clone(), &eyes);
+    let mut on_body = vec![false; positions.len()];
+    for &i in &indices[body.clone()] {
+        on_body[i as usize] = true;
+    }
+    let rest_normals = vertex_normals(&rest_pos, &rest_idx);
+    for (i, c) in colors.iter_mut().enumerate() {
+        if on_body[i] {
+            face.paint(params, rest_pos[i], rest_normals[i], c);
+        }
+    }
     let parts = vec![
         SurfacePart {
             kind: SurfaceKind::Skin,
-            first_index: (bf * 3) as u32,
-            index_count: (bc * 3) as u32,
+            first_index: body.start as u32,
+            index_count: body.len() as u32,
         },
         SurfacePart {
             kind: SurfaceKind::Eye,
@@ -620,6 +720,166 @@ fn pose_avatar(params: &HumanParams, rest: &Rest) -> (AvatarData, Option<SeatFit
         overlay: Some(overlay),
     };
     (avatar, seat)
+}
+
+/// Gesicht und Kopfhaar, in der Grundhaltung vermessen: Augenmitten, Mundlinie und
+/// Kopfmitte. Die Maße darunter sind in Augenabständen angegeben, damit sie für Kinder
+/// und Erwachsene gleichermaßen passen.
+struct Face {
+    eyes: [Vec3; 2],
+    /// Augenabstand (Pupillen)
+    ipd: f32,
+    /// Höhe des Mundspalts
+    mouth_y: f32,
+    /// Tiefe der Mundmitte
+    mouth_z: f32,
+    /// Kopfmitte (x = 0)
+    center: Vec3,
+}
+
+impl Face {
+    fn new(m: &Model, rest: &[Vec3], head: Vec3) -> Face {
+        let eye = |k: usize| {
+            let [f, c] = m.eye_tris[k];
+            let ids = &m.indices[f * 3..(f + c) * 3];
+            ids.iter().map(|&i| rest[i as usize]).sum::<Vec3>() / ids.len() as f32
+        };
+        let eyes = [eye(0), eye(1)];
+        let ipd = eyes[0].distance(eyes[1]);
+        let ey = (eyes[0].y + eyes[1].y) * 0.5;
+        // Mundspalt im Profil der Mittellinie: von der Nasenspitze abwärts die erste Mulde
+        // (unter der Nase), dann die Oberlippe, dann die nächste Mulde
+        let n = m.body_vertex_count;
+        let step = 0.02 * ipd;
+        let ks: Vec<f32> = (0..60).map(|k| -0.3 - 0.02 * k as f32).collect();
+        let raw: Vec<f32> = ks
+            .iter()
+            .map(|k| {
+                let y = ey + k * ipd;
+                rest[..n]
+                    .iter()
+                    .filter(|p| p.x.abs() < 0.15 * ipd && (p.y - y).abs() < 1.5 * step)
+                    .map(|p| p.z)
+                    .fold(f32::NEG_INFINITY, f32::max)
+            })
+            .collect();
+        let z: Vec<f32> = (0..raw.len())
+            .map(|i| {
+                let g = |j: usize| raw[j.min(raw.len() - 1)];
+                let l = if i > 0 { g(i - 1) } else { g(i) };
+                (l + 2.0 * g(i) + g(i + 1)) * 0.25
+            })
+            .collect();
+        let nose = (0..30)
+            .filter(|&i| z[i].is_finite())
+            .max_by(|&a, &b| z[a].total_cmp(&z[b]))
+            .unwrap_or(0);
+        let next = |from: usize, up: bool| {
+            (from + 1..z.len() - 1).find(|&i| {
+                let (a, b, c) = (z[i - 1], z[i], z[i + 1]);
+                a.is_finite()
+                    && b.is_finite()
+                    && c.is_finite()
+                    && if up { b >= a && b > c } else { b <= a && b < c }
+            })
+        };
+        let gap = next(nose, false)
+            .and_then(|i| next(i, true))
+            .and_then(|i| next(i, false));
+        let (mouth_y, mouth_z) = match gap {
+            Some(i) => (ey + ks[i] * ipd, z[i]),
+            None => {
+                let i = 40;
+                (ey + ks[i] * ipd, z[i])
+            }
+        };
+        Face {
+            eyes,
+            ipd,
+            mouth_y,
+            mouth_z,
+            center: Vec3::new(0.0, ey, head.z),
+        }
+    }
+
+    /// Färbt einen Hautpunkt (Grundhaltung `p`, Normale `n`) als Haar, Braue oder Lippe.
+    fn paint(&self, params: &HumanParams, p: Vec3, n: Vec3, c: &mut [u8; 4]) {
+        let d = self.ipd;
+        let skin = Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32);
+        let hair = Vec3::from(params.hair_rgb.map(|v| v as f32));
+        let female = 1.0 - params.gender.clamp(0.0, 1.0);
+        let mut col = skin;
+        let q = p - self.center;
+        let front = n.z > 0.2 && q.z > 0.0;
+
+        // Lippen: Linse um den Mundspalt, Oberlippe mit angedeutetem Amorbogen
+        if front && (q.y - (self.mouth_y - self.center.y)).abs() < 0.4 * d {
+            let u = p.x.abs() / (0.38 * d);
+            if u < 1.0 && p.z > self.mouth_z - 0.45 * d {
+                let dy = p.y - self.mouth_y;
+                let shape = (1.0 - u * u).max(0.0).powf(0.55);
+                let bow = 1.0 - 0.18 * (-(u / 0.18).powi(2)).exp();
+                let half = if dy > 0.0 {
+                    0.15 * d * shape * bow
+                } else {
+                    0.18 * d * shape
+                };
+                let edge = 0.05 * d;
+                let a = ((half - dy.abs()) / edge + 0.5).clamp(0.0, 1.0);
+                let lip = skin * Vec3::new(0.88, 0.66, 0.66 + 0.04 * female);
+                col = col.lerp(lip, a * (0.45 + 0.3 * female));
+            }
+        }
+
+        // Augenbrauen: Bogen über jedem Auge, innen kräftiger
+        for e in self.eyes {
+            if !front {
+                break;
+            }
+            let out = (p.x.abs() - e.x.abs()) / d;
+            if !(-0.42..=0.55).contains(&out) {
+                continue;
+            }
+            let t = (out + 0.42) / 0.97;
+            let mid = e.y + d * (0.33 + 0.07 * (1.0 - ((t - 0.55) / 0.55).powi(2)).max(0.0));
+            let half = d * (0.042 - 0.024 * t) * (1.0 + 0.5 * params.gender.clamp(0.0, 1.0));
+            let dist = (p.y - mid).abs();
+            let edge = 0.05 * d;
+            let mut a = ((half - dist) / edge + 0.5).clamp(0.0, 1.0);
+            // Enden ausblenden
+            a *= ((out + 0.42) / 0.08).clamp(0.0, 1.0) * ((0.55 - out) / 0.15).clamp(0.0, 1.0);
+            col = col.lerp(hair, a * 0.65);
+        }
+
+        // Kopfhaar: kurz geschoren, Haaransatz abhängig von der Richtung um die Kopfmitte
+        if params.hair {
+            let az = q.x.abs().atan2(q.z); // 0 vorn, π/2 seitlich, π hinten
+            const LINE: [(f32, f32); 7] = [
+                (0.0, 1.12),
+                (0.6, 1.05),
+                (1.0, 0.88),
+                (1.35, 0.62),
+                (1.75, 0.55),
+                (2.3, -0.3),
+                (std::f32::consts::PI, -0.85),
+            ];
+            let mut h = LINE[0].1;
+            for w in LINE.windows(2) {
+                if az >= w[0].0 && az <= w[1].0 {
+                    let t = (az - w[0].0) / (w[1].0 - w[0].0);
+                    h = w[0].1 + (w[1].1 - w[0].1) * t;
+                }
+            }
+            let edge = 0.12 * d;
+            let a = ((q.y - h * d) / edge + 0.5).clamp(0.0, 1.0);
+            if a > 0.0 {
+                // Kopfhaut scheint leicht durch
+                col = col.lerp(hair, a * 0.88);
+            }
+        }
+        let col = col.round().clamp(Vec3::ZERO, Vec3::splat(255.0));
+        (c[0], c[1], c[2]) = (col.x as u8, col.y as u8, col.z as u8);
+    }
 }
 
 /// Radien der Hüllzylinder für das Anlegen der Schnittteile: Rumpf (waagerecht um die
@@ -731,24 +991,52 @@ fn subdivide_eyes(
 }
 
 /// Aufgemalte Unterwäsche (Slip, bei Frauen und Kindern zusätzlich ein Oberteil), damit die
-/// Figur wie bei Anprobe-Avataren üblich neutral wirkt. Bestimmt in der Grundhaltung;
-/// Ergebnis je Körperpunkt: Abstand zum Rand in m (positiv = bedeckt). Die Grenzen sind
-/// eben, daher zeichnet der Shader nach linearer Interpolation eine scharfe Kante.
-fn underwear(
-    params: &HumanParams,
-    m: &Model,
-    pos: &[Vec3],
-    heads: &[Vec3],
-    tails: &[Vec3],
-) -> Vec<f32> {
-    let r = regions();
-    let body = Body {
-        model: m,
-        pos,
-        heads,
-        tails,
-    };
-    let lv = body.levels(r);
+/// Figur wie bei Anprobe-Avataren üblich neutral wirkt. Bestimmt in der Grundhaltung über
+/// Ebenen; je Punkt: Abstand zum Rand in m (positiv = bedeckt). Die Grenzen sind eben, daher
+/// zeichnet der Shader nach linearer Interpolation eine scharfe Kante.
+#[derive(Clone, Copy, Debug)]
+struct Underwear {
+    brief_top: f32,
+    crotch: f32,
+    /// Oberteil: (unten, oben), falls vorhanden
+    top: Option<(f32, f32)>,
+}
+
+impl Underwear {
+    fn new(params: &HumanParams, m: &Model, pos: &[Vec3], heads: &[Vec3], tails: &[Vec3]) -> Self {
+        let lv = Body {
+            model: m,
+            pos,
+            heads,
+            tails,
+        }
+        .levels(regions());
+        let top_needed = params.gender < 0.5 || params.age < 15.0;
+        Self {
+            brief_top: lv.hips + 0.5 * (lv.waist - lv.hips),
+            crotch: lv.crotch,
+            top: top_needed.then_some((lv.underbust - 0.03, lv.bust + 0.07)),
+        }
+    }
+
+    /// Abstand zum Rand an der Stelle `p` (Grundhaltung); `excluded`: Arm oder Finger.
+    fn cover(&self, p: Vec3, excluded: bool) -> f32 {
+        if excluded {
+            return -1.0;
+        }
+        let leg_cut = self.crotch - 0.025 + 0.5 * p.x.abs();
+        // Beinausschnitt schräg: Abstand senkrecht zur Linie y = leg_cut(x)
+        let brief = (self.brief_top - p.y).min((p.y - leg_cut) / 1.118);
+        let top = match self.top {
+            Some((lo, hi)) => (p.y - lo).min(hi - p.y),
+            None => -1.0,
+        };
+        brief.max(top)
+    }
+}
+
+/// Punkte, die nie bedeckt sind (Arme, Hände, Finger).
+fn uncovered(m: &Model) -> Vec<bool> {
     let arms: Vec<u16> = ["upperarm", "lowerarm", "hand"]
         .iter()
         .flat_map(|n| {
@@ -758,31 +1046,175 @@ fn underwear(
             ]
         })
         .collect();
-    let finger = |i: usize| {
-        let n = &m.bones[m.dominant[i] as usize].name;
-        ["thumb", "index", "middle", "ring", "pinky"]
-            .iter()
-            .any(|f| n.starts_with(f))
-    };
-    let top_needed = params.gender < 0.5 || params.age < 15.0;
-    let brief_top = lv.hips + 0.5 * (lv.waist - lv.hips);
     (0..m.body_vertex_count)
         .map(|i| {
-            let p = pos[i];
-            if arms.contains(&m.dominant[i]) || finger(i) {
-                return -1.0;
-            }
-            let leg_cut = lv.crotch - 0.025 + 0.5 * p.x.abs();
-            // Beinausschnitt schräg: Abstand senkrecht zur Linie y = leg_cut(x)
-            let brief = (brief_top - p.y).min((p.y - leg_cut) / 1.118);
-            let top = if top_needed {
-                (p.y - (lv.underbust - 0.03)).min(lv.bust + 0.07 - p.y)
-            } else {
-                -1.0
-            };
-            brief.max(top)
+            let n = &m.bones[m.dominant[i] as usize].name;
+            arms.contains(&m.dominant[i])
+                || ["thumb", "index", "middle", "ring", "pinky"]
+                    .iter()
+                    .any(|f| n.starts_with(f))
         })
         .collect()
+}
+
+/// Glättet die Brustwarzen unter dem aufgemalten Oberteil weg (der Stoff überspannt sie).
+/// Warze und Hof sind im MakeHuman-Netz deutlich feiner vermascht als die übrige Brust;
+/// diese Stelle wird je Seite gesucht und mit Laplace-Glättung zu einer glatten Haut
+/// zwischen ihrem Rand eingeebnet. Die Gesamtform kommt aus den MakeHuman-Zielen (siehe
+/// `breast_round`, `breast_teardrop`).
+fn soften_breasts(
+    params: &HumanParams,
+    m: &Model,
+    pos: &mut [Vec3],
+    heads: &[Vec3],
+    tails: &[Vec3],
+) {
+    if !params.underwear {
+        return;
+    }
+    let uw = Underwear::new(params, m, pos, heads, tails);
+    let Some(top) = uw.top else {
+        return;
+    };
+    let n = m.body_vertex_count;
+    let excl = uncovered(m);
+    let only_top = Underwear {
+        brief_top: f32::NEG_INFINITY,
+        crotch: f32::INFINITY,
+        top: Some(top),
+    };
+    let covered: Vec<bool> = (0..n)
+        .map(|i| only_top.cover(pos[i], excl[i]) > 0.01)
+        .collect();
+    let mut nb: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for t in m.indices.chunks_exact(3) {
+        for k in 0..3 {
+            let (a, b) = (t[k] as usize, t[(k + 1) % 3] as usize);
+            if a < n && b < n && (covered[a] || covered[b]) {
+                nb[a].push(b as u32);
+                nb[b].push(a as u32);
+            }
+        }
+    }
+    for l in &mut nb {
+        l.sort_unstable();
+        l.dedup();
+    }
+    let edge = |i: usize| {
+        nb[i]
+            .iter()
+            .map(|&j| pos[i].distance(pos[j as usize]))
+            .sum::<f32>()
+            / nb[i].len().max(1) as f32
+    };
+    let el: Vec<f32> = (0..n).map(edge).collect();
+    let mut lens: Vec<f32> = (0..n).filter(|&i| covered[i]).map(|i| el[i]).collect();
+    if lens.is_empty() {
+        return;
+    }
+    lens.sort_by(f32::total_cmp);
+    let fine = lens[lens.len() / 2] * 0.6;
+    let normals = vertex_normals(pos, &m.indices);
+    for side in [1.0f32, -1.0] {
+        let patch: Vec<usize> = (0..n)
+            .filter(|&i| covered[i] && pos[i].x * side > 0.0 && normals[i].z > 0.3 && el[i] < fine)
+            .collect();
+        if patch.len() < 8 {
+            continue;
+        }
+        let c = patch.iter().map(|&i| pos[i]).sum::<Vec3>() / patch.len() as f32;
+        let r = patch
+            .iter()
+            .map(|&i| pos[i].distance(c))
+            .fold(0.0f32, f32::max);
+        // Warze mit Hof ist 2 bis 3 cm groß; sonst wurde nicht die Warze gefunden
+        if r > 0.04 {
+            continue;
+        }
+        // örtliches Achsenkreuz: Höhe entlang der mittleren Flächennormale
+        let up = patch
+            .iter()
+            .map(|&i| normals[i])
+            .sum::<Vec3>()
+            .normalize_or_zero();
+        if up == Vec3::ZERO {
+            continue;
+        }
+        let near: Vec<usize> = (0..n)
+            .filter(|&i| covered[i] && pos[i].distance(c) < 2.5 * r && normals[i].dot(up) > 0.2)
+            .collect();
+        let ax = up.any_orthonormal_vector();
+        let ay = up.cross(ax);
+        let local = |p: Vec3| {
+            let d = p - c;
+            (d.dot(ax), d.dot(ay), d.dot(up))
+        };
+        // Höhenfeld h(u, v) = a + b u + c v + d u² + e uv + f v² durch den Ring um die Warze
+        let mut ata = [[0.0f64; 6]; 6];
+        let mut atb = [0.0f64; 6];
+        for &i in &near {
+            let d = pos[i].distance(c);
+            if d < 1.1 * r || d > 1.8 * r {
+                continue;
+            }
+            let (u, v, h) = local(pos[i]);
+            let (u, v) = (u as f64 / r as f64, v as f64 / r as f64);
+            let row = [1.0, u, v, u * u, u * v, v * v];
+            for (k, rk) in row.iter().enumerate() {
+                for (l, rl) in row.iter().enumerate() {
+                    ata[k][l] += rk * rl;
+                }
+                atb[k] += rk * h as f64;
+            }
+        }
+        let Some(coef) = solve6(ata, atb) else {
+            continue;
+        };
+        for &i in &near {
+            let d = pos[i].distance(c);
+            let w = ((1.7 * r - d) / (0.5 * r)).clamp(0.0, 1.0);
+            if w == 0.0 {
+                continue;
+            }
+            let (u, v, h) = local(pos[i]);
+            let (uu, vv) = (u as f64 / r as f64, v as f64 / r as f64);
+            let fit = (coef[0]
+                + coef[1] * uu
+                + coef[2] * vv
+                + coef[3] * uu * uu
+                + coef[4] * uu * vv
+                + coef[5] * vv * vv) as f32;
+            // nur nach innen: der Stoff liegt auf der Wölbung, die Warze verschwindet darunter
+            if h > fit {
+                pos[i] -= up * ((h - fit) * w);
+            }
+        }
+    }
+}
+
+/// Löst ein 6×6-Gleichungssystem (Gauß mit Spaltenpivot).
+fn solve6(mut a: [[f64; 6]; 6], mut b: [f64; 6]) -> Option<[f64; 6]> {
+    for k in 0..6 {
+        let p = (k..6).max_by(|&i, &j| a[i][k].abs().total_cmp(&a[j][k].abs()))?;
+        if a[p][k].abs() < 1e-12 {
+            return None;
+        }
+        a.swap(k, p);
+        b.swap(k, p);
+        for i in k + 1..6 {
+            let f = a[i][k] / a[k][k];
+            for j in k..6 {
+                a[i][j] -= f * a[k][j];
+            }
+            b[i] -= f * b[k];
+        }
+    }
+    let mut x = [0.0f64; 6];
+    for k in (0..6).rev() {
+        let s: f64 = (k + 1..6).map(|j| a[k][j] * x[j]).sum();
+        x[k] = (b[k] - s) / a[k][k];
+    }
+    Some(x)
 }
 
 /// Glättet bedeckte Stellen leicht (Stoff überspannt Mulden und Spitzen).
@@ -815,18 +1247,19 @@ fn smooth_covered(pos: &mut [Vec3], indices: &[u32], cover: &[f32]) {
 /// Haut: Alpha 1…127 trägt die Umgebungsverdeckung (Falten, Achseln, zwischen den Fingern).
 fn surface_colors(
     params: &HumanParams,
-    m: &Model,
     positions: &[Vec3],
     indices: &[u32],
+    body: std::ops::Range<usize>,
     eyes: &[(Vec3, Vec<u32>)],
 ) -> Vec<[u8; 4]> {
-    let n_body = m.body_vertex_count;
     let normals = vertex_normals(positions, indices);
     // grobes Abstandsfeld nur für die Verdeckung
-    let [bf, bc] = m.body_tris;
-    let sdf = bake_sdf(positions, &indices[bf * 3..(bf + bc) * 3], 0.012, 0.1, 4.0);
+    let sdf = bake_sdf(positions, &indices[body.clone()], 0.012, 0.1, 4.0);
     let mut out = vec![[236, 232, 226, 200]; positions.len()];
-    for i in 0..n_body {
+    let mut skin: Vec<u32> = indices[body].to_vec();
+    skin.sort_unstable();
+    skin.dedup();
+    for i in skin.into_iter().map(|i| i as usize) {
         let (p, n) = (positions[i], normals[i]);
         let mut occ = 0.0;
         for (k, d) in [0.012f32, 0.025, 0.045].iter().enumerate() {

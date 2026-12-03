@@ -3,7 +3,7 @@
 
 use gs_avatar::AvatarData;
 use gs_avatar::human::{
-    Figure, Human, HumanParams, Measure, Pose, SKIN_TONES, SizeSystem, build_human,
+    Figure, HAIR_TONES, Human, HumanParams, Measure, Pose, SKIN_TONES, SizeSystem, build_human,
 };
 use gs_avatar::props::{Prop, prop_for};
 
@@ -94,9 +94,23 @@ impl AvatarPanel {
                             .selectable_label(p.name == f.label(), f.label())
                             .clicked()
                         {
-                            let keep = (p.pose, p.skin_rgb, p.eye_rgb, p.underwear);
+                            let keep = (
+                                p.pose,
+                                p.skin_rgb,
+                                p.eye_rgb,
+                                p.hair_rgb,
+                                p.hair,
+                                p.underwear,
+                            );
                             *p = HumanParams::preset(f);
-                            (p.pose, p.skin_rgb, p.eye_rgb, p.underwear) = keep;
+                            (
+                                p.pose,
+                                p.skin_rgb,
+                                p.eye_rgb,
+                                p.hair_rgb,
+                                p.hair,
+                                p.underwear,
+                            ) = keep;
                         }
                     }
                 });
@@ -176,6 +190,10 @@ impl AvatarPanel {
         if p.gender < 0.99 {
             ui.add(egui::Slider::new(&mut p.cup, 0.0..=1.0).text("Brustvolumen"));
             ui.add(egui::Slider::new(&mut p.firmness, 0.0..=1.0).text("Brustfestigkeit"));
+            ui.add(egui::Slider::new(&mut p.breast_round, 0.0..=1.0).text("Brust rund"))
+                .on_hover_text("0 = spitzer, 1 = runder");
+            ui.add(egui::Slider::new(&mut p.breast_teardrop, 0.0..=1.0).text("Brust Tropfenform"))
+                .on_hover_text("Volumen nach unten verlagert (birnenförmig)");
         }
 
         ui.separator();
@@ -225,24 +243,11 @@ impl AvatarPanel {
         ui.heading("Aussehen");
         ui.horizontal_wrapped(|ui| {
             ui.label("Haut");
-            for (name, rgb) in SKIN_TONES {
-                let c = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                let (rect, resp) =
-                    ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
-                ui.painter().rect_filled(rect, 4.0, c);
-                if p.skin_rgb == rgb {
-                    ui.painter().rect_stroke(
-                        rect,
-                        4.0,
-                        egui::Stroke::new(2.0, ui.visuals().strong_text_color()),
-                        egui::StrokeKind::Outside,
-                    );
-                }
-                if resp.on_hover_text(name).clicked() {
-                    p.skin_rgb = rgb;
-                }
-            }
-            ui.color_edit_button_srgb(&mut p.skin_rgb);
+            swatches(ui, &SKIN_TONES, &mut p.skin_rgb);
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut p.hair, "Haar");
+            swatches(ui, &HAIR_TONES, &mut p.hair_rgb);
         });
         ui.horizontal(|ui| {
             ui.label("Augen");
@@ -305,4 +310,25 @@ fn load() -> Option<Result<HumanParams, String>> {
             .map_err(|e| e.to_string())
             .and_then(|s| serde_json::from_str(&s).map_err(|e| format!("Avatar-Datei: {e}"))),
     )
+}
+
+/// Farbfelder zum Anklicken und ein Farbwähler für eigene Farben.
+fn swatches(ui: &mut egui::Ui, tones: &[(&str, [u8; 3])], value: &mut [u8; 3]) {
+    for &(name, rgb) in tones {
+        let c = egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+        ui.painter().rect_filled(rect, 4.0, c);
+        if *value == rgb {
+            ui.painter().rect_stroke(
+                rect,
+                4.0,
+                egui::Stroke::new(2.0, ui.visuals().strong_text_color()),
+                egui::StrokeKind::Outside,
+            );
+        }
+        if resp.on_hover_text(name).clicked() {
+            *value = rgb;
+        }
+    }
+    ui.color_edit_button_srgb(value);
 }
