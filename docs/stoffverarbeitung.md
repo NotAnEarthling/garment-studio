@@ -22,9 +22,12 @@ Länge davor (20 bis 100 %).
   Länge der Gegenseite gerafft, statt gegen die Naht gestaucht zu werden. Unter
   10 % gilt der Unterschied als Mehrweite (z. B. Ärmelkugel) und bleibt, wie er ist.
 
-Der Stoff neben der Linie behält seine Länge und legt sich deshalb in Falten.
-Die Raffung läuft während der Nähzeit allmählich an (gleicher Verlauf wie das
-Zusammenziehen der Nähte), damit die Teile nicht ruckartig zusammenschnellen.
+Der Stoff in einem 70 mm breiten Streifen neben der Linie wird in
+Linienrichtung allmählich mit gerafft (an der Linie voll, am Streifenrand gar
+nicht), quer dazu behält er seine Länge; dahinter legt er sich in Falten. Ohne
+diesen Streifen hält ein fester Webstoff, der auf dem Netz flach liegt, das Band
+auf, und ein weiter Rock rutscht über die Hüfte. Die Raffung läuft in der ersten
+Hälfte der Nähzeit an, damit weite Teile nicht abrutschen, bevor sie greift.
 Die Raffung steckt im vierten Wert der Bedingungsparameter (`SimSetup.params[k][3]`,
 Anteil, um den die Ruhelänge schrumpft); CPU- und GPU-Solver rechnen dasselbe.
 

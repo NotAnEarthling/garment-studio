@@ -18,6 +18,72 @@ use std::collections::HashMap;
 /// Längenverhältnis der Nahtseiten, ab dem die längere Seite als gekräuselt gilt.
 pub const GATHER_SEAM_RATIO: f64 = 0.9;
 
+/// Anteil der Stoffsteifigkeit, den ein Gummizug an seinen Kanten zusätzlich trägt.
+const RIM_SHARE: f64 = 1.0;
+
+/// Breite des Streifens neben einer Raffung, in dem der Stoff allmählich mit
+/// gerafft wird (mm). Ohne ihn hält der flach vernetzte Stoff das Band auf.
+pub const GATHER_STRIP: f64 = 70.0;
+
+/// Verteilt die Raffung `ratio` entlang der Punktfolge `chain` auf den Streifen
+/// daneben: Netzkanten werden in Richtung der Linie verkürzt, an der Linie voll,
+/// am Rand des Streifens gar nicht (weicher Übergang). Quer zur Linie bleibt die
+/// Länge. Liefert die Zahl der verkürzten Kanten.
+fn shrink_strip(
+    mesh: &GarmentMesh,
+    setup: &mut SimSetup,
+    stretch: &[usize],
+    chain: &[u32],
+    ratio: f64,
+) -> usize {
+    if chain.len() < 2 || ratio >= 1.0 {
+        return 0;
+    }
+    let r = &mesh.rest2d;
+    let piece = mesh.piece_of[chain[0] as usize];
+    let segs: Vec<([f64; 2], [f64; 2])> = chain
+        .windows(2)
+        .map(|w| (r[w[0] as usize], r[w[1] as usize]))
+        .collect();
+    let mut count = 0;
+    for &k in stretch {
+        let [a, b] = setup.pairs[k];
+        if mesh.piece_of[a as usize] != piece || mesh.piece_of[b as usize] != piece {
+            continue;
+        }
+        let (pa, pb) = (r[a as usize], r[b as usize]);
+        let m = [(pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0];
+        // nächstes Linienstück
+        let mut best = (f64::INFINITY, [1.0, 0.0]);
+        for (p, q) in &segs {
+            let d = [q[0] - p[0], q[1] - p[1]];
+            let l2 = (d[0] * d[0] + d[1] * d[1]).max(1e-12);
+            let t = (((m[0] - p[0]) * d[0] + (m[1] - p[1]) * d[1]) / l2).clamp(0.0, 1.0);
+            let c = [p[0] + d[0] * t, p[1] + d[1] * t];
+            let dist = (m[0] - c[0]).hypot(m[1] - c[1]);
+            if dist < best.0 {
+                let l = l2.sqrt();
+                best = (dist, [d[0] / l, d[1] / l]);
+            }
+        }
+        if best.0 >= GATHER_STRIP {
+            continue;
+        }
+        let t = best.0 / GATHER_STRIP;
+        let rd = ratio + (1.0 - ratio) * t * t * (3.0 - 2.0 * t);
+        let e = [pb[0] - pa[0], pb[1] - pa[1]];
+        let el = e[0].hypot(e[1]).max(1e-12);
+        let c = ((e[0] * best.1[0] + e[1] * best.1[1]) / el).abs().min(1.0);
+        let factor = ((rd * c).powi(2) + (1.0 - c * c)).sqrt();
+        let shrink = (1.0 - factor) as f32;
+        if shrink > setup.params[k][3] {
+            setup.params[k][3] = shrink;
+            count += 1;
+        }
+    }
+    count
+}
+
 /// Kräuselfaden: Nachgiebigkeit der Kanten (praktisch undehnbar).
 const GATHER_COMPLIANCE: f32 = 1e-7;
 
@@ -77,6 +143,8 @@ pub fn apply_finishing(
         }
     }
     let find = |a: u32, b: u32| stretch_of.get(&(a.min(b), a.max(b))).copied();
+    let mut stretch: Vec<usize> = stretch_of.values().copied().collect();
+    stretch.sort_unstable();
 
     // Gekräuselte Nähte: ist eine Seite deutlich länger, wird ihr Rand auf die Länge
     // der anderen gerafft, statt gegen die Naht gestaucht zu werden.
@@ -109,12 +177,7 @@ pub fn apply_finishing(
         }
         let long = if la > lb { &ca } else { &cb };
         for c in long {
-            for w in c.windows(2) {
-                if let Some(k) = find(w[0], w[1]) {
-                    setup.params[k][3] = setup.params[k][3].max((1.0 - ratio) as f32);
-                    report.gathered_seam_edges += 1;
-                }
-            }
+            report.gathered_seam_edges += shrink_strip(mesh, setup, &stretch, c, ratio);
         }
     }
 
@@ -135,6 +198,7 @@ pub fn apply_finishing(
                 },
             };
             let ratio = el.sanitized_ratio();
+            shrink_strip(mesh, setup, &stretch, &chain, ratio);
             for w in chain.windows(2) {
                 let Some(k) = find(w[0], w[1]) else { continue };
                 setup.params[k][3] = (1.0 - ratio) as f32;
@@ -144,7 +208,12 @@ pub fn apply_finishing(
                         // Federsteifigkeit des Bandstücks: F / L bei der gerafften Länge
                         let l = (rest_mm(w[0], w[1]) / 1000.0 * ratio).max(1e-6);
                         let k_band = el.force.max(0.1) / l;
-                        (1.0 / k_band) as f32
+                        // Der Stoff am Band gibt beim Raffen nach, indem er Falten wirft;
+                        // auf dem Netz liegt er aber in der Ebene und hält dagegen. Damit
+                        // das Band trotzdem auf seine Länge kommt, trägt es die
+                        // Kantensteifigkeit des Stoffs zusätzlich zu seiner eigenen.
+                        let k_fabric = 1.0 / (setup.params[k][1] as f64).max(1e-12);
+                        (1.0 / (k_band + RIM_SHARE * k_fabric)) as f32
                     }
                 };
                 report.elastic_edges += 1;

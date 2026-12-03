@@ -324,7 +324,7 @@ fn rect_skirt(width: f64) -> (Vec<Piece>, Vec<Seam>) {
                 Op::corner(-width / 2.0, 600.0),
             ],
             slot,
-            [0.0, -1065.0],
+            [0.0, -1005.0],
             sheet,
         );
         p.fabric_id = "poplin".into();
@@ -343,7 +343,7 @@ fn rect_skirt(width: f64) -> (Vec<Piece>, Vec<Seam>) {
     )
 }
 
-/// Rechteckrock mit Gummizug im Bund: beide Bahnen sind oben auf 55 % gerafft.
+/// Rechteckrock mit Gummizug im Bund: beide Bahnen sind oben auf 50 % gerafft.
 pub fn elastic_skirt_project() -> Project {
     let (mut pieces, seams) = rect_skirt(640.0);
     for (k, p) in pieces.iter_mut().enumerate() {
@@ -355,7 +355,7 @@ pub fn elastic_skirt_project() -> Project {
                 to: 1.0,
             },
             kind: ElasticKind::Elastic,
-            ratio: 0.55,
+            ratio: 0.5,
             force: 20.0,
         });
     }
@@ -384,7 +384,7 @@ pub fn gathered_skirt_project() -> Project {
             "Bund",
             vec![],
             PlacementSlot::Front,
-            [0.0, -465.0],
+            [0.0, -405.0],
             [0.0, 680.0],
         )
     };

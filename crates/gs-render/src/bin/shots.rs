@@ -655,10 +655,10 @@ fn finishing_shots(dir: &str, frames: usize) {
             ..OrbitCamera::default()
         },
         OrbitCamera {
-            target: Vec3::new(0.0, 0.98, 0.0),
+            target: Vec3::new(0.0, 0.9, 0.0),
             yaw: 0.35,
-            pitch: 0.35,
-            distance: 0.9,
+            pitch: 0.25,
+            distance: 1.0,
             ..OrbitCamera::default()
         },
     ];

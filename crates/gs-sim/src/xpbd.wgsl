@@ -73,7 +73,7 @@ fn solve(@builtin(global_invocation_id) id: vec3u) {
   let prm = con.prm;
   var rest = prm.x;
   if (prm.z == KIND_SEAM) { rest = rest * S.seamScale; }
-  else { rest = rest * (1.0 - prm.w * (1.0 - S.seamScale)); }
+  else { rest = rest * (1.0 - prm.w * min(2.0 * (1.0 - S.seamScale), 1.0)); }
   let alpha = prm.y / (S.dt * S.dt);
   let dl = -(len - rest) / (wsum + alpha) / len;
   X[ij.x] = vec4f(a.xyz + a.w * dl * d, a.w);

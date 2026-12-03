@@ -212,6 +212,9 @@ fn ungleich_lange_naht_wird_gekraeuselt() {
         .map(|q| q[3])
         .filter(|&s| s > 0.0)
         .collect();
-    assert!(shrunk.len() >= 20, "{}", shrunk.len());
-    assert!(shrunk.iter().all(|s| (s - 0.5).abs() < 0.03), "{shrunk:?}");
+    // Rand voll auf die halbe Länge gerafft, der Streifen daneben allmählich weniger
+    let full = shrunk.iter().filter(|&&s| (s - 0.5).abs() < 0.01).count();
+    assert!(full >= 50, "{full} Kanten voll gerafft");
+    assert!(shrunk.iter().all(|&s| s <= 0.5 + 1e-4));
+    assert!(shrunk.iter().any(|&s| s > 0.1 && s < 0.4));
 }
