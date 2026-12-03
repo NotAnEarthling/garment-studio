@@ -175,6 +175,15 @@ pub struct Piece {
     /// für Zeichnung und Ausgabe, die Simulation rechnet mit der Nählinie.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub seam_allowance: f64,
+    /// Lage bei mehreren Kleidungsstücken übereinander: 0 = innen, höhere Lagen
+    /// liegen außen. Höhere Lagen werden weiter vom Körper angeordnet und vom
+    /// Stoff darunter immer nach außen geschoben.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub layer: u32,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -379,6 +388,64 @@ pub struct Fabric {
     pub friction: f64,
     /// Stoffdicke in mm, gleichzeitig Kollisionsabstand.
     pub thickness: f64,
+    /// Biegesteifigkeit schräg zum Fadenlauf, µN·m: Biegen in Richtung 45° rechts
+    /// bzw. links der Kette. Fehlt der Wert, gilt das Mittel aus Kette und Schuss.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend_bias_right: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend_bias_left: Option<f64>,
+    /// Knicken beim Biegen in Schussrichtung bzw. schräg; fehlt der Wert, gilt
+    /// [`Fabric::buckling`] (Kette).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buckling_weft: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buckling_bias: Option<f64>,
+    /// Dehngrenze (Anteil, 0,05 = 5 %): darüber wird der Stoff um
+    /// [`Fabric::stretch_stiffening`] steifer, wie gewebte Fäden, die sich strecken.
+    #[serde(default = "default_stretch_limit")]
+    pub stretch_limit: f64,
+    /// Versteifung über der Dehngrenze (1 = linear).
+    #[serde(default = "one")]
+    pub stretch_stiffening: f64,
+    /// Innere Dämpfung (0 bis 1): bremst Schwingungen im Stoff, ohne die Ruhelage
+    /// zu ändern. Hohe Werte fallen ruhiger und langsamer.
+    #[serde(default = "default_fabric_damping")]
+    pub damping: f64,
+}
+
+fn default_stretch_limit() -> f64 {
+    0.1
+}
+fn one() -> f64 {
+    1.0
+}
+fn default_fabric_damping() -> f64 {
+    0.1
+}
+
+impl Default for Fabric {
+    fn default() -> Self {
+        Fabric {
+            id: "stoff".into(),
+            name: "Stoff".into(),
+            density: 150.0,
+            stretch_warp: 10000.0,
+            stretch_weft: 8000.0,
+            shear: 300.0,
+            bend_warp: 5.0,
+            bend_weft: 4.0,
+            buckling: 0.5,
+            friction: 0.4,
+            thickness: 2.5,
+            bend_bias_right: None,
+            bend_bias_left: None,
+            buckling_weft: None,
+            buckling_bias: None,
+            stretch_limit: default_stretch_limit(),
+            stretch_stiffening: 1.0,
+            damping: default_fabric_damping(),
+        }
+    }
 }
 
 impl Fabric {
@@ -395,11 +462,36 @@ impl Fabric {
         1.0 / inv.max(1e-12)
     }
 
-    /// Biegesteifigkeit (N·m) einer Knickkante, die im Winkel `angle` zur Kette liegt.
+    /// Schrägbiegung rechts und links (µN·m), ggf. aus Kette und Schuss gemittelt.
+    pub fn bend_bias(&self) -> (f64, f64) {
+        let mean = 0.5 * (self.bend_warp + self.bend_weft);
+        (
+            self.bend_bias_right.unwrap_or(mean),
+            self.bend_bias_left.unwrap_or(mean),
+        )
+    }
+
+    /// Biegesteifigkeit (N·m) einer Knickkante, die im Winkel `angle` (Bogenmaß,
+    /// gegen den Uhrzeigersinn, 0 bis π) zur Kette liegt.
+    ///
+    /// Die Biegerichtung steht senkrecht zur Kante. Zwischen den vier Messrichtungen
+    /// Kette (0°), schräg rechts (45°), Schuss (90°) und schräg links (135°) wird mit
+    /// a₀ + a₁·cos 2φ + a₂·sin 2φ + a₃·cos 4φ glatt interpoliert; bei gleicher
+    /// Schrägbiegung ist das genau das bisherige Kette·cos² + Schuss·sin².
     pub fn bend_at(&self, angle: f64) -> f64 {
-        let (s, c) = angle.sin_cos();
-        // Kante quer zur Kette (s = 1) biegt den Stoff in Kettrichtung
-        (self.bend_warp * s * s + self.bend_weft * c * c) * 1e-6
+        let (br, bl) = self.bend_bias();
+        let phi = angle - std::f64::consts::FRAC_PI_2;
+        let v = directional(self.bend_warp, br, self.bend_weft, bl, phi);
+        v.max(0.05 * self.bend_warp.min(self.bend_weft)) * 1e-6
+    }
+
+    /// Restanteil nach dem Knicken für eine Kante im Winkel `angle` zur Kette.
+    pub fn buckling_at(&self, angle: f64) -> f64 {
+        let w = self.buckling;
+        let f = self.buckling_weft.unwrap_or(w);
+        let b = self.buckling_bias.unwrap_or(w);
+        let phi = angle - std::f64::consts::FRAC_PI_2;
+        directional(w, b, f, b, phi).clamp(0.01, 1.0)
     }
 
     /// Kennwerte in sinnvolle Grenzen bringen (Eingaben aus der Oberfläche).
@@ -415,9 +507,26 @@ impl Fabric {
             buckling: pos(self.buckling, 0.01, 1.0),
             friction: pos(self.friction, 0.0, 1.0),
             thickness: pos(self.thickness, 0.1, 20.0),
+            bend_bias_right: self.bend_bias_right.map(|v| pos(v, 0.01, 1e5)),
+            bend_bias_left: self.bend_bias_left.map(|v| pos(v, 0.01, 1e5)),
+            buckling_weft: self.buckling_weft.map(|v| pos(v, 0.01, 1.0)),
+            buckling_bias: self.buckling_bias.map(|v| pos(v, 0.01, 1.0)),
+            stretch_limit: pos(self.stretch_limit, 0.005, 2.0),
+            stretch_stiffening: pos(self.stretch_stiffening, 1.0, 100.0),
+            damping: pos(self.damping, 0.0, 1.0),
             ..self.clone()
         }
     }
+}
+
+/// Glatte Interpolation eines Kennwerts aus vier Richtungen: `v0` bei φ = 0,
+/// `v45`, `v90`, `v135`; periodisch mit π.
+pub fn directional(v0: f64, v45: f64, v90: f64, v135: f64, phi: f64) -> f64 {
+    let a0 = 0.25 * (v0 + v45 + v90 + v135);
+    let a1 = 0.5 * (v0 - v90);
+    let a2 = 0.5 * (v45 - v135);
+    let a3 = 0.25 * (v0 + v90 - v45 - v135);
+    a0 + a1 * (2.0 * phi).cos() + a2 * (2.0 * phi).sin() + a3 * (4.0 * phi).cos()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

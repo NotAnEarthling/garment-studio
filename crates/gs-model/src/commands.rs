@@ -28,6 +28,11 @@ pub enum Command {
         id: String,
         resolution: f64,
     },
+    /// Lage eines Teils (0 = innen).
+    SetLayer {
+        id: String,
+        layer: u32,
+    },
     /// Fadenlauf eines Teils in Grad (0 = Kette senkrecht im Schnitt).
     SetGrain {
         id: String,
@@ -81,6 +86,11 @@ pub enum Command {
         direction: SeamDirection,
     },
     SetSim(SimSettings),
+    /// Qualitätsstufe: Netzweite aller Teile (mm) und Teilschritte je Bild.
+    SetQuality {
+        resolution: f64,
+        substeps: u32,
+    },
     SetPieceState {
         id: String,
         state: PieceState,
@@ -290,6 +300,10 @@ impl Command {
                 next.fabrics.push(f.sanitized());
                 Ok(next)
             }
+            Command::SetLayer { id, layer } => map_piece(p, id, |pc| {
+                pc.layer = (*layer).min(9);
+                Ok(())
+            }),
             Command::SetResolution { id, resolution } => map_piece(p, id, |pc| {
                 pc.resolution = resolution.max(4.0);
                 Ok(())
@@ -459,6 +473,17 @@ impl Command {
                     .find(|s| &s.id == id)
                     .ok_or_else(|| format!("Naht {id} gibt es nicht"))?;
                 s.direction = *direction;
+                Ok(next)
+            }
+            Command::SetQuality {
+                resolution,
+                substeps,
+            } => {
+                let mut next = p.clone();
+                for pc in &mut next.pieces {
+                    pc.resolution = resolution.max(4.0);
+                }
+                next.sim.substeps = (*substeps).clamp(1, 200);
                 Ok(next)
             }
             Command::SetSim(sim) => Ok(Project {

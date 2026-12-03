@@ -15,7 +15,7 @@ const SLOTS: u32 = 16u;
 
 @group(0) @binding(0) var<uniform> SG: SelfGlobals;
 @group(0) @binding(1) var<storage, read_write> X: array<vec4f>;
-@group(0) @binding(2) var<storage, read> P: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> P: array<vec4f>;
 @group(0) @binding(3) var<storage, read> tris: array<vec4u>;
 @group(0) @binding(4) var<storage, read> info: array<vec4f>;
 @group(0) @binding(5) var<storage, read> contact: array<vec2f>;
@@ -63,14 +63,19 @@ fn barycentric(q: vec3f, a: vec3f, b: vec3f, c: vec3f) -> vec4f {
   return vec4f(0.0);
 }
 
-// Verschiebung von Punkt i durch Dreieck t; w = 1, wenn sie sich berühren.
+// Verschiebung von Punkt i durch Dreieck t; w = 0 ohne Berührung, sonst
+// 1 + Anteil, der verschiedene Lagen sortiert.
 fn triPush(i: u32, xi: vec3f, pi: vec3f, wi: f32, t: u32) -> vec4f {
   let tri = tris[t];
   if (tri.x == i || tri.y == i || tri.z == i) { return vec4f(0.0); }
   let me = info[i];
-  if (me.w > 0.0 && (info[tri.x].w > 0.0 || info[tri.y].w > 0.0 || info[tri.z].w > 0.0)) {
+  // w = Naht + 2 · Lage
+  let seamT = ((u32(info[tri.x].w) | u32(info[tri.y].w) | u32(info[tri.z].w)) & 1u) != 0u;
+  if ((u32(me.w) & 1u) != 0u && seamT) {
     return vec4f(0.0);
   }
+  let layerI = u32(me.w) >> 1u;
+  let layerT = u32(info[tri.x].w) >> 1u;
   if (info[tri.x].z == me.z) {
     for (var k = 0u; k < 3u; k++) {
       let o = info[tri[k]];
@@ -87,24 +92,43 @@ fn triPush(i: u32, xi: vec3f, pi: vec3f, wi: f32, t: u32) -> vec4f {
   if (len < 1e-12) { return vec4f(0.0); }
   nrm = nrm / len;
   let d = dot(xi - a, nrm);
-  if (abs(d) > thick + SG.margin) { return vec4f(0.0); }
+  // äußere Lage gegen innere: sortiert, greift tief und schiebt allein
+  let outer = layerI > layerT;
+  var reach = thick + SG.margin;
+  if (outer) { reach = max(SG.cell, reach); }
+  if (abs(d) > reach) { return vec4f(0.0); }
   let bary = barycentric(xi - nrm * d, a, b, c);
   if (bary.w == 0.0) { return vec4f(0.0); }
   let pa = P[tri.x].xyz; let pb = P[tri.y].xyz; let pc = P[tri.z].xyz;
   let dp = dot(pi - pa, cross(pb - pa, pc - pa));
   var side = 1.0;
-  if (abs(dp) > 1e-12) { side = sign(dp); } else if (d != 0.0) { side = sign(d); }
-  let depth = thick - side * d;
+  if (layerI != layerT) {
+    // höhere Lage außen, auf der Seite der Normale
+    if (layerI < layerT) { side = -1.0; }
+  } else if (abs(dp) > 1e-12) { side = sign(dp); } else if (d != 0.0) { side = sign(d); }
+  var depth = thick - side * d;
   if (depth <= 0.0) { return vec4f(0.0); }
-  let wt = (A.w + B.w + C.w) / 3.0;
-  let share = wi / (wi + wt);
+  // innere Lage auf der falschen Seite: das löst die äußere
+  if (layerI < layerT && side * d < 0.0) { return vec4f(0.0); }
+  var share = wi / (wi + (A.w + B.w + C.w) / 3.0);
+  if (outer) {
+    // verhakte Lagen schrittweise lösen (LAYER_STEP in selfcol.rs)
+    depth = min(depth, 0.0005);
+    share = 1.0;
+  }
   var push = nrm * (side * depth);
   let movedT = (a - pa) * bary.x + (b - pb) * bary.y + (c - pc) * bary.z;
   let rel = (xi - pi) - movedT;
   let tang = rel - nrm * dot(rel, nrm);
   let tl = length(tang);
   if (tl > 1e-12) { push = push - tang * min(1.0, ct.y * depth / tl); }
-  return vec4f(push * share, 1.0);
+  // w = 1 + Anteil, der Lagen sortiert (wie tri_push in selfcol.rs)
+  var sortPart = 0.0;
+  if (outer) {
+    let inward = max(0.0, -dot(xi - pi, nrm) * side);
+    sortPart = max(0.0, (depth - inward) / depth);
+  }
+  return vec4f(push * share, 1.0 + sortPart);
 }
 
 @compute @workgroup_size(64)
@@ -112,29 +136,42 @@ fn sc_collide(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
   if (i >= SG.count) { return; }
   let q = X[i];
-  Y[i] = q;
+  Y[i] = vec4f(q.xyz, 0.0);
   if (q.w == 0.0) { return; }
   let xi = q.xyz;
   let pi = P[i].xyz;
   let home = cellOf(xi);
   var sum = vec3f(0.0);
   var hits = 0.0;
+  var all = 0.0;
+  var sorted = 0.0;
   for (var n = 0; n < 27; n++) {
     let c = home + vec3i(n % 3 - 1, (n / 3) % 3 - 1, n / 9 - 1);
     let h = cellHash(c);
     let used = min(atomicLoad(&cellCount[h]), SLOTS);
     for (var k = 0u; k < used; k++) {
       let r = triPush(i, xi, pi, q.w, slots[h * SLOTS + k]);
-      sum += r.xyz;
-      hits += r.w;
+      if (r.w > 0.0) {
+        sum += r.xyz;
+        hits += 1.0;
+        let l = length(r.xyz);
+        all += l;
+        sorted += l * (r.w - 1.0);
+      }
     }
   }
-  if (hits > 0.0) { Y[i] = vec4f(xi + sum / hits, q.w); }
+  // w: Anteil, der Lagen sortiert (wandert auch in die vorige Lage, ohne Geschwindigkeit)
+  var frac = 0.0;
+  if (all > 0.0) { frac = sorted / all; }
+  if (hits > 0.0) { Y[i] = vec4f(xi + sum / hits, frac); }
 }
 
 @compute @workgroup_size(64)
 fn sc_apply(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
   if (i >= SG.count) { return; }
-  X[i] = vec4f(Y[i].xyz, X[i].w);
+  let x = X[i];
+  let y = Y[i];
+  P[i] = vec4f(P[i].xyz + (y.xyz - x.xyz) * y.w, P[i].w);
+  X[i] = vec4f(y.xyz, x.w);
 }

@@ -82,7 +82,7 @@ impl CpuSolver {
             self.solve_constraints(dt, sew);
             self.weld(weld_strength(self.time, sew_time));
             if self_active(sew) {
-                self_collide(&self.setup, &mut self.grid, &mut self.x, &self.prev);
+                self_collide(&self.setup, &mut self.grid, &mut self.x, &mut self.prev);
             }
             self.collide(1.0 - sew);
             self.update_velocity(dt, damping);
@@ -122,6 +122,41 @@ impl CpuSolver {
     fn solve_constraints(&mut self, dt: f32, scale: f32) {
         let inv = 1.0 / (dt * dt);
         let x = Shared(self.x.as_mut_ptr());
+        let prev = &self.prev;
+        // Membran: Kette, Schuss und Schub je Dreieck
+        let setup = &self.setup;
+        let membrane = |k: usize| {
+            let t = setup.membranes[k];
+            // Sicherheit: innerhalb einer Farbe berührt jedes Dreieck eigene Punkte.
+            let p = unsafe {
+                [
+                    x.at(t[0] as usize),
+                    x.at(t[1] as usize),
+                    x.at(t[2] as usize),
+                ]
+            };
+            let q = [
+                Vec3::from_slice(&prev[t[0] as usize]),
+                Vec3::from_slice(&prev[t[1] as usize]),
+                Vec3::from_slice(&prev[t[2] as usize]),
+            ];
+            solve_membrane(
+                p,
+                q,
+                setup.membrane_inv[k],
+                setup.membrane_params[k],
+                setup.membrane_limits[k],
+                dt,
+            );
+        };
+        for c in self.setup.membrane_color_offsets.windows(2) {
+            let range = c[0] as usize..c[1] as usize;
+            if range.len() >= PAR_MIN {
+                range.into_par_iter().with_min_len(512).for_each(membrane);
+            } else {
+                range.for_each(membrane);
+            }
+        }
         let (pairs, params) = (&self.setup.pairs, &self.setup.params);
         let one = |k: usize| {
             let [ia, ib] = pairs[k];
@@ -179,9 +214,12 @@ impl CpuSolver {
                 ]
             };
             let mut c = Vec3::ZERO;
+            let mut dc = Vec3::ZERO;
             let mut wsum = 0.0;
             for q in 0..4 {
-                c += Vec3::from_slice(&p[q][..3]) * w4[q];
+                let pq = Vec3::from_slice(&p[q][..3]);
+                c += pq * w4[q];
+                dc += (pq - Vec3::from_slice(&prev[h[q] as usize])) * w4[q];
                 wsum += p[q][3] * w4[q] * w4[q];
             }
             if wsum == 0.0 {
@@ -192,7 +230,9 @@ impl CpuSolver {
             // übergeblendet zwischen Schwelle und 1,5-facher Schwelle
             let t = ((c.length() - prm[1]) / (0.5 * prm[1])).clamp(0.0, 1.0);
             let compliance = prm[0] * (1.0 + t * (1.0 / prm[2] - 1.0));
-            let dl = -c / (wsum + compliance * inv);
+            // innere Dämpfung (XPBD): bremst die Krümmungsänderung
+            let gamma = prm[3] / dt;
+            let dl = -(c + dc * gamma) / ((1.0 + gamma) * wsum + compliance * inv);
             for q in 0..4 {
                 let s = p[q][3] * w4[q];
                 p[q][0] += s * dl.x;
@@ -375,5 +415,75 @@ impl Solver for CpuSolver {
         if self.grabbed.is_none_or(|(i, _)| i != index) {
             self.x[index][3] = w;
         }
+    }
+}
+
+/// Eine Membranbedingung (Dreieck) in drei Gauss-Seidel-Schritten: Dehnung in Kette,
+/// Dehnung in Schuss, Schub. `q` ist die Lage zu Beginn des Teilschritts (Dämpfung).
+/// Gleiche Rechnung wie `membrane` in xpbd.wgsl.
+pub(crate) fn solve_membrane(
+    p: [&mut [f32; 4]; 3],
+    q: [Vec3; 3],
+    d: [f32; 4],
+    prm: [f32; 4],
+    lim: [f32; 4],
+    dt: f32,
+) {
+    let w = [p[0][3], p[1][3], p[2][3]];
+    if w[0] + w[1] + w[2] == 0.0 {
+        return;
+    }
+    let inv = 1.0 / (dt * dt);
+    let gamma = prm[3] / dt;
+    let mut x = [
+        Vec3::from_slice(&p[0][..3]),
+        Vec3::from_slice(&p[1][..3]),
+        Vec3::from_slice(&p[2][..3]),
+    ];
+    for part in 0..3 {
+        let (e1, e2) = (x[1] - x[0], x[2] - x[0]);
+        let f0 = e1 * d[0] + e2 * d[2];
+        let f1 = e1 * d[1] + e2 * d[3];
+        let (l0, l1) = (f0.length(), f1.length());
+        if l0 < 1e-9 || l1 < 1e-9 {
+            return;
+        }
+        let (n0, n1) = (f0 / l0, f1 / l1);
+        // Ableitungen nach f0 und f1
+        let (c, g0, g1, mut alpha) = match part {
+            0 => (l0 - 1.0, n0, Vec3::ZERO, prm[0]),
+            1 => (l1 - 1.0, Vec3::ZERO, n1, prm[1]),
+            _ => {
+                let cs = n0.dot(n1);
+                (cs, (n1 - n0 * cs) / l0, (n0 - n1 * cs) / l1, prm[2])
+            }
+        };
+        if part < 2 && c > lim[0] {
+            // über der Dehngrenze versteift der Stoff (stetig in 50 % der Grenze)
+            let t = ((c - lim[0]) / (0.5 * lim[0])).clamp(0.0, 1.0);
+            alpha /= 1.0 + t * (lim[1] - 1.0);
+        }
+        let gb = g0 * d[0] + g1 * d[1];
+        let gc = g0 * d[2] + g1 * d[3];
+        let ga = -(gb + gc);
+        let grad = [ga, gb, gc];
+        let wsum =
+            w[0] * ga.length_squared() + w[1] * gb.length_squared() + w[2] * gc.length_squared();
+        if wsum < 1e-20 {
+            continue;
+        }
+        // Dämpfung nur auf den Schub: auf der steifen Dehnung bremste sie das Ausgleichen
+        // (mehr Restdehnung bei gleich vielen Teilschritten)
+        let g = if part == 2 { gamma } else { 0.0 };
+        let dc = (0..3).map(|i| grad[i].dot(x[i] - q[i])).sum::<f32>();
+        let dl = -(c + g * dc) / ((1.0 + g) * wsum + alpha * inv);
+        for i in 0..3 {
+            x[i] += grad[i] * (w[i] * dl);
+        }
+    }
+    for i in 0..3 {
+        p[i][0] = x[i].x;
+        p[i][1] = x[i].y;
+        p[i][2] = x[i].z;
     }
 }

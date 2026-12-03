@@ -9,48 +9,132 @@ pub const DEFAULT_RESOLUTION: f64 = 10.0;
 /// Teilschritte je Bild, siehe [`DEFAULT_RESOLUTION`].
 pub const DEFAULT_SUBSTEPS: u32 = 60;
 
-/// Drei Voreinstellungen für Etappe 1. Kalibrierte Kennwerte folgen in Etappe 2.
+/// Qualitätsstufen: Name, Netzweite (mm), Teilschritte je Bild. Feinere Netze geben
+/// schmalere Falten, brauchen aber mehr Rechenzeit (etwa quadratisch zur Feinheit).
+pub const QUALITY_LEVELS: [(&str, f64, u32); 4] = [
+    ("Entwurf", 16.0, 20),
+    ("Standard", DEFAULT_RESOLUTION, DEFAULT_SUBSTEPS),
+    ("Fein", 6.0, 80),
+    ("Sehr fein", 4.0, 100),
+];
+
+/// Eine Zeile der Stoffbibliothek.
+struct Row {
+    id: &'static str,
+    name: &'static str,
+    /// g/m²
+    g: f64,
+    /// Zug Kette, Schuss, Schub (N/m)
+    warp: f64,
+    weft: f64,
+    shear: f64,
+    /// Biegung Kette, Schuss (µN·m), Schrägbiegung rechts/links als Anteil am Mittel
+    bw: f64,
+    bf: f64,
+    bias: [f64; 2],
+    /// Knicken Kette, Schuss, schräg
+    buck: [f64; 3],
+    /// Dehngrenze (Anteil) und Versteifung darüber
+    limit: f64,
+    stiff: f64,
+    damping: f64,
+    friction: f64,
+    /// mm
+    thick: f64,
+    /// Fallkoeffizient, an dem die Biegung geeicht ist (Fallversuch nach Cusick,
+    /// Probe 30 cm, Teller 18 cm). Referenzabgleich oder Mitte veröffentlichter Werte.
+    drape: f64,
+}
+
+#[rustfmt::skip]
+const LIBRARY: &[Row] = &[
+    // Die ersten zwölf behalten ihre Reihenfolge (ältere Projekte und Tests).
+    Row { id: "jersey", name: "Baumwolljersey", g: 180.0, warp: 900.0, weft: 350.0, shear: 60.0, bw: 0.9, bf: 0.6, bias: [1.0, 1.0], buck: [0.5, 0.5, 0.6], limit: 0.35, stiff: 3.0, damping: 0.15, friction: 0.4, thick: 3.0, drape: 0.25 },
+    Row { id: "denim", name: "Denim (12 oz)", g: 400.0, warp: 40000.0, weft: 25000.0, shear: 1500.0, bw: 33.0, bf: 22.0, bias: [0.85, 0.7], buck: [0.3, 0.3, 0.4], limit: 0.04, stiff: 8.0, damping: 0.2, friction: 0.5, thick: 4.0, drape: 0.66 },
+    Row { id: "silk", name: "Seide (Habotai)", g: 70.0, warp: 5000.0, weft: 4000.0, shear: 100.0, bw: 0.6, bf: 0.5, bias: [1.0, 1.0], buck: [0.6, 0.6, 0.7], limit: 0.05, stiff: 6.0, damping: 0.05, friction: 0.25, thick: 2.0, drape: 0.32 },
+    Row { id: "poplin", name: "Baumwollpopeline", g: 120.0, warp: 15000.0, weft: 10000.0, shear: 400.0, bw: 6.8, bf: 5.1, bias: [0.9, 0.9], buck: [0.4, 0.4, 0.5], limit: 0.04, stiff: 8.0, damping: 0.1, friction: 0.4, thick: 2.5, drape: 0.61 },
+    Row { id: "linen", name: "Leinen", g: 180.0, warp: 25000.0, weft: 20000.0, shear: 900.0, bw: 22.3, bf: 17.8, bias: [0.9, 0.9], buck: [0.3, 0.3, 0.4], limit: 0.03, stiff: 10.0, damping: 0.12, friction: 0.45, thick: 3.0, drape: 0.8 },
+    Row { id: "wool", name: "Wollflanell", g: 280.0, warp: 8000.0, weft: 6000.0, shear: 350.0, bw: 17.2, bf: 13.8, bias: [1.0, 1.0], buck: [0.5, 0.5, 0.6], limit: 0.06, stiff: 5.0, damping: 0.2, friction: 0.5, thick: 3.5, drape: 0.7 },
+    Row { id: "chiffon", name: "Chiffon", g: 50.0, warp: 3000.0, weft: 2500.0, shear: 60.0, bw: 0.182, bf: 0.182, bias: [1.0, 1.0], buck: [0.7, 0.7, 0.8], limit: 0.06, stiff: 5.0, damping: 0.05, friction: 0.3, thick: 2.0, drape: 0.29 },
+    Row { id: "rib", name: "Rippstrick", g: 250.0, warp: 250.0, weft: 90.0, shear: 25.0, bw: 5.0, bf: 4.0, bias: [1.0, 1.0], buck: [0.6, 0.6, 0.6], limit: 0.5, stiff: 3.0, damping: 0.15, friction: 0.5, thick: 3.0, drape: 0.41 },
+    Row { id: "fleece", name: "Fleece", g: 280.0, warp: 1500.0, weft: 900.0, shear: 150.0, bw: 24.8, bf: 20.7, bias: [1.0, 1.0], buck: [0.6, 0.6, 0.6], limit: 0.3, stiff: 3.0, damping: 0.3, friction: 0.6, thick: 4.0, drape: 0.78 },
+    Row { id: "leather", name: "Nappaleder", g: 650.0, warp: 60000.0, weft: 55000.0, shear: 12000.0, bw: 300.0, bf: 280.0, bias: [1.0, 1.0], buck: [0.2, 0.2, 0.2], limit: 0.08, stiff: 3.0, damping: 0.3, friction: 0.6, thick: 4.0, drape: 0.97 },
+    Row { id: "neoprene", name: "Neopren", g: 550.0, warp: 2500.0, weft: 2500.0, shear: 600.0, bw: 250.0, bf: 250.0, bias: [1.0, 1.0], buck: [0.8, 0.8, 0.8], limit: 0.5, stiff: 2.0, damping: 0.3, friction: 0.6, thick: 5.0, drape: 0.97 },
+    Row { id: "satin", name: "Polyestersatin", g: 110.0, warp: 12000.0, weft: 9000.0, shear: 250.0, bw: 2.0, bf: 1.6, bias: [1.0, 1.0], buck: [0.5, 0.5, 0.6], limit: 0.05, stiff: 6.0, damping: 0.08, friction: 0.2, thick: 2.0, drape: 0.36 },
+    // Gewebe, leicht
+    Row { id: "georgette", name: "Georgette", g: 70.0, warp: 3500.0, weft: 3000.0, shear: 70.0, bw: 0.432, bf: 0.389, bias: [1.0, 1.0], buck: [0.7, 0.7, 0.8], limit: 0.08, stiff: 4.0, damping: 0.05, friction: 0.35, thick: 2.0, drape: 0.32 },
+    Row { id: "crepe-de-chine", name: "Crêpe de Chine", g: 85.0, warp: 5000.0, weft: 4200.0, shear: 90.0, bw: 1.32, bf: 1.15, bias: [1.0, 1.0], buck: [0.6, 0.6, 0.7], limit: 0.06, stiff: 5.0, damping: 0.06, friction: 0.3, thick: 2.0, drape: 0.37 },
+    Row { id: "voile", name: "Baumwollvoile", g: 70.0, warp: 8000.0, weft: 6000.0, shear: 150.0, bw: 2.0, bf: 1.6, bias: [0.9, 0.9], buck: [0.5, 0.5, 0.6], limit: 0.05, stiff: 6.0, damping: 0.08, friction: 0.35, thick: 2.0, drape: 0.48 },
+    Row { id: "batiste", name: "Batist", g: 90.0, warp: 10000.0, weft: 8000.0, shear: 250.0, bw: 3.25, bf: 2.79, bias: [0.9, 0.9], buck: [0.45, 0.45, 0.55], limit: 0.05, stiff: 6.0, damping: 0.08, friction: 0.35, thick: 2.0, drape: 0.52 },
+    Row { id: "challis", name: "Viskose-Challis", g: 120.0, warp: 6000.0, weft: 4500.0, shear: 120.0, bw: 1.39, bf: 1.16, bias: [1.0, 1.0], buck: [0.6, 0.6, 0.7], limit: 0.06, stiff: 5.0, damping: 0.06, friction: 0.3, thick: 2.0, drape: 0.35 },
+    Row { id: "organza", name: "Organza", g: 45.0, warp: 9000.0, weft: 8000.0, shear: 400.0, bw: 4.12, bf: 3.63, bias: [0.9, 0.9], buck: [0.3, 0.3, 0.4], limit: 0.04, stiff: 8.0, damping: 0.08, friction: 0.3, thick: 1.5, drape: 0.7 },
+    Row { id: "taffeta", name: "Taft", g: 90.0, warp: 14000.0, weft: 12000.0, shear: 600.0, bw: 8.78, bf: 7.68, bias: [0.9, 0.9], buck: [0.3, 0.3, 0.4], limit: 0.04, stiff: 8.0, damping: 0.1, friction: 0.25, thick: 2.0, drape: 0.75 },
+    Row { id: "ripstop", name: "Nylon-Ripstop", g: 60.0, warp: 15000.0, weft: 15000.0, shear: 800.0, bw: 4.01, bf: 4.01, bias: [0.9, 0.9], buck: [0.35, 0.35, 0.45], limit: 0.04, stiff: 8.0, damping: 0.1, friction: 0.25, thick: 1.5, drape: 0.65 },
+    // Gewebe, mittel bis schwer
+    Row { id: "oxford", name: "Oxford-Hemdenstoff", g: 140.0, warp: 18000.0, weft: 12000.0, shear: 500.0, bw: 12.8, bf: 9.13, bias: [0.9, 0.9], buck: [0.4, 0.4, 0.5], limit: 0.04, stiff: 8.0, damping: 0.1, friction: 0.4, thick: 2.5, drape: 0.74 },
+    Row { id: "chambray", name: "Chambray", g: 130.0, warp: 16000.0, weft: 11000.0, shear: 450.0, bw: 9.31, bf: 7.45, bias: [0.9, 0.9], buck: [0.4, 0.4, 0.5], limit: 0.04, stiff: 8.0, damping: 0.1, friction: 0.4, thick: 2.5, drape: 0.68 },
+    Row { id: "wool-crepe", name: "Wollcrêpe", g: 220.0, warp: 6000.0, weft: 4500.0, shear: 200.0, bw: 6.0, bf: 5.0, bias: [1.0, 1.0], buck: [0.55, 0.55, 0.65], limit: 0.08, stiff: 4.0, damping: 0.15, friction: 0.45, thick: 3.0, drape: 0.5 },
+    Row { id: "gabardine", name: "Wollgabardine", g: 240.0, warp: 20000.0, weft: 14000.0, shear: 700.0, bw: 18.0, bf: 13.0, bias: [0.9, 0.7], buck: [0.4, 0.4, 0.5], limit: 0.04, stiff: 7.0, damping: 0.15, friction: 0.45, thick: 3.0, drape: 0.65 },
+    Row { id: "tweed", name: "Tweed", g: 380.0, warp: 15000.0, weft: 11000.0, shear: 900.0, bw: 41.7, bf: 34.8, bias: [0.9, 0.9], buck: [0.4, 0.4, 0.5], limit: 0.05, stiff: 6.0, damping: 0.25, friction: 0.6, thick: 4.0, drape: 0.8 },
+    Row { id: "corduroy", name: "Cord", g: 320.0, warp: 20000.0, weft: 12000.0, shear: 800.0, bw: 33.3, bf: 18.5, bias: [0.9, 0.9], buck: [0.4, 0.35, 0.5], limit: 0.04, stiff: 7.0, damping: 0.2, friction: 0.5, thick: 4.0, drape: 0.75 },
+    Row { id: "denim-light", name: "Denim leicht (8 oz)", g: 270.0, warp: 30000.0, weft: 18000.0, shear: 1000.0, bw: 20.0, bf: 13.3, bias: [0.85, 0.7], buck: [0.3, 0.3, 0.4], limit: 0.04, stiff: 8.0, damping: 0.18, friction: 0.5, thick: 3.5, drape: 0.6 },
+    Row { id: "canvas", name: "Canvas", g: 380.0, warp: 50000.0, weft: 40000.0, shear: 2500.0, bw: 86.7, bf: 72.2, bias: [0.9, 0.9], buck: [0.25, 0.25, 0.35], limit: 0.03, stiff: 10.0, damping: 0.25, friction: 0.55, thick: 4.0, drape: 0.9 },
+    Row { id: "velvet", name: "Samt", g: 300.0, warp: 9000.0, weft: 7000.0, shear: 300.0, bw: 6.86, bf: 6.0, bias: [1.0, 1.0], buck: [0.6, 0.6, 0.7], limit: 0.06, stiff: 5.0, damping: 0.2, friction: 0.6, thick: 3.5, drape: 0.5 },
+    // Maschenware
+    Row { id: "viscose-jersey", name: "Viskosejersey", g: 170.0, warp: 500.0, weft: 200.0, shear: 40.0, bw: 0.4, bf: 0.3, bias: [1.0, 1.0], buck: [0.6, 0.6, 0.6], limit: 0.35, stiff: 3.0, damping: 0.1, friction: 0.35, thick: 2.5, drape: 0.22 },
+    Row { id: "interlock", name: "Interlock", g: 220.0, warp: 1000.0, weft: 450.0, shear: 80.0, bw: 4.11, bf: 3.08, bias: [1.0, 1.0], buck: [0.55, 0.55, 0.55], limit: 0.3, stiff: 3.0, damping: 0.15, friction: 0.45, thick: 3.0, drape: 0.4 },
+    Row { id: "french-terry", name: "Sweat (French Terry)", g: 300.0, warp: 1500.0, weft: 700.0, shear: 120.0, bw: 10.1, bf: 7.56, bias: [1.0, 1.0], buck: [0.55, 0.55, 0.55], limit: 0.3, stiff: 3.0, damping: 0.2, friction: 0.5, thick: 3.5, drape: 0.55 },
+    Row { id: "coarse-knit", name: "Grobstrick", g: 450.0, warp: 400.0, weft: 250.0, shear: 40.0, bw: 15.0, bf: 12.5, bias: [1.0, 1.0], buck: [0.6, 0.6, 0.6], limit: 0.5, stiff: 3.0, damping: 0.25, friction: 0.6, thick: 6.0, drape: 0.55 },
+    Row { id: "tricot", name: "Elastan-Tricot", g: 190.0, warp: 300.0, weft: 150.0, shear: 30.0, bw: 0.6, bf: 0.5, bias: [1.0, 1.0], buck: [0.6, 0.6, 0.6], limit: 0.5, stiff: 4.0, damping: 0.1, friction: 0.3, thick: 2.0, drape: 0.25 },
+    Row { id: "tulle", name: "Tüll", g: 30.0, warp: 600.0, weft: 400.0, shear: 30.0, bw: 0.947, bf: 0.947, bias: [1.0, 1.0], buck: [0.5, 0.5, 0.5], limit: 0.2, stiff: 4.0, damping: 0.08, friction: 0.3, thick: 1.5, drape: 0.5 },
+    // Leder und Beschichtetes
+    Row { id: "faux-leather", name: "Kunstleder", g: 420.0, warp: 30000.0, weft: 15000.0, shear: 3000.0, bw: 93.9, bf: 78.3, bias: [1.0, 1.0], buck: [0.25, 0.25, 0.3], limit: 0.1, stiff: 3.0, damping: 0.3, friction: 0.55, thick: 3.0, drape: 0.9 },
+    Row { id: "suede", name: "Veloursleder", g: 550.0, warp: 40000.0, weft: 35000.0, shear: 6000.0, bw: 85.3, bf: 76.8, bias: [1.0, 1.0], buck: [0.3, 0.3, 0.3], limit: 0.08, stiff: 3.0, damping: 0.3, friction: 0.65, thick: 3.5, drape: 0.85 },
+];
+
 /// Stoffbibliothek. Die Kennwerte liegen in der Größenordnung veröffentlichter
-/// Messungen (Zugversuch, KES-Biegeprüfung) für diese Stoffarten. Die Biegung
-/// von Jersey, Denim und Satin ist an einem Referenz-Fallversuch nachgestellt
-/// (Abgleich 2026-12-03, siehe `docs/referenz-abgleich.md`).
+/// Messungen (Zugversuch, KES-Biegeprüfung) für diese Stoffarten. Die Biegung jedes
+/// Stoffs ist am Fallversuch auf [`fabric_drape_target`] geeicht; Jersey, Satin,
+/// Popeline, Denim und Leder an einem Referenz-Fallversuch
+/// (Abgleich 2026-12-03, siehe `docs/referenz-abgleich.md`), die übrigen an der Mitte
+/// veröffentlichter Fallkoeffizienten.
 pub fn fabrics() -> Vec<Fabric> {
-    #[rustfmt::skip]
-    let table: [(&str, &str, f64, f64, f64, f64, f64, f64, f64, f64, f64); 12] = [
-        // id, Name, g/m², Kette N/m, Schuss N/m, Schub N/m, Biegung Kette µN·m, Schuss µN·m, Knicken, Reibung, Dicke mm
-        ("jersey", "Baumwolljersey", 180.0, 900.0, 350.0, 60.0, 0.9, 0.6, 0.5, 0.4, 3.0),
-        ("denim", "Denim", 400.0, 40000.0, 25000.0, 1500.0, 36.0, 24.0, 0.3, 0.5, 4.0),
-        ("silk", "Seide", 70.0, 5000.0, 4000.0, 100.0, 0.6, 0.5, 0.6, 0.25, 2.0),
-        ("poplin", "Baumwollpopeline", 120.0, 15000.0, 10000.0, 400.0, 8.0, 6.0, 0.4, 0.4, 2.5),
-        ("linen", "Leinen", 180.0, 25000.0, 20000.0, 900.0, 25.0, 20.0, 0.3, 0.45, 3.0),
-        ("wool", "Wollflanell", 280.0, 8000.0, 6000.0, 350.0, 20.0, 16.0, 0.5, 0.5, 3.5),
-        ("chiffon", "Chiffon", 50.0, 3000.0, 2500.0, 60.0, 0.3, 0.3, 0.7, 0.3, 2.0),
-        ("rib", "Rippstrick", 250.0, 250.0, 90.0, 25.0, 5.0, 4.0, 0.6, 0.5, 3.0),
-        ("fleece", "Fleece", 280.0, 1500.0, 900.0, 150.0, 30.0, 25.0, 0.6, 0.6, 4.0),
-        ("leather", "Nappaleder", 650.0, 60000.0, 55000.0, 12000.0, 300.0, 280.0, 0.2, 0.6, 4.0),
-        ("neoprene", "Neopren", 550.0, 2500.0, 2500.0, 600.0, 250.0, 250.0, 0.8, 0.6, 5.0),
-        ("satin", "Polyestersatin", 110.0, 12000.0, 9000.0, 250.0, 2.0, 1.6, 0.5, 0.2, 2.0),
-    ];
-    table
+    LIBRARY
         .iter()
-        .map(
-            |&(id, name, density, warp, weft, shear, bw, bf, buckling, friction, thickness)| {
-                Fabric {
-                    id: id.into(),
-                    name: name.into(),
-                    density,
-                    stretch_warp: warp,
-                    stretch_weft: weft,
-                    shear,
-                    bend_warp: bw,
-                    bend_weft: bf,
-                    buckling,
-                    friction,
-                    thickness,
-                }
-            },
-        )
+        .map(|r| {
+            let mean = 0.5 * (r.bw + r.bf);
+            Fabric {
+                id: r.id.into(),
+                name: r.name.into(),
+                density: r.g,
+                stretch_warp: r.warp,
+                stretch_weft: r.weft,
+                shear: r.shear,
+                bend_warp: r.bw,
+                bend_weft: r.bf,
+                bend_bias_right: Some(round3(mean * r.bias[0])),
+                bend_bias_left: Some(round3(mean * r.bias[1])),
+                buckling: r.buck[0],
+                buckling_weft: Some(r.buck[1]),
+                buckling_bias: Some(r.buck[2]),
+                stretch_limit: r.limit,
+                stretch_stiffening: r.stiff,
+                damping: r.damping,
+                friction: r.friction,
+                thickness: r.thick,
+            }
+        })
         .collect()
+}
+
+/// Fallkoeffizient, auf den die Biegung eines Bibliotheksstoffs geeicht ist.
+pub fn fabric_drape_target(id: &str) -> Option<f64> {
+    LIBRARY.iter().find(|r| r.id == id).map(|r| r.drape)
+}
+
+fn round3(v: f64) -> f64 {
+    let m = 10f64.powi(2 - v.abs().log10().floor() as i32);
+    (v * m).round() / m
 }
 
 type Op = OutlinePoint;
@@ -108,6 +192,7 @@ fn piece(
         internal_shapes: vec![],
         state: PieceState::Active,
         seam_allowance: 10.0,
+        layer: 0,
     }
 }
 
@@ -342,5 +427,6 @@ pub fn rectangle_piece(id: &str, name: &str, w: f64, h: f64, x: f64, y: f64) -> 
         internal_shapes: vec![],
         state: PieceState::Active,
         seam_allowance: 0.0,
+        layer: 0,
     }
 }

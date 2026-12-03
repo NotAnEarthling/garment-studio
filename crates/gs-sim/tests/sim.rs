@@ -86,7 +86,7 @@ fn gpu_schliesst_die_naehte_und_bleibt_ausserhalb_der_figur() {
 }
 
 #[test]
-fn gpu_und_cpu_stimmen_nach_200_teilschritten_ueberein() {
+fn gpu_und_cpu_stimmen_ueberein() {
     let Some(ctx) = gpu() else { return };
     let avatar = build_mannequin();
     let sdf = Sdf::for_avatar(&avatar);
@@ -99,27 +99,49 @@ fn gpu_und_cpu_stimmen_nach_200_teilschritten_ueberein() {
     let prep = prepare_simulation(&project, &avatar);
     let mut cpu = CpuSolver::new(prep.setup.clone(), sdf.clone());
     let mut gpu = GpuSolver::new(&ctx, prep.setup.clone(), &sdf).unwrap();
-    // 10 Bilder zu 20 Teilschritten
-    cpu.step(10, 1.0 / 60.0);
-    gpu.step(10, 1.0 / 60.0);
-    let (a, b) = (cpu.positions(), gpu.positions());
-    let (mut max, mut sum) = (0f32, 0f32);
-    for (p, q) in a.iter().zip(&b) {
-        let d = Vec3::from_slice(p).distance(Vec3::from_slice(q));
-        max = max.max(d);
-        sum += d;
-    }
-    println!(
-        "GPU gegen CPU nach 200 Teilschritten: größte Abweichung {:.4} mm, mittlere {:.5} mm",
-        max * 1000.0,
-        sum / a.len() as f32 * 1000.0
+    // Bilder zu 20 Teilschritten. Rundungsunterschiede (FMA, Summenreihenfolge) wachsen beim Nähen chaotisch an:
+    // nach einem Bild muss alles genau passen, nach zehn noch im Mittel.
+    let compare = |cpu: &mut CpuSolver, gpu: &mut GpuSolver, frames: usize| {
+        cpu.step(frames, 1.0 / 60.0);
+        gpu.step(frames, 1.0 / 60.0);
+        let (a, b) = (cpu.positions(), gpu.positions());
+        let (mut max, mut sum) = (0f32, 0f32);
+        for (p, q) in a.iter().zip(&b) {
+            let d = Vec3::from_slice(p).distance(Vec3::from_slice(q));
+            max = max.max(d);
+            sum += d;
+        }
+        let mean = sum / a.len() as f32;
+        println!(
+            "GPU gegen CPU nach {} Teilschritten: größte Abweichung {:.4} mm, mittlere {:.5} mm",
+            (cpu.time() * 60.0 * 20.0).round(),
+            max * 1000.0,
+            mean * 1000.0
+        );
+        (max, mean)
+    };
+    let (max, _) = compare(&mut cpu, &mut gpu, 1);
+    assert!(max < 0.00005, "nach einem Bild {max}");
+    let (max, mean) = compare(&mut cpu, &mut gpu, 9);
+    assert!(
+        max < 0.002 && mean < 0.00005,
+        "nach zehn Bildern {max} {mean}"
     );
-    assert!(max < 0.0005);
 }
 
 fn hanging_cloth() -> (SimSetup, usize) {
+    hanging_cloth_with(None, 0.0)
+}
+
+/// Tuch 500 × 500 mm, oben festgehalten; wahlweise mit eigenem Stoff und Fadenlauf.
+fn hanging_cloth_with(fabric: Option<gs_model::Fabric>, grain: f64) -> (SimSetup, usize) {
     let mut project: Project = empty_project();
     project.pieces = vec![rectangle_piece("tuch", "Tuch", 500.0, 500.0, 0.0, 0.0)];
+    if let Some(f) = fabric {
+        project.pieces[0].fabric_id = f.id.clone();
+        project.fabrics = vec![f];
+    }
+    project.pieces[0].grain = grain;
     project.sim.sew_time = 0.0;
     let mesh = build_garment_mesh(&project);
     let initial: Vec<Vec3> = mesh
@@ -523,4 +545,191 @@ fn selbstkollision_auf_der_gpu_wie_auf_der_cpu() {
     }
     assert!(gaps[0].abs() < 0.001, "{gaps:?}");
     assert!(gaps[1] > 0.002, "{gaps:?}");
+}
+
+#[test]
+fn hoehere_lage_kommt_nach_aussen() {
+    // „Außen“ ist die Seite der Dreiecksnormale. Das Tuch auf der Innenseite bekommt
+    // Lage 1 und muss durch das andere hindurch nach außen.
+    let stand = drape::drape_stand();
+    let sdf = drape::drape_sdf(&stand);
+    let (mut setup, piece_of) = two_layers(true);
+    let t = setup.triangles[0];
+    let p = |i: u32| Vec3::from_slice(&setup.particles[i as usize]);
+    let up = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).y > 0.0;
+    // two_layers legt Teil 1 über Teil 0
+    let inner: u16 = if up { 0 } else { 1 };
+    for (info, &k) in setup.self_col.info.iter_mut().zip(&piece_of) {
+        if k == inner {
+            info[3] += 2.0;
+        }
+    }
+    let mut s = CpuSolver::new(setup, sdf);
+    s.step(120, 1.0 / 60.0);
+    let x = s.positions();
+    assert!(x.iter().all(|p| p.iter().all(|v| v.is_finite())));
+    // Höhe von Teil 1 über Teil 0, auf die Normale bezogen
+    let gap = layer_gap(&x, &piece_of) * if up { 1.0 } else { -1.0 };
+    println!(
+        "Normale nach oben: {up}, Lage 0 außerhalb von Lage 1: {:.2} mm",
+        gap * 1000.0
+    );
+    assert!(gap < -0.002, "äußere Lage liegt nicht außen: {gap}");
+}
+
+#[test]
+fn stoffnormalen_zeigen_nach_aussen() {
+    // Grundlage der Lagenregel: Die Dreiecksnormalen des angelegten Stoffs zeigen
+    // einheitlich vom Körper weg.
+    let avatar = build_mannequin();
+    let sdf = Sdf::for_avatar(&avatar);
+    let prep = prepare_simulation(&tshirt_project(), &avatar);
+    let mut s = CpuSolver::new(prep.setup.clone(), sdf.clone());
+    s.step(60, 1.0 / 60.0);
+    let x: Vec<Vec3> = s.x().iter().map(|p| Vec3::from_slice(p)).collect();
+    let (mut outward, mut all) = (0, 0);
+    for t in &prep.setup.triangles {
+        let (a, b, c) = (x[t[0] as usize], x[t[1] as usize], x[t[2] as usize]);
+        let m = (a + b + c) / 3.0;
+        let g = sdf.gradient(m);
+        // nur Stoff nah am Körper, dort ist die Richtung eindeutig
+        if g == Vec3::ZERO || sdf.value(m) > 0.03 {
+            continue;
+        }
+        all += 1;
+        if (b - a).cross(c - a).dot(g) > 0.0 {
+            outward += 1;
+        }
+    }
+    println!("{outward} von {all} Normalen nach außen");
+    assert!(outward as f32 > 0.97 * all as f32);
+}
+
+/// Länge des hängenden Tuchs nach 4 s (m).
+fn hanging_length(fabric: gs_model::Fabric, grain: f64) -> f32 {
+    let (setup, _) = hanging_cloth_with(Some(fabric), grain);
+    let mut s = CpuSolver::new(setup, Sdf::empty());
+    s.step(240, 1.0 / 60.0);
+    2.5 - s.x().iter().map(|p| p[1]).fold(f32::INFINITY, f32::min)
+}
+
+/// Weicher, schwerer Stoff, damit die Dehnung messbar wird.
+fn soft_fabric() -> gs_model::Fabric {
+    gs_model::Fabric {
+        id: "weich".into(),
+        density: 600.0,
+        stretch_warp: 30.0,
+        stretch_weft: 30.0,
+        shear: 2.0,
+        stretch_limit: 2.0,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn schraeg_haengt_der_stoff_laenger_als_im_fadenlauf() {
+    // Schub getrennt von Kette und Schuss: im Fadenlauf trägt die Kette, schräg
+    // gibt der weiche Schub nach.
+    let straight = hanging_length(soft_fabric(), 0.0);
+    let bias = hanging_length(soft_fabric(), 45.0);
+    let mut stiff_shear = soft_fabric();
+    stiff_shear.shear = 30.0;
+    let bias_stiff = hanging_length(stiff_shear, 45.0);
+    println!(
+        "Fadenlauf {:.1} mm, schräg {:.1} mm, schräg mit steifem Schub {:.1} mm",
+        straight * 1000.0,
+        bias * 1000.0,
+        bias_stiff * 1000.0
+    );
+    assert!(bias > straight + 0.01, "{bias} {straight}");
+    assert!(bias_stiff < bias - 0.01, "{bias_stiff} {bias}");
+}
+
+#[test]
+fn ueber_der_dehngrenze_wird_der_stoff_steifer() {
+    let mut soft = soft_fabric();
+    soft.stretch_warp = 6.0;
+    soft.stretch_weft = 6.0;
+    let linear = hanging_length(soft.clone(), 0.0);
+    let mut f = soft;
+    f.stretch_limit = 0.05;
+    f.stretch_stiffening = 20.0;
+    let limited = hanging_length(f, 0.0);
+    println!(
+        "linear {:.1} mm, mit Dehngrenze 5 % {:.1} mm",
+        linear * 1000.0,
+        limited * 1000.0
+    );
+    assert!(limited < linear - 0.02, "{limited} {linear}");
+}
+
+#[test]
+fn schraegbiegung_rechts_und_links_getrennt() {
+    let f = gs_model::Fabric {
+        bend_warp: 10.0,
+        bend_weft: 6.0,
+        bend_bias_right: Some(4.0),
+        bend_bias_left: Some(2.0),
+        ..Default::default()
+    };
+    let deg = |d: f64| d.to_radians();
+    // Kante quer zur Kette biegt in Kettrichtung
+    assert!((f.bend_at(deg(90.0)) * 1e6 - 10.0).abs() < 1e-9);
+    assert!((f.bend_at(deg(0.0)) * 1e6 - 6.0).abs() < 1e-9);
+    // Biegerichtung 45° rechts der Kette: Kante bei 135°
+    assert!((f.bend_at(deg(135.0)) * 1e6 - 4.0).abs() < 1e-9);
+    assert!((f.bend_at(deg(45.0)) * 1e6 - 2.0).abs() < 1e-9);
+    // ohne Schrägwerte wie bisher: Kette·sin² + Schuss·cos²
+    let g = gs_model::Fabric {
+        bend_bias_right: None,
+        bend_bias_left: None,
+        ..f
+    };
+    for a in [10.0, 30.0, 60.0, 120.0] {
+        let (s, c) = deg(a).sin_cos();
+        assert!((g.bend_at(deg(a)) * 1e6 - (10.0 * s * s + 6.0 * c * c)).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn hoehere_lage_auf_der_gpu_wie_auf_der_cpu() {
+    let Some(ctx) = gpu() else { return };
+    let stand = drape::drape_stand();
+    let sdf = drape::drape_sdf(&stand);
+    let (mut setup, piece_of) = two_layers(true);
+    let t = setup.triangles[0];
+    let p = |i: u32| Vec3::from_slice(&setup.particles[i as usize]);
+    let up = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).y > 0.0;
+    let inner: u16 = if up { 0 } else { 1 };
+    for (info, &k) in setup.self_col.info.iter_mut().zip(&piece_of) {
+        if k == inner {
+            info[3] += 2.0;
+        }
+    }
+    let mut g = GpuSolver::new(&ctx, setup, &sdf).unwrap();
+    g.step(120, 1.0 / 60.0);
+    let x = g.positions();
+    assert!(x.iter().all(|p| p.iter().all(|v| v.is_finite())));
+    let gap = layer_gap(&x, &piece_of) * if up { 1.0 } else { -1.0 };
+    println!("GPU: Lage 0 außerhalb von Lage 1: {:.2} mm", gap * 1000.0);
+    assert!(gap < -0.002, "äußere Lage liegt nicht außen: {gap}");
+}
+
+/// Alle Bibliotheksstoffe treffen ihren Fallkoeffizienten (dauert einige Minuten:
+/// `cargo test --release -p gs-sim -- --ignored bibliothek`).
+#[test]
+#[ignore]
+fn bibliothek_trifft_die_fallkoeffizienten() {
+    use rayon::prelude::*;
+    let lib = gs_model::presets::fabrics();
+    let bad: Vec<String> = lib
+        .par_iter()
+        .filter_map(|f| {
+            let soll = gs_model::presets::fabric_drape_target(&f.id).unwrap() as f32;
+            let r = gs_sim::drape::run_drape_cpu(f, 8.0, 4.0);
+            println!("{:<15} {:.2} (Ziel {soll:.2})", f.id, r.coefficient);
+            ((r.coefficient - soll).abs() > 0.04).then(|| format!("{} {:.2}", f.id, r.coefficient))
+        })
+        .collect();
+    assert!(bad.is_empty(), "{bad:?}");
 }

@@ -50,6 +50,19 @@ pub struct SimSetup {
     /// Nachgiebigkeit, Knickschwelle (m), Restanteil nach dem Knicken, frei
     pub hinge_params: Vec<[f32; 4]>,
     pub hinge_color_offsets: Vec<u32>,
+    /// Membran je Dreieck (Kette, Schuss, Schub getrennt): Punkte a, b, c, frei;
+    /// nach Farben sortiert
+    pub membranes: Vec<[u32; 4]>,
+    /// Inverse der Ruhelage im Fadenlauf-System (Zeilen d00, d01, d10, d11, 1/m)
+    pub membrane_inv: Vec<[f32; 4]>,
+    /// Nachgiebigkeit Kette, Schuss, Schub (m/N) und Dämpfungszeit (s)
+    pub membrane_params: Vec<[f32; 4]>,
+    /// Dehngrenze, Versteifung darüber, frei, frei
+    pub membrane_limits: Vec<[f32; 4]>,
+    pub membrane_color_offsets: Vec<u32>,
+    /// Netzkanten mit Ruhelänge (m), zum Messen der Dehnung
+    pub edges: Vec<[u32; 2]>,
+    pub edge_rest: Vec<f32>,
     /// Nahtgruppen (Punkte, die nach dem Nähen verschweißt werden): Mitglieder und Beginn je Gruppe
     pub weld_members: Vec<u32>,
     pub weld_offsets: Vec<u32>,
@@ -63,7 +76,10 @@ pub struct SimSetup {
 impl SimSetup {
     /// Farben der Paare und der Scharniere zusammen.
     pub fn colors(&self) -> usize {
-        self.color_offsets.len() - 1 + self.hinge_colors()
+        self.color_offsets.len() - 1 + self.hinge_colors() + self.membrane_colors()
+    }
+    pub fn membrane_colors(&self) -> usize {
+        self.membrane_color_offsets.len().saturating_sub(1)
     }
     pub fn hinge_colors(&self) -> usize {
         self.hinge_color_offsets.len().saturating_sub(1)
@@ -247,6 +263,38 @@ pub fn folded_distance(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], angle
         .sqrt()
 }
 
+/// Zeitkonstante der inneren Dämpfung bei Dämpfung 1 (s). Im Solver wird daraus
+/// γ = τ / Δt (XPBD-Dämpfung nach Macklin u. a. 2016).
+pub const DAMPING_TAU: f64 = 3e-4;
+
+/// Winkel der Strecke `d` zur Kette `warp`, gegen den Uhrzeigersinn, 0 bis π.
+pub fn grain_angle_of(warp: [f64; 2], d: [f64; 2]) -> f64 {
+    let cross = warp[0] * d[1] - warp[1] * d[0];
+    let dot = warp[0] * d[0] + warp[1] * d[1];
+    cross.atan2(dot).rem_euclid(std::f64::consts::PI)
+}
+
+/// Inverse der Ruhelage eines Dreiecks in Fadenlauf-Koordinaten (Kette, Schuss) und
+/// seine Fläche. `None` bei entartetem Dreieck.
+pub fn membrane_rest(p: [[f64; 2]; 3], warp: [f64; 2]) -> Option<([f64; 4], f64)> {
+    let weft = [-warp[1], warp[0]];
+    let m = |q: [f64; 2]| {
+        [
+            q[0] * warp[0] + q[1] * warp[1],
+            q[0] * weft[0] + q[1] * weft[1],
+        ]
+    };
+    let (a, b, c) = (m(p[0]), m(p[1]), m(p[2]));
+    let e1 = [b[0] - a[0], b[1] - a[1]];
+    let e2 = [c[0] - a[0], c[1] - a[1]];
+    let det = e1[0] * e2[1] - e2[0] * e1[1];
+    let area = det.abs() / 2.0;
+    if area < 1e-12 {
+        return None;
+    }
+    Some(([e2[1] / det, -e2[0] / det, -e1[1] / det, e1[0] / det], area))
+}
+
 /// Faltlinien halten ihren Winkel deutlich steifer als normaler Stoff
 /// (Faktor auf die Nachgiebigkeit).
 const FOLD_STIFFNESS: f64 = 0.02;
@@ -336,34 +384,53 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             edge_area[edges[&(a.min(b), a.max(b))]] += ar;
         }
     }
-    // Winkel einer Kante zur Kette des Teils (Fadenlauf: 0° = senkrecht im Schnitt)
-    let grain_angle = |i: u32, j: u32| {
+    // Kette des Teils im Schnitt (Fadenlauf: 0° = senkrecht)
+    let warp_of = |i: u32| {
         let g = project.pieces[mesh.piece_of[i as usize] as usize]
             .grain
             .to_radians();
-        let warp = [g.sin(), g.cos()];
-        let (a, b) = (r[i as usize], r[j as usize]);
-        let d = [b[0] - a[0], b[1] - a[1]];
-        let len = d[0].hypot(d[1]).max(1e-12);
-        ((d[0] * warp[0] + d[1] * warp[1]) / len)
-            .clamp(-1.0, 1.0)
-            .acos()
+        [g.sin(), g.cos()]
     };
+    // Winkel einer Kante zur Kette, gegen den Uhrzeigersinn (0 bis π)
+    let grain_angle = |i: u32, j: u32| {
+        let (a, b) = (r[i as usize], r[j as usize]);
+        grain_angle_of(warp_of(i), [b[0] - a[0], b[1] - a[1]])
+    };
+    // Membran: Kette, Schuss und Schub je Dreieck getrennt
+    let mut membrane_list: Vec<([u32; 4], [f32; 4], [f32; 4], [f32; 4])> = Vec::new();
+    for t in &mesh.triangles {
+        let f = &fabric_of[mesh.piece_of[t[0] as usize] as usize];
+        let m = |v: u32| [r[v as usize][0] / 1000.0, r[v as usize][1] / 1000.0];
+        let Some((inv, area)) = membrane_rest([m(t[0]), m(t[1]), m(t[2])], warp_of(t[0])) else {
+            continue;
+        };
+        let comp = |e: f64| (1.0 / (e.max(1e-3) * area)) as f32;
+        membrane_list.push((
+            [t[0], t[1], t[2], 0],
+            inv.map(|x| x as f32),
+            [
+                comp(f.stretch_warp),
+                comp(f.stretch_weft),
+                comp(f.shear),
+                (f.damping.clamp(0.0, 1.0) * DAMPING_TAU) as f32,
+            ],
+            [
+                f.stretch_limit.max(1e-3) as f32,
+                f.stretch_stiffening.max(1.0) as f32,
+                0.0,
+                0.0,
+            ],
+        ));
+    }
     let mut list: Vec<Raw> = Vec::new();
     let mut hinge_list: Vec<([u32; 4], [f32; 4], [f32; 4])> = Vec::new();
+    let mut edges = Vec::with_capacity(edge_list.len());
+    let mut edge_rest = Vec::with_capacity(edge_list.len());
     for (k, ((i, j), opp)) in edge_list.iter().enumerate() {
         let f = &fabric_of[mesh.piece_of[*i as usize] as usize];
-        let len_m = rest(*i, *j) as f64;
         let theta = grain_angle(*i, *j);
-        // Federsteifigkeit der Kante aus der Flächensteifigkeit: k = E·A/L²
-        let k_edge = f.stretch_at(theta) * edge_area[k] / (len_m * len_m).max(1e-12);
-        list.push(Raw {
-            i: *i,
-            j: *j,
-            rest: len_m as f32,
-            compliance: (1.0 / k_edge.max(1e-9)) as f32,
-            kind: ConstraintKind::Stretch,
-        });
+        edges.push([*i, *j]);
+        edge_rest.push(rest(*i, *j));
         let [c, d] = opp[..] else { continue };
         if let Some(&angle) = folds.get(&(*i, *j)) {
             // Faltlinie: fester Abstand der Gegenpunkte für den Faltwinkel
@@ -400,8 +467,8 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             [
                 compliance as f32,
                 threshold as f32,
-                f.buckling.clamp(0.01, 1.0) as f32,
-                0.0,
+                f.buckling_at(theta) as f32,
+                (f.damping.clamp(0.0, 1.0) * DAMPING_TAU) as f32,
             ],
         ));
     }
@@ -418,12 +485,16 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
 
     let (sorted, color_offsets) = color_constraints(&list, |c| (c.i, c.j), n);
     let (hinges_sorted, hinge_color_offsets) = color_hinges(&hinge_list, |h| h.0, n);
+    let (membranes_sorted, membrane_color_offsets) =
+        color_hinges(&membrane_list, |m| [m.0[0], m.0[1], m.0[2], m.0[2]], n);
     let (weld_members, weld_offsets) = weld_groups(&mesh.seam_pairs, n);
     let self_thickness_max = contact.iter().map(|c| c[0]).fold(0.0, f32::max);
     let self_col = if project.sim.self_collision {
+        let layers: Vec<u32> = project.pieces.iter().map(|pc| pc.layer).collect();
         self_setup(
             &mesh.rest2d,
             &mesh.piece_of,
+            &layers,
             &mesh.triangles,
             &weld_members,
             self_thickness_max,
@@ -447,6 +518,13 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         hinge_k: hinges_sorted.iter().map(|h| h.1).collect(),
         hinge_params: hinges_sorted.iter().map(|h| h.2).collect(),
         hinge_color_offsets,
+        membranes: membranes_sorted.iter().map(|m| m.0).collect(),
+        membrane_inv: membranes_sorted.iter().map(|m| m.1).collect(),
+        membrane_params: membranes_sorted.iter().map(|m| m.2).collect(),
+        membrane_limits: membranes_sorted.iter().map(|m| m.3).collect(),
+        membrane_color_offsets,
+        edges,
+        edge_rest,
         self_col,
         self_thickness_max,
         weld_members,

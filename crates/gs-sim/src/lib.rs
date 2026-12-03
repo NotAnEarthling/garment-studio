@@ -17,9 +17,9 @@ pub use cpu::CpuSolver;
 pub use gpu::{GpuContext, GpuSolver};
 pub use placement::{SlotFrame, place_garment, slot_frame, wrap_point};
 pub use setup::{
-    BUCKLE_ANGLE_DEG, ConstraintKind, SimSetup, build_sim_setup, color_constraints, color_hinges,
-    fixed_vertices, folded_distance, gravity_scale, hinge_measure_at, hinge_weights,
-    pinned_vertices, seam_scale, weld_groups, weld_strength,
+    BUCKLE_ANGLE_DEG, ConstraintKind, DAMPING_TAU, SimSetup, build_sim_setup, color_constraints,
+    color_hinges, fixed_vertices, folded_distance, grain_angle_of, gravity_scale, hinge_measure_at,
+    hinge_weights, membrane_rest, pinned_vertices, seam_scale, weld_groups, weld_strength,
 };
 
 use glam::Vec3;
@@ -126,14 +126,15 @@ pub fn metrics(setup: &SimSetup, x: &[[f32; 4]], sdf: &Sdf) -> Metrics {
                 m.seam_mean += d;
                 n_seam += 1;
             }
-            ConstraintKind::Stretch => {
-                let s = (d - prm[0]).abs() / prm[0];
-                m.strain_max = m.strain_max.max(s);
-                m.strain_mean += s;
-                n_stretch += 1;
-            }
-            ConstraintKind::Bend => {}
+            ConstraintKind::Stretch | ConstraintKind::Bend => {}
         }
+    }
+    for ([a, b], rest) in setup.edges.iter().zip(&setup.edge_rest) {
+        let d = Vec3::from_slice(&x[*a as usize]).distance(Vec3::from_slice(&x[*b as usize]));
+        let s = (d - rest).abs() / rest.max(1e-9);
+        m.strain_max = m.strain_max.max(s);
+        m.strain_mean += s;
+        n_stretch += 1;
     }
     m.seam_mean /= n_seam.max(1) as f32;
     m.strain_mean /= n_stretch.max(1) as f32;

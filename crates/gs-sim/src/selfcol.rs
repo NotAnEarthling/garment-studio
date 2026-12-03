@@ -10,6 +10,14 @@
 //! derselben Ausgangslage (Jacobi), dadurch ist das Ergebnis unabhängig von
 //! der Reihenfolge. Die GPU (selfcol.wgsl) rechnet dieselben Regeln.
 //!
+//! Liegen Punkt und Dreieck in verschiedenen Lagen (`Piece::layer`), entscheidet
+//! nicht die vorige Seite, sondern die Lage: die höhere liegt außen, also auf der
+//! Seite der Dreiecksnormale (die angelegten Teile sind so vernetzt, dass die
+//! Normalen vom Körper weg zeigen, siehe Test `stoffnormalen_zeigen_nach_aussen`).
+//! Die äußere Lage weicht allein aus, greift tiefer (bis eine Rasterzelle) und
+//! rückt höchstens [`LAYER_STEP`] je Teilschritt, wobei die Verschiebung auch die
+//! vorige Lage mitnimmt: verhakte Lagen lösen sich so ohne Schwung.
+//!
 //! Ausgenommen sind Paare, die im Schnitt nah beieinander liegen (gleiches
 //! Teil, Abstand in der Ruhelage klein), und Punkte an Nähten gegen Dreiecke
 //! an Nähten eines anderen Teils, weil sich dort die Teile berühren sollen.
@@ -20,6 +28,8 @@ use rayon::prelude::*;
 
 /// Plätze je Rasterzelle.
 pub const SLOTS: usize = 16;
+/// Größte Verschiebung je Teilschritt, mit der verschiedene Lagen sortiert werden (m).
+pub const LAYER_STEP: f32 = 0.0005;
 /// Spielraum für die Bewegung in einem Teilschritt (m).
 pub const MARGIN: f32 = 0.004;
 
@@ -33,7 +43,7 @@ pub fn self_active(sew: f32) -> bool {
 /// Raster und Ausnahmen für die Selbstkollision, aus der Ruhelage berechnet.
 #[derive(Clone, Debug, Default)]
 pub struct SelfSetup {
-    /// je Punkt: Ruhelage x, y (m), Teil, 1 = an einer Naht
+    /// je Punkt: Ruhelage x, y (m), Teil, Naht + 2 · Lage (Naht: 1 = an einer Naht)
     pub info: Vec<[f32; 4]>,
     /// Kantenlänge einer Rasterzelle (m)
     pub cell: f32,
@@ -61,6 +71,7 @@ fn cell_of(p: Vec3, cell: f32) -> [i32; 3] {
 pub fn self_setup(
     rest2d_mm: &[[f64; 2]],
     piece_of: &[u16],
+    layer_of_piece: &[u32],
     triangles: &[[u32; 3]],
     seam_vertices: &[u32],
     thickness_max: f32,
@@ -101,7 +112,11 @@ pub fn self_setup(
                 (rest2d_mm[i][0] / 1000.0) as f32,
                 (rest2d_mm[i][1] / 1000.0) as f32,
                 piece_of[i] as f32,
-                if near[i] { 1.0 } else { 0.0 },
+                (near[i] as u32
+                    + 2 * layer_of_piece
+                        .get(piece_of[i] as usize)
+                        .copied()
+                        .unwrap_or(0)) as f32,
             ]
         })
         .collect();
@@ -132,7 +147,15 @@ impl SelfGrid {
 }
 
 /// Ein Durchgang Selbstkollision auf der CPU.
-pub fn self_collide(setup: &SimSetup, grid: &mut SelfGrid, x: &mut [[f32; 4]], prev: &[[f32; 4]]) {
+///
+/// Verschiebungen, die verschiedene Lagen sortieren, wandern auch in `prev`, damit sie
+/// keine Geschwindigkeit erzeugen (sonst würde die äußere Lage weggeschleudert).
+pub fn self_collide(
+    setup: &SimSetup,
+    grid: &mut SelfGrid,
+    x: &mut [[f32; 4]],
+    prev: &mut [[f32; 4]],
+) {
     let s = &setup.self_col;
     if s.cell <= 0.0 {
         return;
@@ -150,22 +173,21 @@ pub fn self_collide(setup: &SimSetup, grid: &mut SelfGrid, x: &mut [[f32; 4]], p
     }
     let (count, slots) = (&grid.count, &grid.slots);
     let xs: &[[f32; 4]] = x;
+    let ps: &[[f32; 4]] = prev;
     let body = |(i, out): (usize, &mut [f32; 4])| {
-        *out = xs[i];
-        let d = vertex_push(i, xs, prev, setup, count, slots, mask);
-        out[0] += d.x;
-        out[1] += d.y;
-        out[2] += d.z;
+        let (d, sort) = vertex_push(i, xs, ps, setup, count, slots, mask);
+        *out = [xs[i][0] + d.x, xs[i][1] + d.y, xs[i][2] + d.z, sort];
     };
     if x.len() >= 2048 {
         grid.out.par_iter_mut().enumerate().for_each(body);
     } else {
         grid.out.iter_mut().enumerate().for_each(body);
     }
-    for (xi, o) in x.iter_mut().zip(&grid.out) {
-        xi[0] = o[0];
-        xi[1] = o[1];
-        xi[2] = o[2];
+    for ((xi, pi), o) in x.iter_mut().zip(prev.iter_mut()).zip(&grid.out) {
+        for k in 0..3 {
+            pi[k] += (o[k] - xi[k]) * o[3];
+        }
+        xi[..3].copy_from_slice(&o[..3]);
     }
 }
 
@@ -176,7 +198,8 @@ fn centroid(x: &[[f32; 4]], t: &[u32; 3]) -> Vec3 {
         / 3.0
 }
 
-/// Verschiebung eines Punkts aus allen Dreiecken seiner Zelle.
+/// Verschiebung eines Punkts aus allen Dreiecken seiner Zelle und der Anteil davon,
+/// der Lagen sortiert.
 fn vertex_push(
     i: usize,
     x: &[[f32; 4]],
@@ -185,17 +208,18 @@ fn vertex_push(
     count: &[u32],
     slots: &[u32],
     mask: u32,
-) -> Vec3 {
+) -> (Vec3, f32) {
     let s = &setup.self_col;
     let wi = x[i][3];
     if wi == 0.0 {
-        return Vec3::ZERO;
+        return (Vec3::ZERO, 0.0);
     }
     let xi = Vec3::from_slice(&x[i]);
     let pi = Vec3::from_slice(&prev[i]);
     let home = cell_of(xi, s.cell);
     let mut sum = Vec3::ZERO;
     let mut hits = 0u32;
+    let (mut all, mut sorted) = (0.0f32, 0.0f32);
     for n in 0..27 {
         let c = [
             home[0] + n % 3 - 1,
@@ -206,20 +230,27 @@ fn vertex_push(
         let used = (count[h] as usize).min(SLOTS);
         for k in 0..used {
             let t = setup.triangles[slots[h * SLOTS + k] as usize];
-            if let Some(push) = tri_push(i, xi, pi, t, x, prev, setup) {
+            if let Some((push, sort)) = tri_push(i, xi, pi, t, x, prev, setup) {
                 sum += push;
                 hits += 1;
+                let l = push.length();
+                all += l;
+                sorted += l * sort;
             }
         }
     }
     if hits == 0 {
-        Vec3::ZERO
+        (Vec3::ZERO, 0.0)
     } else {
-        sum / hits as f32
+        (
+            sum / hits as f32,
+            if all > 0.0 { sorted / all } else { 0.0 },
+        )
     }
 }
 
-/// Verschiebung von Punkt `i` durch Dreieck `t`, falls sie sich berühren.
+/// Verschiebung von Punkt `i` durch Dreieck `t`, falls sie sich berühren, und der
+/// Anteil davon, der verschiedene Lagen sortiert (0 bis 1).
 fn tri_push(
     i: usize,
     xi: Vec3,
@@ -228,7 +259,7 @@ fn tri_push(
     x: &[[f32; 4]],
     prev: &[[f32; 4]],
     setup: &SimSetup,
-) -> Option<Vec3> {
+) -> Option<(Vec3, f32)> {
     let s = &setup.self_col;
     let me = s.info[i];
     let wi = x[i][3];
@@ -238,9 +269,10 @@ fn tri_push(
         return None;
     }
     // Naht gegen Naht (auch innerhalb eines Teils, etwa die Ärmelnaht)
-    if me[3] > 0.0 && t.iter().any(|&v| s.info[v as usize][3] > 0.0) {
+    if seam_flag(me[3]) && t.iter().any(|&v| seam_flag(s.info[v as usize][3])) {
         return None;
     }
+    let (layer_i, layer_t) = (layer(me[3]), layer(s.info[t[0] as usize][3]));
     // gleiches Teil: nur Punkte, die im Schnitt weit auseinander liegen
     if s.info[t[0] as usize][2] == me[2]
         && t.iter().any(|&v| {
@@ -261,7 +293,14 @@ fn tri_push(
     }
     let nrm = nrm / len;
     let d = (xi - a).dot(nrm);
-    if d.abs() > thick + MARGIN {
+    // äußere Lage gegen innere: sortiert, greift tief und schiebt allein
+    let outer = layer_i > layer_t;
+    let reach = if outer {
+        s.cell.max(thick + MARGIN)
+    } else {
+        thick + MARGIN
+    };
+    if d.abs() > reach {
         return None;
     }
     // Lage in der Dreiecksebene (baryzentrisch)
@@ -275,19 +314,32 @@ fn tri_push(
     );
     let pn = (pb - pa).cross(pc - pa);
     let dp = (pi - pa).dot(pn);
-    let side = if dp.abs() > 1e-12 {
+    let side = if layer_i != layer_t {
+        // höhere Lage außen, auf der Seite der Normale
+        if layer_i > layer_t { 1.0 } else { -1.0 }
+    } else if dp.abs() > 1e-12 {
         dp.signum()
     } else if d != 0.0 {
         d.signum()
     } else {
         1.0
     };
-    let depth = thick - side * d;
+    let mut depth = thick - side * d;
     if depth <= 0.0 {
         return None;
     }
-    let wt = (x[t[0] as usize][3] + x[t[1] as usize][3] + x[t[2] as usize][3]) / 3.0;
-    let share = wi / (wi + wt);
+    if layer_i < layer_t && side * d < 0.0 {
+        // innere Lage auf der falschen Seite: das löst die äußere
+        return None;
+    }
+    let share = if outer {
+        // verhakte Lagen schrittweise lösen
+        depth = depth.min(LAYER_STEP);
+        1.0
+    } else {
+        let wt = (x[t[0] as usize][3] + x[t[1] as usize][3] + x[t[2] as usize][3]) / 3.0;
+        wi / (wi + wt)
+    };
     let mut push = nrm * (side * depth);
     // Reibung zwischen den Lagen: Bewegung gegeneinander in der Ebene bremsen
     let moved_t = (a - pa) * bary[0] + (b - pb) * bary[1] + (c - pc) * bary[2];
@@ -297,7 +349,25 @@ fn tri_push(
     if tl > 1e-12 {
         push -= tang * (mu * depth / tl).min(1.0);
     }
-    Some(push * share)
+    // Anteil, der Lagen sortiert: was über das Zurückschieben der eigenen Bewegung in
+    // diesem Teilschritt hinausgeht (das bremst wie ein normaler Kontakt)
+    let sort = if outer {
+        let inward = (-(xi - pi).dot(nrm) * side).max(0.0);
+        ((depth - inward) / depth).max(0.0)
+    } else {
+        0.0
+    };
+    Some((push * share, sort))
+}
+
+#[inline]
+fn seam_flag(w: f32) -> bool {
+    (w as u32) & 1 != 0
+}
+
+#[inline]
+fn layer(w: f32) -> u32 {
+    (w as u32) >> 1
 }
 
 /// Baryzentrische Koordinaten von `q` (in der Ebene) oder `None`, wenn außerhalb.
