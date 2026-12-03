@@ -129,5 +129,11 @@ pub fn parse_project(json: &str) -> Result<Project, ProjectError> {
             format!("Pin {}: Teil {} fehlt", pin.id, pin.piece_id)
         })?;
     }
+    if let Some(g) = &p.grading {
+        check(
+            !g.sizes.is_empty() && g.base < g.sizes.len() && g.active < g.sizes.len(),
+            || "Größensatz: Grund- oder aktive Größe fehlt".into(),
+        )?;
+    }
     Ok(p)
 }

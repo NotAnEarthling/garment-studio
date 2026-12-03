@@ -30,6 +30,9 @@ pub struct OutlinePoint {
     /// Nahtzugabe (mm) der Kante, die hier beginnt; `None` = Vorgabe des Teils.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowance: Option<f64>,
+    /// Gradierregel: Verschiebung (mm) je Größenschritt gegenüber der Grundgröße.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grade: Option<Vec2>,
 }
 
 impl OutlinePoint {
@@ -41,6 +44,7 @@ impl OutlinePoint {
             handle_in: None,
             handle_out: None,
             allowance: None,
+            grade: None,
         }
     }
     pub fn smooth(x: f64, y: f64) -> Self {
@@ -51,6 +55,7 @@ impl OutlinePoint {
             handle_in: None,
             handle_out: None,
             allowance: None,
+            grade: None,
         }
     }
     pub fn with_in(mut self, h: Vec2) -> Self {
@@ -460,6 +465,9 @@ pub struct Project {
     pub sim: SimSettings,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<Pin>,
+    /// Größensatz; ohne ihn gibt es nur die gezeichnete Größe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grading: Option<crate::grading::Grading>,
 }
 
 impl Project {

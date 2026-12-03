@@ -162,6 +162,20 @@ einfachen Grundkörpern (`gs_avatar::props`) und werden auf die Figur abgestimmt
 | ![Rock auf dem Fahrrad](docs/bilder/requisit-rock-rad.png) |
 | ![Shirt auf dem Fahrrad](docs/bilder/requisit-shirt-rad.png) |
 
+## Größen und Schnitt-Ausgabe
+
+Ein Schnitt kann einen **Größensatz** haben (Damen 34–46, Herren 44–56, XS–XXL oder eigene
+Größen). Jeder Punkt trägt eine Gradierregel (mm je Größe); „Proportional gradieren“ setzt sie
+für ein ganzes Teil. Das Schnittfenster zeigt alle Größen als farbige Umrisse, simuliert wird
+die gewählte Größe, auf Wunsch auf der Figur derselben Konfektionsgröße.
+**Datei → Schnitt ausgeben** schreibt PDF (1:1 auf A4-Kacheln oder als Plotterblatt), DXF
+(Ebenen nach ASTM D6673/AAMA, für Schnitt-CAD und Zuschnitt) und SVG, in einer oder allen
+Größen. Einzelheiten: [docs/gradierung-und-ausgabe.md](docs/gradierung-und-ausgabe.md).
+
+| T-Shirt in 34, 38 und 46, jeweils auf der Figur derselben Größe |
+| --- |
+| ![Größen 34, 38, 46](docs/bilder/gradierung-34-38-46.png) |
+
 ## Starten
 
 Rust installieren (<https://rustup.rs>), dann im Projektordner:

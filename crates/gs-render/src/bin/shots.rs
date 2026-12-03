@@ -1,6 +1,6 @@
 //! Rendert Vorher/Nachher-Bilder einer Vorlage ohne Fenster nach `docs/bilder`.
 //!
-//! Aufruf: `cargo run --release -p gs-render --bin gs-shots [-- Zielordner [tshirt|rock|fall|figur|requisit|stoff-requisit] [Bilder] [frau|mann|puppe]]`
+//! Aufruf: `cargo run --release -p gs-render --bin gs-shots [-- Zielordner [tshirt|rock|fall|figur|requisit|stoff-requisit|groessen|durch] [Bilder] [frau|mann|puppe]]`
 //! Beim Rock beginnen die Dateinamen mit `rock-`.
 
 use glam::Vec3;
@@ -419,6 +419,88 @@ fn prop_cloth_shots(dir: &str, frames: usize) {
     }
 }
 
+/// Gradiertes T-Shirt in den Größen 34, 38 und 46, jeweils auf der Frauenfigur in
+/// derselben Konfektionsgröße (`groessen-*.png`).
+fn size_shots(dir: &str, frames: usize) {
+    use gs_avatar::human::SizeSystem;
+    use gs_model::grading::graded;
+    use gs_model::presets::tshirt_graded;
+    let ctx = GpuContext::new_headless().expect("GPU oder Software-Vulkan nötig");
+    let renderer = Renderer::new(&ctx.device);
+    let project = tshirt_graded();
+    let g = project.grading.clone().unwrap();
+    let mut rows: Vec<Option<RgbaImage>> = vec![None, None];
+    for size in ["34", "38", "46"] {
+        let mut params = HumanParams::preset(Figure::Woman);
+        let system = SizeSystem::for_body(params.gender, params.age);
+        params
+            .measurements
+            .extend(system.measures(size.parse().unwrap()).expect("Größe"));
+        let human = build_human(&params);
+        let sized = graded(&project, g.index_of(size).unwrap());
+        let prep = prepare_simulation(&sized, &human.avatar);
+        let sdf = Sdf::for_avatar(&human.avatar);
+        let colors: Vec<[u8; 4]> = prep
+            .mesh
+            .piece_of
+            .iter()
+            .map(|&p| piece_color(p as usize))
+            .collect();
+        let mut s = CpuSolver::new(prep.setup.clone(), sdf.clone());
+        let t0 = Instant::now();
+        s.step(frames, 1.0 / 60.0);
+        let m = metrics(&prep.setup, s.x(), &sdf);
+        println!(
+            "Gr. {size}: {} ms; Naht mittel {:.3} mm; Dehnung mittel {:.2} %; im Körper {}",
+            t0.elapsed().as_millis(),
+            m.seam_mean * 1000.0,
+            m.strain_mean * 100.0,
+            m.inside
+        );
+        let cloth = ClothGpu::new(
+            &renderer,
+            &ctx.device,
+            None,
+            prep.setup.count,
+            &prep.mesh.triangles,
+            &prep.mesh.seam_pairs,
+            &colors,
+        );
+        cloth.upload(&ctx.queue, s.x());
+        let a = AvatarGpu::new(&ctx.device, &human.avatar);
+        for (k, (yaw, pitch)) in [(0.0, 0.05), (0.75, 0.12)].into_iter().enumerate() {
+            let cam = OrbitCamera {
+                target: Vec3::new(0.0, 1.15, 0.0),
+                yaw,
+                pitch,
+                distance: 2.2,
+                ..OrbitCamera::default()
+            };
+            let img = renderer.capture(
+                &ctx,
+                [600, 760],
+                &cam,
+                &Scene {
+                    avatar: Some(&a),
+                    prop: None,
+                    cloth: Some(&cloth),
+                    show_avatar: true,
+                },
+            );
+            img.save(format!("{dir}/groessen-{size}-{k}.png")).unwrap();
+            rows[k] = Some(match rows[k].take() {
+                None => img,
+                Some(r) => side_by_side(&r, &img),
+            });
+        }
+    }
+    for (k, name) in ["vorn", "schraeg"].iter().enumerate() {
+        let path = format!("{dir}/groessen-{name}.png");
+        rows[k].take().unwrap().save(&path).unwrap();
+        println!("{path}");
+    }
+}
+
 /// Prüft, wo der Körper durch den Stoff schaut (Frau Gr. 38, Shirt und Rock), und rendert
 /// Nahaufnahmen rundum (`durch-*.png`).
 fn poke_shots(dir: &str, frames: usize) {
@@ -569,6 +651,14 @@ fn main() {
     }
     if which == "requisit" {
         prop_preview(&dir);
+        return;
+    }
+    if which == "groessen" {
+        let frames = std::env::args()
+            .nth(3)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(150);
+        size_shots(&dir, frames);
         return;
     }
     if which == "stoff-requisit" {

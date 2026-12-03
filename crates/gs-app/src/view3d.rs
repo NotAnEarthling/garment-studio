@@ -101,17 +101,25 @@ impl View3d {
             return;
         };
         let project = app.history.present().clone();
+        // Netz und Pins der Simulation sind in der eingestellten Größe
+        let sized = sim.built_from.clone();
         let mesh = &sim.prep.mesh;
-        let existing = project
+        let existing = sized
             .pins
             .iter()
             .find(|pin| mesh.nearest_vertex(&pin.piece_id, pin.at) == Some(v as u32))
             .map(|pin| pin.id.clone());
         let piece = &project.pieces[mesh.piece_of[v] as usize];
+        // zurück in die Grundgröße (die Verschiebung ist dort fast dieselbe)
+        let mut at = mesh.rest2d[v];
+        if let Some(g) = &project.grading {
+            let d = gs_model::grading::displacement_at(piece, at, g.step(g.active));
+            at = [at[0] - d[0], at[1] - d[1]];
+        }
         let pin = gs_model::Pin {
             id: project.fresh_id("pin"),
             piece_id: piece.id.clone(),
-            at: mesh.rest2d[v],
+            at,
             target: [x.x as f64, x.y as f64, x.z as f64],
         };
         match existing {

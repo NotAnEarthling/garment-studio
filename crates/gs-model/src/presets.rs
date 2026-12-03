@@ -191,7 +191,26 @@ pub fn tshirt_project() -> Project {
         },
         sim: default_sim(),
         pins: vec![],
+        grading: None,
     }
+}
+
+/// T-Shirt mit Größensatz 34 bis 46 (Grundgröße 38): Vorder- und Rückenteil
+/// werden je Größe 20 mm breiter (4 cm Umfang) und 6 mm länger, die Ärmel 8 mm
+/// weiter und 5 mm länger.
+pub fn tshirt_graded() -> Project {
+    let mut p = tshirt_project();
+    p.name = "T-Shirt (Größen 34–46)".into();
+    for pc in &mut p.pieces {
+        let (w, l) = if pc.id.starts_with("sleeve") {
+            (8.0, 5.0)
+        } else {
+            (20.0, 6.0)
+        };
+        *pc = crate::grading::proportional_rules(pc, w, l);
+    }
+    p.grading = Some(crate::grading::Grading::women());
+    p
 }
 
 /// Rock aus Vorder- und Rückenteil mit Bund. Der Bund ist eine M:N-Naht: seine
@@ -285,6 +304,7 @@ pub fn skirt_project() -> Project {
         name: "Rock".into(),
         pieces,
         seams,
+        grading: None,
         ..tshirt_project()
     }
 }

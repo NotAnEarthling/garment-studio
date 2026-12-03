@@ -1,6 +1,7 @@
 //! Export des Kleidungsstücks als GLB (glTF 2.0, binär).
 
 mod glb;
+pub mod pattern;
 
 pub use glb::{GlbMesh, write_glb};
 

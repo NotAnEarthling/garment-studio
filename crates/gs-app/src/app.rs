@@ -5,7 +5,9 @@ use crate::view3d::View3d;
 use gs_avatar::props::{Prop, scene_sdf};
 use gs_avatar::{AvatarData, Sdf, build_mannequin, load_avatar_glb};
 use gs_export::{ExportOptions, export_garment_glb};
-use gs_model::presets::{empty_project, rectangle_piece, skirt_project, tshirt_project};
+use gs_model::presets::{
+    empty_project, rectangle_piece, skirt_project, tshirt_graded, tshirt_project,
+};
 use gs_model::{
     AvatarSource, Command, Fabric, History, PieceState, PlacementSlot, Project, SeamDirection,
     parse_project, serialize_project,
@@ -96,6 +98,10 @@ pub struct GarmentApp {
     pub view3d: View3d,
     pub file_path: Option<std::path::PathBuf>,
     pub avatar_panel: AvatarPanel,
+    /// Fenster „Schnitt ausgeben“
+    pub export: crate::export_panel::PatternExport,
+    /// Beim Größenwechsel wechselt die Menschenfigur mit
+    pub size_moves_figure: bool,
 }
 
 impl GarmentApp {
@@ -120,7 +126,7 @@ impl GarmentApp {
         let avatar_gpu = AvatarGpu::new(&ctx.device, &avatar);
         let view3d = View3d::new(&ctx, rs);
         let mut app = Self {
-            history: History::new(tshirt_project()),
+            history: History::new(tshirt_graded()),
             tool: Tool::Select,
             selected_piece: None,
             selected_point: None,
@@ -140,9 +146,16 @@ impl GarmentApp {
             view3d,
             file_path: None,
             avatar_panel,
+            export: Default::default(),
+            size_moves_figure: true,
         };
         app.rebuild_sim();
         Ok(app)
+    }
+
+    /// Das Projekt in der eingestellten Größe: das, was simuliert und exportiert wird.
+    pub fn sim_project(&self) -> Project {
+        gs_model::grading::active(self.history.present())
     }
 
     pub fn run(&mut self, cmd: Command) -> bool {
@@ -177,7 +190,7 @@ impl GarmentApp {
         sdf: &Sdf,
         start: Option<&[glam::Vec3]>,
     ) -> Option<Simulation> {
-        let project = self.history.present().clone();
+        let project = self.sim_project();
         let result = Simulation::new(
             &project,
             avatar,
@@ -218,6 +231,7 @@ impl GarmentApp {
         if self.pattern.reset_on_edit || self.built_revision.is_none() {
             return false;
         }
+        let project = self.sim_project();
         let Some(old) = self.sim.as_mut() else {
             return false;
         };
@@ -226,7 +240,6 @@ impl GarmentApp {
             return false;
         }
         let running = old.running;
-        let project = self.history.present().clone();
         match Simulation::following(
             old,
             &project,
@@ -252,7 +265,7 @@ impl GarmentApp {
 
     /// Neue Figur. Liegt schon simulierter Stoff auf der alten und haben beide dasselbe Netz
     /// (alle Menschenfiguren), wird der Stoff in Stufen mitgeführt; sonst neu angelegt.
-    fn set_avatar(&mut self, avatar: AvatarData, prop: Option<Prop>) {
+    pub fn set_avatar(&mut self, avatar: AvatarData, prop: Option<Prop>) {
         let followed = self.follow_avatar(&avatar, prop.clone());
         self.sdf = scene_sdf(&avatar, prop.as_ref());
         self.avatar = avatar;
@@ -383,7 +396,7 @@ impl GarmentApp {
     fn export_glb(&mut self) {
         let Some(sim) = self.sim.as_mut() else { return };
         let pos = sim.positions();
-        let project = self.history.present();
+        let project = &sim.built_from;
         let glb = export_garment_glb(
             project,
             &sim.prep.mesh,
@@ -469,6 +482,11 @@ impl GarmentApp {
                     self.reset_sim();
                     self.file_path = None;
                 }
+                if ui.button("T-Shirt-Vorlage mit Größen 34–46").clicked() {
+                    self.history.replace(tshirt_graded());
+                    self.reset_sim();
+                    self.file_path = None;
+                }
                 if ui.button("Rock-Vorlage").clicked() {
                     self.history.replace(skirt_project());
                     self.reset_sim();
@@ -498,6 +516,9 @@ impl GarmentApp {
                 ui.separator();
                 if ui.button("Als GLB exportieren …").clicked() {
                     self.export_glb();
+                }
+                if ui.button("Schnitt ausgeben (PDF, DXF, SVG) …").clicked() {
+                    self.export.open = true;
                 }
             });
             ui.menu_button("Bearbeiten", |ui| {
@@ -663,6 +684,7 @@ impl GarmentApp {
 
     fn properties(&mut self, ui: &mut egui::Ui) {
         let project = self.history.present().clone();
+        self.sizes_panel(ui, &project);
         ui.heading("Schnittteile");
         for (i, pc) in project.pieces.iter().enumerate() {
             let c = piece_color(i);
@@ -993,7 +1015,7 @@ impl eframe::App for GarmentApp {
             }
         } else if stale {
             // Nur Pins oder Einfrieren geändert: Simulation läuft weiter
-            let project = self.history.present().clone();
+            let project = self.sim_project();
             match &mut self.sim {
                 Some(sim)
                     if self.built_revision.is_some()
@@ -1047,6 +1069,7 @@ impl eframe::App for GarmentApp {
             };
             self.set_avatar(a, prop);
         }
+        self.pattern_export_window(ui.ctx());
         egui::Panel::right("eigenschaften")
             .default_size(300.0)
             .resizable(true)
