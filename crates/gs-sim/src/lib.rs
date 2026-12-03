@@ -139,8 +139,9 @@ pub fn metrics(setup: &SimSetup, x: &[[f32; 4]], sdf: &Sdf) -> Metrics {
     m.strain_mean /= n_stretch.max(1) as f32;
     for p in x {
         let d = sdf.value(Vec3::from_slice(p));
-        m.min_body_dist = m.min_body_dist.min(d);
-        if d < 0.0 {
+        m.min_body_dist = m.min_body_dist.min(d + sdf.skin);
+        // „in der Figur“ heißt im echten Körper, nicht nur im Zuschlag darüber
+        if d < -sdf.skin {
             m.inside += 1;
         }
         m.min_y = m.min_y.min(p[1]);

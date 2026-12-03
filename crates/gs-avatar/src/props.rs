@@ -139,7 +139,8 @@ pub fn bake_scene_on(
             *a = a.min(b);
         }
     }
-    sdf
+    // Hautzuschlag wie bei `Sdf::for_avatar` (gilt auch für das Requisit)
+    sdf.inflated(Sdf::AVATAR_SKIN)
 }
 
 /// Abstandsfeld für Figur und Requisit in Endlage.
