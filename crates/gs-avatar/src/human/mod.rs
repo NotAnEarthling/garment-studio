@@ -1230,14 +1230,20 @@ fn smooth_covered(pos: &mut [Vec3], indices: &[u32], cover: &[f32]) {
             }
         }
     }
-    for _ in 0..10 {
+    // Taubin-Glättung: abwechselnd glätten (λ) und zurückblähen (μ). Reine Laplace-Schritte
+    // ließen die bedeckte Fläche schrumpfen; am Bund und an den Beinausschnitten stünde die
+    // Haut dann über, als schnüre der Slip ein.
+    const LAMBDA: f32 = 0.5;
+    const MU: f32 = -0.53;
+    for k in 0..20 {
+        let factor = if k % 2 == 0 { LAMBDA } else { MU };
         let old = pos[..n].to_vec();
         for i in 0..n {
             if weight(cover[i]) == 0.0 || nb[i].is_empty() {
                 continue;
             }
             let avg = nb[i].iter().map(|&j| old[j as usize]).sum::<Vec3>() / nb[i].len() as f32;
-            pos[i] += (avg - old[i]) * (0.5 * weight(cover[i]));
+            pos[i] += (avg - old[i]) * (factor * weight(cover[i]));
         }
     }
 }
