@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Software-Vulkan (lavapipe) für GPU-Tests
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libxkbcommon-x11-0
+          echo "GS_REQUIRE_GPU=1" >> "$GITHUB_ENV"
+      - name: Formatierung
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --workspace
+      - name: Release-Build des Programms
+        run: cargo build --release -p gs-app
+      - name: Khronos glTF-Validator
+        if: runner.os == 'Linux'
+        run: |
+          npm install --no-save gltf-validator
+          node tools/validate-gltf.mjs target/tmp/tshirt.glb target/tmp/tshirt-mensch.glb
+      - name: Programm hochladen
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: garment-studio-windows
+          path: target/release/garment-studio.exe
+
+  lizenzen:
+    name: Lizenzen
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources

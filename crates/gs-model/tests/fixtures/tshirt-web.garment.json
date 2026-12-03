@@ -1,0 +1,495 @@
+{
+  "version": 1,
+  "name": "T-Shirt",
+  "pieces": [
+    {
+      "id": "front",
+      "name": "Vorderteil",
+      "outline": [
+        {
+          "x": -270,
+          "y": 0,
+          "kind": "corner"
+        },
+        {
+          "x": 270,
+          "y": 0,
+          "kind": "corner"
+        },
+        {
+          "x": 270,
+          "y": 450,
+          "kind": "corner",
+          "handleOut": [
+            -55,
+            15
+          ]
+        },
+        {
+          "x": 190,
+          "y": 650,
+          "kind": "corner",
+          "handleIn": [
+            8,
+            -85
+          ]
+        },
+        {
+          "x": 75,
+          "y": 690,
+          "kind": "corner",
+          "handleOut": [
+            0,
+            -48
+          ]
+        },
+        {
+          "x": 0,
+          "y": 610,
+          "kind": "smooth"
+        },
+        {
+          "x": -75,
+          "y": 690,
+          "kind": "corner",
+          "handleIn": [
+            0,
+            -48
+          ]
+        },
+        {
+          "x": -190,
+          "y": 650,
+          "kind": "corner",
+          "handleOut": [
+            -8,
+            -85
+          ]
+        },
+        {
+          "x": -270,
+          "y": 450,
+          "kind": "corner",
+          "handleIn": [
+            55,
+            15
+          ]
+        }
+      ],
+      "grain": 0,
+      "fabricId": "jersey",
+      "resolution": 16,
+      "placement": {
+        "slot": "front",
+        "offset": [
+          0,
+          -600
+        ],
+        "distance": 0
+      },
+      "sheet": [
+        -320,
+        0
+      ]
+    },
+    {
+      "id": "back",
+      "name": "Rückenteil",
+      "outline": [
+        {
+          "x": -270,
+          "y": 0,
+          "kind": "corner"
+        },
+        {
+          "x": 270,
+          "y": 0,
+          "kind": "corner"
+        },
+        {
+          "x": 270,
+          "y": 450,
+          "kind": "corner",
+          "handleOut": [
+            -55,
+            15
+          ]
+        },
+        {
+          "x": 190,
+          "y": 650,
+          "kind": "corner",
+          "handleIn": [
+            8,
+            -85
+          ]
+        },
+        {
+          "x": 75,
+          "y": 690,
+          "kind": "corner",
+          "handleOut": [
+            0,
+            -12
+          ]
+        },
+        {
+          "x": 0,
+          "y": 670,
+          "kind": "smooth"
+        },
+        {
+          "x": -75,
+          "y": 690,
+          "kind": "corner",
+          "handleIn": [
+            0,
+            -12
+          ]
+        },
+        {
+          "x": -190,
+          "y": 650,
+          "kind": "corner",
+          "handleOut": [
+            -8,
+            -85
+          ]
+        },
+        {
+          "x": -270,
+          "y": 450,
+          "kind": "corner",
+          "handleIn": [
+            55,
+            15
+          ]
+        }
+      ],
+      "grain": 0,
+      "fabricId": "jersey",
+      "resolution": 16,
+      "placement": {
+        "slot": "back",
+        "offset": [
+          0,
+          -600
+        ],
+        "distance": 0
+      },
+      "sheet": [
+        320,
+        0
+      ]
+    },
+    {
+      "id": "sleeveL",
+      "name": "Ärmel links",
+      "outline": [
+        {
+          "x": -170,
+          "y": 0,
+          "kind": "corner"
+        },
+        {
+          "x": 170,
+          "y": 0,
+          "kind": "corner"
+        },
+        {
+          "x": 190,
+          "y": 170,
+          "kind": "corner",
+          "handleOut": [
+            -45,
+            55
+          ]
+        },
+        {
+          "x": 0,
+          "y": 285,
+          "kind": "smooth"
+        },
+        {
+          "x": -190,
+          "y": 170,
+          "kind": "corner",
+          "handleIn": [
+            45,
+            55
+          ]
+        }
+      ],
+      "grain": 0,
+      "fabricId": "jersey",
+      "resolution": 16,
+      "placement": {
+        "slot": "armLeft",
+        "offset": [
+          0,
+          -280
+        ],
+        "distance": 0
+      },
+      "sheet": [
+        -850,
+        200
+      ]
+    },
+    {
+      "id": "sleeveR",
+      "name": "Ärmel rechts",
+      "outline": [
+        {
+          "x": -170,
+          "y": 0,
+          "kind": "corner"
+        },
+        {
+          "x": 170,
+          "y": 0,
+          "kind": "corner"
+        },
+        {
+          "x": 190,
+          "y": 170,
+          "kind": "corner",
+          "handleOut": [
+            -45,
+            55
+          ]
+        },
+        {
+          "x": 0,
+          "y": 285,
+          "kind": "smooth"
+        },
+        {
+          "x": -190,
+          "y": 170,
+          "kind": "corner",
+          "handleIn": [
+            45,
+            55
+          ]
+        }
+      ],
+      "grain": 0,
+      "fabricId": "jersey",
+      "resolution": 16,
+      "placement": {
+        "slot": "armRight",
+        "offset": [
+          0,
+          -280
+        ],
+        "distance": 0
+      },
+      "sheet": [
+        850,
+        200
+      ]
+    }
+  ],
+  "seams": [
+    {
+      "id": "side-l",
+      "a": {
+        "pieceId": "front",
+        "edge": 1,
+        "from": 0,
+        "to": 1
+      },
+      "b": {
+        "pieceId": "back",
+        "edge": 8,
+        "from": 0,
+        "to": 1
+      },
+      "direction": "opposite"
+    },
+    {
+      "id": "side-r",
+      "a": {
+        "pieceId": "front",
+        "edge": 8,
+        "from": 0,
+        "to": 1
+      },
+      "b": {
+        "pieceId": "back",
+        "edge": 1,
+        "from": 0,
+        "to": 1
+      },
+      "direction": "opposite"
+    },
+    {
+      "id": "shoulder-l",
+      "a": {
+        "pieceId": "front",
+        "edge": 3,
+        "from": 0,
+        "to": 1
+      },
+      "b": {
+        "pieceId": "back",
+        "edge": 6,
+        "from": 0,
+        "to": 1
+      },
+      "direction": "opposite"
+    },
+    {
+      "id": "shoulder-r",
+      "a": {
+        "pieceId": "front",
+        "edge": 6,
+        "from": 0,
+        "to": 1
+      },
+      "b": {
+        "pieceId": "back",
+        "edge": 3,
+        "from": 0,
+        "to": 1
+      },
+      "direction": "opposite"
+    },
+    {
+      "id": "arm-l-back",
+      "a": {
+        "pieceId": "sleeveL",
+        "edge": 2,
+        "from": 0,
+        "to": 1
+      },
+      "b": {
+        "pieceId": "back",
+        "edge": 7,
+        "from": 0,
+        "to": 1
+      },
+      "direction": "opposite"
+    },
+    {
+      "id": "arm-l-front",
+      "a": {
+        "pieceId": "sleeveL",
+        "edge": 3,
+        "from": 0,
+        "to": 1
+      },
+      "b": {
+        "pieceId": "front",
+        "edge": 2,
+        "from": 0,
+        "to": 1
+      },
+      "direction": "opposite"
+    },
+    {
+      "id": "arm-l-under",
+      "a": {
+        "pieceId": "sleeveL",
+        "edge": 1,
+        "from": 0,
+        "to": 1
+      },
+      "b": {
+        "pieceId": "sleeveL",
+        "edge": 4,
+        "from": 0,
+        "to": 1
+      },
+      "direction": "opposite"
+    },
+    {
+      "id": "arm-r-front",
+      "a": {
+        "pieceId": "sleeveR",
+        "edge": 2,
+        "from": 0,
+        "to": 1
+      },
+      "b": {
+        "pieceId": "front",
+        "edge": 7,
+        "from": 0,
+        "to": 1
+      },
+      "direction": "opposite"
+    },
+    {
+      "id": "arm-r-back",
+      "a": {
+        "pieceId": "sleeveR",
+        "edge": 3,
+        "from": 0,
+        "to": 1
+      },
+      "b": {
+        "pieceId": "back",
+        "edge": 2,
+        "from": 0,
+        "to": 1
+      },
+      "direction": "opposite"
+    },
+    {
+      "id": "arm-r-under",
+      "a": {
+        "pieceId": "sleeveR",
+        "edge": 1,
+        "from": 0,
+        "to": 1
+      },
+      "b": {
+        "pieceId": "sleeveR",
+        "edge": 4,
+        "from": 0,
+        "to": 1
+      },
+      "direction": "opposite"
+    }
+  ],
+  "fabrics": [
+    {
+      "id": "jersey",
+      "name": "Baumwolljersey",
+      "density": 180,
+      "stretchCompliance": 0.000002,
+      "bendCompliance": 0.02,
+      "friction": 0.4,
+      "thickness": 3
+    },
+    {
+      "id": "denim",
+      "name": "Denim",
+      "density": 380,
+      "stretchCompliance": 2e-7,
+      "bendCompliance": 0.002,
+      "friction": 0.5,
+      "thickness": 4
+    },
+    {
+      "id": "silk",
+      "name": "Seide",
+      "density": 70,
+      "stretchCompliance": 0.000004,
+      "bendCompliance": 0.2,
+      "friction": 0.25,
+      "thickness": 2
+    }
+  ],
+  "avatar": {
+    "source": "mannequin",
+    "name": "Schaufensterpuppe"
+  },
+  "sim": {
+    "substeps": 20,
+    "sewTime": 1.2,
+    "gravity": 9.81,
+    "damping": 0.6
+  }
+}

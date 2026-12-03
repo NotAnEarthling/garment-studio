@@ -1,0 +1,168 @@
+// Darstellung: Figur, Stoff und Boden. Beleuchtung beidseitig, Rückseiten des Stoffs dunkler.
+
+struct Camera {
+  view_proj: mat4x4f,
+  eye: vec4f,
+  light: vec4f,
+};
+
+@group(0) @binding(0) var<uniform> cam: Camera;
+
+struct VsIn {
+  @location(0) pos: vec4f,
+  @location(1) nrm: vec4f,
+  @location(2) col: vec4f,
+  @location(3) extra: vec4f,
+};
+
+struct VsOut {
+  @builtin(position) clip: vec4f,
+  @location(0) world: vec3f,
+  @location(1) nrm: vec3f,
+  @location(2) col: vec4f,
+  // Abstand zum Rand der aufgemalten Unterwäsche (m, positiv = bedeckt)
+  @location(3) cover: f32,
+};
+
+@vertex
+fn vs_mesh(v: VsIn) -> VsOut {
+  var o: VsOut;
+  o.clip = cam.view_proj * vec4f(v.pos.xyz, 1.0);
+  o.world = v.pos.xyz;
+  o.nrm = v.nrm.xyz;
+  o.col = v.col;
+  o.cover = (v.extra.x - 0.5) * 0.03;
+  return o;
+}
+
+fn shade(base: vec3f, n_in: vec3f, world: vec3f, back: bool) -> vec3f {
+  var n = normalize(n_in);
+  let v = normalize(cam.eye.xyz - world);
+  if (dot(n, v) < 0.0) { n = -n; }
+  let l = normalize(cam.light.xyz);
+  let key = max(dot(n, l), 0.0);
+  let fill = max(dot(n, normalize(vec3f(-0.6, 0.3, 0.5))), 0.0) * 0.25;
+  let sky = 0.32 + 0.18 * n.y;
+  let h = normalize(l + v);
+  let spec = pow(max(dot(n, h), 0.0), 24.0) * 0.06;
+  let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.12;
+  var c = base * (key * 0.75 + fill + sky) + vec3f(spec + rim);
+  if (back) { c = c * 0.62; }
+  return c;
+}
+
+// Haut: weich umlaufendes Licht mit farbabhängiger Streuung (Rot dringt tiefer ein als
+// Grün und Blau), Umgebungsverdeckung aus den Punktdaten, matter Glanz mit Fresnel.
+fn shade_skin(albedo: vec3f, n_in: vec3f, world: vec3f, ao: f32) -> vec3f {
+  var n = normalize(n_in);
+  let v = normalize(cam.eye.xyz - world);
+  if (dot(n, v) < 0.0) { n = -n; }
+  let l = normalize(cam.light.xyz);
+  let wrap = vec3f(0.42, 0.2, 0.14);
+  let ndl = dot(n, l);
+  let key = clamp((vec3f(ndl) + wrap) / (vec3f(1.0) + wrap), vec3f(0.0), vec3f(1.0));
+  // Streulicht am Schattenrand leicht rötlich
+  let edge = clamp(1.0 - abs(ndl) * 2.5, 0.0, 1.0) * step(-0.1, ndl) * vec3f(0.035, 0.008, 0.0);
+  let lf = normalize(vec3f(-0.6, 0.3, 0.5));
+  let fill = clamp((vec3f(dot(n, lf)) + wrap) / (vec3f(1.0) + wrap), vec3f(0.0), vec3f(1.0)) * 0.22;
+  let sky = mix(vec3f(0.26, 0.25, 0.24), vec3f(0.42, 0.43, 0.46), n.y * 0.5 + 0.5);
+  let ambient = sky * (0.35 + 0.65 * ao);
+  // Glanz: GGX mit Rauheit 0,5, Fresnel mit F0 0,028 (Haut)
+  let h = normalize(l + v);
+  let a = 0.25;
+  let nh = max(dot(n, h), 0.0);
+  let d = a * a / (3.14159 * pow(nh * nh * (a * a - 1.0) + 1.0, 2.0));
+  let f = 0.028 + 0.972 * pow(1.0 - max(dot(h, v), 0.0), 5.0);
+  let spec = d * f * max(ndl, 0.0) * 0.25;
+  let rim = pow(1.0 - max(dot(n, v), 0.0), 4.0) * 0.06 * ao;
+  let diffuse = albedo * (key * 0.95 * mix(0.55, 1.0, ao) + fill * ao + ambient) + albedo * edge;
+  return diffuse + vec3f(spec * ao + rim);
+}
+
+// Auge: glatte, feuchte Oberfläche mit scharfem Glanzpunkt.
+fn shade_eye(albedo: vec3f, n_in: vec3f, world: vec3f) -> vec3f {
+  let n = normalize(n_in);
+  let v = normalize(cam.eye.xyz - world);
+  let l = normalize(cam.light.xyz);
+  let h = normalize(l + v);
+  let spec = pow(max(dot(n, h), 0.0), 180.0) * 0.9;
+  let diff = max(dot(n, l), 0.0) * 0.55 + 0.35;
+  return albedo * diff + vec3f(spec);
+}
+
+@fragment
+fn fs_mesh(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  // Alpha kennzeichnet das Material: 0 Puppe, 1…127 Haut (mit Verdeckung),
+  // 128…254 Auge, 255 Stoff (Rückseiten dunkler).
+  let code = u32(round(i.col.a * 255.0));
+  // Farben kommen als sRGB-Werte; gerechnet wird linear, die Zieltextur wandelt zurück.
+  let base = pow(i.col.rgb, vec3f(2.2));
+  if (code >= 1u && code <= 127u) {
+    let ao = f32(code - 1u) / 126.0;
+    // scharfe, geglättete Kante je Pixel
+    let aa = max(fwidth(i.cover), 1e-5);
+    let cov = clamp(i.cover / aa + 0.5, 0.0, 1.0);
+    let fabric = vec3f(0.105, 0.115, 0.15);
+    let skin = shade_skin(base, i.nrm, i.world, ao);
+    let cloth = shade(fabric, i.nrm, i.world, false) * mix(0.6, 1.0, ao);
+    return vec4f(mix(skin, cloth, cov), 1.0);
+  }
+  if (code >= 128u && code <= 254u) {
+    return vec4f(shade_eye(base, i.nrm, i.world), 1.0);
+  }
+  return vec4f(shade(base, i.nrm, i.world, code == 255u && !front), 1.0);
+}
+
+// Boden: Quadrat bei y = 0 mit feinem Raster, nach außen ausgeblendet.
+struct GroundOut {
+  @builtin(position) clip: vec4f,
+  @location(0) world: vec3f,
+};
+
+@vertex
+fn vs_ground(@builtin(vertex_index) vi: u32) -> GroundOut {
+  var corners = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
+  let c = corners[vi] * 3.0;
+  var o: GroundOut;
+  o.world = vec3f(c.x, 0.0, c.y);
+  o.clip = cam.view_proj * vec4f(o.world, 1.0);
+  return o;
+}
+
+@fragment
+fn fs_ground(i: GroundOut) -> @location(0) vec4f {
+  let g = abs(fract(i.world.xz * 4.0 + 0.5) - 0.5) / fwidth(i.world.xz * 4.0);
+  let line = 1.0 - min(min(g.x, g.y), 1.0);
+  let r = length(i.world.xz);
+  let fade = clamp(1.0 - r / 2.6, 0.0, 1.0);
+  let base = vec3f(0.80, 0.81, 0.83);
+  let c = mix(base, vec3f(0.70, 0.71, 0.74), line * 0.6 * fade);
+  return vec4f(mix(vec3f(0.86, 0.87, 0.89), c, fade), 1.0);
+}
+
+// Normalen des Stoffs aus den aktuellen Positionen: je Punkt Summe der Flächennormalen
+// der angrenzenden Dreiecke (über Nähte hinweg, damit keine Kanten sichtbar sind).
+struct NormalParams { count: u32, _a: u32, _b: u32, _c: u32 };
+@group(0) @binding(0) var<uniform> np: NormalParams;
+@group(0) @binding(1) var<storage, read> X: array<vec4f>;
+@group(0) @binding(2) var<storage, read> tris: array<u32>;
+@group(0) @binding(3) var<storage, read> adj_off: array<u32>;
+@group(0) @binding(4) var<storage, read> adj: array<u32>;
+@group(0) @binding(5) var<storage, read_write> N: array<vec4f>;
+
+@compute @workgroup_size(64)
+fn cs_normals(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= np.count) { return; }
+  var n = vec3f(0.0);
+  for (var k = adj_off[i]; k < adj_off[i + 1u]; k++) {
+    let t = adj[k] * 3u;
+    let a = X[tris[t]].xyz;
+    let b = X[tris[t + 1u]].xyz;
+    let c = X[tris[t + 2u]].xyz;
+    n += cross(b - a, c - a);
+  }
+  let l = length(n);
+  if (l > 0.0) { n = n / l; } else { n = vec3f(0.0, 1.0, 0.0); }
+  N[i] = vec4f(n, 0.0);
+}

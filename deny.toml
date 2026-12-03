@@ -1,0 +1,34 @@
+# Lizenzprüfung mit cargo-deny. Erlaubt sind nur freie, nicht ansteckende Lizenzen.
+[graph]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
+
+[licenses]
+confidence-threshold = 0.9
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "CC0-1.0",
+    "Zlib",
+    "Unlicense",
+    # Boost-Lizenz (clipboard-win, error-code; nur Windows), freizügig wie MIT
+    "BSL-1.0",
+    # Unicode-Daten (unicode-ident, yoke, zerofrom)
+    "Unicode-3.0",
+    # Schriften, die egui mitliefert (epaint_default_fonts)
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,0 +1,620 @@
+use crate::camera::OrbitCamera;
+use glam::Vec3;
+use gs_avatar::AvatarData;
+use gs_sim::{GpuContext, weld_groups};
+use wgpu::util::DeviceExt;
+
+/// Farbformat der Zieltextur (sRGB, damit die Beleuchtung linear rechnet).
+pub const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const SAMPLES: u32 = 4;
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct CameraUniform {
+    view_proj: [[f32; 4]; 4],
+    eye: [f32; 4],
+    light: [f32; 4],
+}
+
+/// Zieltextur mit Tiefenpuffer und Kantenglättung.
+pub struct Viewport {
+    pub size: [u32; 2],
+    pub color: wgpu::Texture,
+    pub color_view: wgpu::TextureView,
+    msaa_view: wgpu::TextureView,
+    depth_view: wgpu::TextureView,
+}
+
+impl Viewport {
+    pub fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
+        let size = [size[0].max(1), size[1].max(1)];
+        let extent = wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        };
+        let tex = |label: &str, format, samples, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: extent,
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let color = tex(
+            "3D-Ansicht",
+            COLOR_FORMAT,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+        );
+        let msaa = tex(
+            "3D-Ansicht MSAA",
+            COLOR_FORMAT,
+            SAMPLES,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let depth = tex(
+            "Tiefe",
+            DEPTH_FORMAT,
+            SAMPLES,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        Self {
+            size,
+            color_view: color.create_view(&Default::default()),
+            color,
+            msaa_view: msaa.create_view(&Default::default()),
+            depth_view: depth.create_view(&Default::default()),
+        }
+    }
+
+    pub fn aspect(&self) -> f32 {
+        self.size[0] as f32 / self.size[1] as f32
+    }
+}
+
+/// Figur auf der GPU.
+pub struct AvatarGpu {
+    vertices: wgpu::Buffer,
+    normals: wgpu::Buffer,
+    colors: wgpu::Buffer,
+    extra: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    index_count: u32,
+}
+
+impl AvatarGpu {
+    pub fn new(device: &wgpu::Device, avatar: &AvatarData) -> Self {
+        let pos: Vec<[f32; 4]> = avatar
+            .positions
+            .iter()
+            .map(|p| p.extend(1.0).to_array())
+            .collect();
+        let nrm: Vec<[f32; 4]> = avatar
+            .normals()
+            .iter()
+            .map(|n| n.extend(0.0).to_array())
+            .collect();
+        let col: Vec<[u8; 4]> = avatar
+            .colors
+            .clone()
+            .filter(|c| c.len() == pos.len())
+            .unwrap_or_else(|| vec![[214, 206, 196, 0]; pos.len()]);
+        // Zusatzdaten: x = Abstand zum Unterwäsche-Rand, ±1,5 cm auf 0…255 (0,5 = Rand)
+        let extra: Vec<[u8; 4]> = match &avatar.overlay {
+            Some(o) if o.len() == pos.len() => o
+                .iter()
+                .map(|d| {
+                    [
+                        ((0.5 + d / 0.03).clamp(0.0, 1.0) * 255.0).round() as u8,
+                        0,
+                        0,
+                        0,
+                    ]
+                })
+                .collect(),
+            _ => vec![[0, 0, 0, 0]; pos.len()],
+        };
+        let buf = |label, contents: &[u8], usage| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage,
+            })
+        };
+        Self {
+            vertices: buf(
+                "Figur Punkte",
+                bytemuck::cast_slice(&pos),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            normals: buf(
+                "Figur Normalen",
+                bytemuck::cast_slice(&nrm),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            colors: buf(
+                "Figur Farben",
+                bytemuck::cast_slice(&col),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            extra: buf(
+                "Figur Zusatzdaten",
+                bytemuck::cast_slice(&extra),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            indices: buf(
+                "Figur Dreiecke",
+                bytemuck::cast_slice(&avatar.indices),
+                wgpu::BufferUsages::INDEX,
+            ),
+            index_count: avatar.indices.len() as u32,
+        }
+    }
+}
+
+/// Stoff auf der GPU. Die Positionen liegen entweder im Puffer des GPU-Solvers
+/// (geteilt, ohne Kopie) oder in einem eigenen Puffer, der vom CPU-Solver befüllt wird.
+pub struct ClothGpu {
+    positions: wgpu::Buffer,
+    owns_positions: bool,
+    normals: wgpu::Buffer,
+    colors: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    index_count: u32,
+    count: u32,
+    normal_group: wgpu::BindGroup,
+    _keep: Vec<wgpu::Buffer>,
+}
+
+impl ClothGpu {
+    /// `positions`: Puffer mit 16 Byte je Punkt (x, y, z, w), Nutzung STORAGE | VERTEX.
+    /// `None` legt einen eigenen Puffer an, der mit [`ClothGpu::upload`] befüllt wird.
+    pub fn new(
+        renderer: &Renderer,
+        device: &wgpu::Device,
+        positions: Option<&wgpu::Buffer>,
+        count: usize,
+        triangles: &[[u32; 3]],
+        seam_pairs: &[[u32; 2]],
+        colors: &[[u8; 4]],
+    ) -> Self {
+        let buf = |label, contents: &[u8], usage| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage,
+            })
+        };
+        let (positions, owns_positions) = match positions {
+            Some(b) => (b.clone(), false),
+            None => (
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Stoff Punkte"),
+                    size: (count as u64 * 16).max(16),
+                    usage: wgpu::BufferUsages::VERTEX
+                        | wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+                true,
+            ),
+        };
+        // Angrenzende Dreiecke je Punkt; verschweißte Nahtpunkte teilen ihre Listen.
+        let mut per_vertex: Vec<Vec<u32>> = vec![Vec::new(); count];
+        for (t, tri) in triangles.iter().enumerate() {
+            for &v in tri {
+                per_vertex[v as usize].push(t as u32);
+            }
+        }
+        let (members, offsets) = weld_groups(seam_pairs, count);
+        for g in offsets.windows(2) {
+            let ms = &members[g[0] as usize..g[1] as usize];
+            let mut all: Vec<u32> = ms
+                .iter()
+                .flat_map(|&m| per_vertex[m as usize].clone())
+                .collect();
+            all.sort_unstable();
+            all.dedup();
+            for &m in ms {
+                per_vertex[m as usize] = all.clone();
+            }
+        }
+        let mut adj_off = vec![0u32];
+        let mut adj = Vec::new();
+        for l in &per_vertex {
+            adj.extend(l);
+            adj_off.push(adj.len() as u32);
+        }
+        if adj.is_empty() {
+            adj.push(0);
+        }
+        let storage = wgpu::BufferUsages::STORAGE;
+        let flat: Vec<u32> = triangles.iter().flatten().copied().collect();
+        let tris = buf(
+            "Stoff Dreiecke (Normalen)",
+            bytemuck::cast_slice(if flat.is_empty() { &[0u32] } else { &flat[..] }),
+            storage,
+        );
+        let adj_off_buf = buf("Nachbarn Beginn", bytemuck::cast_slice(&adj_off), storage);
+        let adj_buf = buf("Nachbarn", bytemuck::cast_slice(&adj), storage);
+        let params = buf(
+            "Normalen Parameter",
+            bytemuck::cast_slice(&[count as u32, 0, 0, 0]),
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let normals = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Stoff Normalen"),
+            size: (count as u64 * 16).max(16),
+            usage: wgpu::BufferUsages::VERTEX | storage,
+            mapped_at_creation: false,
+        });
+        let normal_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Normalen"),
+            layout: &renderer.normal_layout,
+            entries: &[&params, &positions, &tris, &adj_off_buf, &adj_buf, &normals]
+                .iter()
+                .enumerate()
+                .map(|(i, b)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: b.as_entire_binding(),
+                })
+                .collect::<Vec<_>>(),
+        });
+        let rgba: Vec<[u8; 4]> = colors.iter().map(|c| [c[0], c[1], c[2], 255]).collect();
+        Self {
+            positions,
+            owns_positions,
+            normals,
+            colors: buf(
+                "Stoff Farben",
+                bytemuck::cast_slice(&rgba),
+                wgpu::BufferUsages::VERTEX,
+            ),
+            indices: buf(
+                "Stoff Dreiecke",
+                bytemuck::cast_slice(&flat),
+                wgpu::BufferUsages::INDEX,
+            ),
+            index_count: flat.len() as u32,
+            count: count as u32,
+            normal_group,
+            _keep: vec![tris, adj_off_buf, adj_buf, params],
+        }
+    }
+
+    /// Schreibt Positionen vom CPU-Solver in den eigenen Puffer.
+    pub fn upload(&self, queue: &wgpu::Queue, positions: &[[f32; 4]]) {
+        assert!(self.owns_positions, "Puffer gehört dem GPU-Solver");
+        queue.write_buffer(&self.positions, 0, bytemuck::cast_slice(positions));
+    }
+
+    pub fn shares_solver_buffer(&self) -> bool {
+        !self.owns_positions
+    }
+}
+
+/// Was gezeichnet wird.
+#[derive(Default)]
+pub struct Scene<'a> {
+    pub avatar: Option<&'a AvatarGpu>,
+    /// Requisit (Stuhl, Fahrrad); wird auch bei ausgeblendeter Figur gezeigt
+    pub prop: Option<&'a AvatarGpu>,
+    pub cloth: Option<&'a ClothGpu>,
+    pub show_avatar: bool,
+}
+
+pub struct Renderer {
+    camera_buf: wgpu::Buffer,
+    camera_group: wgpu::BindGroup,
+    mesh_pipe: wgpu::RenderPipeline,
+    ground_pipe: wgpu::RenderPipeline,
+    normal_pipe: wgpu::ComputePipeline,
+    normal_layout: wgpu::BindGroupLayout,
+}
+
+impl Renderer {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Darstellung"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders.wgsl").into()),
+        });
+        let camera_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Kamera"),
+            size: std::mem::size_of::<CameraUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Kamera"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let camera_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Kamera"),
+            layout: &camera_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: camera_buf.as_entire_binding(),
+            }],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Darstellung"),
+            bind_group_layouts: &[Some(&camera_layout)],
+            immediate_size: 0,
+        });
+        let attrs = [
+            [wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 0,
+                shader_location: 0,
+            }],
+            [wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 0,
+                shader_location: 1,
+            }],
+            [wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Unorm8x4,
+                offset: 0,
+                shader_location: 2,
+            }],
+            [wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Unorm8x4,
+                offset: 0,
+                shader_location: 3,
+            }],
+        ];
+        let vb = |stride, a: &'static [wgpu::VertexAttribute]| {
+            Some(wgpu::VertexBufferLayout {
+                array_stride: stride,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: a,
+            })
+        };
+        let attrs: &'static [[wgpu::VertexAttribute; 1]; 4] = Box::leak(Box::new(attrs));
+        let buffers = [
+            vb(16, &attrs[0]),
+            vb(16, &attrs[1]),
+            vb(4, &attrs[2]),
+            vb(4, &attrs[3]),
+        ];
+        let depth = |write| {
+            Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(write),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: Default::default(),
+            })
+        };
+        let target = [Some(wgpu::ColorTargetState {
+            format: COLOR_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let pipe = |label, vs, fs, bufs: &[Option<wgpu::VertexBufferLayout>]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: bufs,
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: depth(true),
+                multisample: wgpu::MultisampleState {
+                    count: SAMPLES,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &target,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let mesh_pipe = pipe("Netze", "vs_mesh", "fs_mesh", &buffers);
+        let ground_pipe = pipe("Boden", "vs_ground", "fs_ground", &[]);
+
+        let e = |binding, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let ro = wgpu::BufferBindingType::Storage { read_only: true };
+        let normal_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Normalen"),
+            entries: &[
+                e(0, wgpu::BufferBindingType::Uniform),
+                e(1, ro),
+                e(2, ro),
+                e(3, ro),
+                e(4, ro),
+                e(5, wgpu::BufferBindingType::Storage { read_only: false }),
+            ],
+        });
+        let normal_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Normalen"),
+            bind_group_layouts: &[Some(&normal_layout)],
+            immediate_size: 0,
+        });
+        let normal_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("Normalen"),
+            layout: Some(&normal_pl),
+            module: &module,
+            entry_point: Some("cs_normals"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        Self {
+            camera_buf,
+            camera_group,
+            mesh_pipe,
+            ground_pipe,
+            normal_pipe,
+            normal_layout,
+        }
+    }
+
+    /// Rechnet die Stoffnormalen und zeichnet die Szene in `vp`.
+    pub fn render(
+        &self,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        vp: &Viewport,
+        cam: &OrbitCamera,
+        scene: &Scene,
+    ) {
+        let eye = cam.eye();
+        let light = (Vec3::new(0.45, 0.9, 0.65) + (eye - cam.target).normalize() * 0.4).normalize();
+        let u = CameraUniform {
+            view_proj: cam.view_proj(vp.aspect()).to_cols_array_2d(),
+            eye: eye.extend(1.0).to_array(),
+            light: light.extend(0.0).to_array(),
+        };
+        queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
+        if let Some(c) = scene.cloth {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Normalen"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.normal_pipe);
+            pass.set_bind_group(0, &c.normal_group, &[]);
+            pass.dispatch_workgroups(c.count.div_ceil(64), 1, 1);
+        }
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("3D-Ansicht"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &vp.msaa_view,
+                depth_slice: None,
+                resolve_target: Some(&vp.color_view),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.74,
+                        g: 0.76,
+                        b: 0.79,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Discard,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &vp.depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_bind_group(0, &self.camera_group, &[]);
+        pass.set_pipeline(&self.ground_pipe);
+        pass.draw(0..6, 0..1);
+        pass.set_pipeline(&self.mesh_pipe);
+        let figure = scene.avatar.filter(|_| scene.show_avatar);
+        for a in figure.into_iter().chain(scene.prop) {
+            pass.set_vertex_buffer(0, a.vertices.slice(..));
+            pass.set_vertex_buffer(1, a.normals.slice(..));
+            pass.set_vertex_buffer(2, a.colors.slice(..));
+            pass.set_vertex_buffer(3, a.extra.slice(..));
+            pass.set_index_buffer(a.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..a.index_count, 0, 0..1);
+        }
+        if let Some(c) = scene.cloth
+            && c.index_count > 0
+        {
+            pass.set_vertex_buffer(0, c.positions.slice(..));
+            pass.set_vertex_buffer(1, c.normals.slice(..));
+            pass.set_vertex_buffer(2, c.colors.slice(..));
+            // Zusatzdaten braucht der Stoff nicht; die Farben dienen als Platzhalter
+            pass.set_vertex_buffer(3, c.colors.slice(..));
+            pass.set_index_buffer(c.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..c.index_count, 0, 0..1);
+        }
+    }
+
+    /// Zeichnet ohne Fenster und liefert das Bild (RGBA, sRGB).
+    pub fn capture(
+        &self,
+        ctx: &GpuContext,
+        size: [u32; 2],
+        cam: &OrbitCamera,
+        scene: &Scene,
+    ) -> image::RgbaImage {
+        let vp = Viewport::new(&ctx.device, size);
+        let mut enc = ctx.device.create_command_encoder(&Default::default());
+        self.render(&ctx.queue, &mut enc, &vp, cam, scene);
+        let bpr = (size[0] * 4).next_multiple_of(256);
+        let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Bild"),
+            size: (bpr * size[1]) as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &vp.color,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bpr),
+                    rows_per_image: Some(size[1]),
+                },
+            },
+            wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+        );
+        ctx.queue.submit([enc.finish()]);
+        let slice = buf.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.expect("Bild lesen"));
+        let _ = ctx.device.poll(wgpu::PollType::wait_indefinitely());
+        let data = slice.get_mapped_range().expect("abgebildet");
+        let mut img = image::RgbaImage::new(size[0], size[1]);
+        for y in 0..size[1] {
+            let row = &data[(y * bpr) as usize..(y * bpr + size[0] * 4) as usize];
+            img.as_mut()[(y * size[0] * 4) as usize..((y + 1) * size[0] * 4) as usize]
+                .copy_from_slice(row);
+        }
+        img
+    }
+}

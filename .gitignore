@@ -1,0 +1,5 @@
+/target
+*.glb
+/node_modules
+/docs/bilder/vorher-*.png
+/docs/bilder/nachher-*.png

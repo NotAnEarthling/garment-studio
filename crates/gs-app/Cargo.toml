@@ -1,0 +1,32 @@
+[package]
+name = "gs-app"
+description = "Garment Studio: Desktop-Programm für 3D-Kleidung"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "garment-studio"
+path = "src/main.rs"
+
+[dependencies]
+gs-model.workspace = true
+gs-mesh.workspace = true
+gs-avatar.workspace = true
+gs-sim.workspace = true
+gs-export.workspace = true
+gs-render.workspace = true
+glam.workspace = true
+wgpu.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+rfd.workspace = true
+serde_json.workspace = true
+log.workspace = true
+env_logger.workspace = true
+
+[lints]
+workspace = true

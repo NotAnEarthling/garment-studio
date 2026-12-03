@@ -1,0 +1,18 @@
+[package]
+name = "gs-avatar"
+description = "Avatar für Garment Studio: Menschenfigur (MakeHuman-Daten), Schaufensterpuppe, Abstandsfeld, GLB-Import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+glam.workspace = true
+gltf.workspace = true
+miniz_oxide = "0.8"
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

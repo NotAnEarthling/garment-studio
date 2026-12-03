@@ -1,0 +1,32 @@
+[package]
+name = "gs-render"
+description = "3D-Darstellung von Garment Studio auf wgpu, auch ohne Fenster"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gs-model.workspace = true
+gs-mesh.workspace = true
+gs-avatar.workspace = true
+gs-sim.workspace = true
+glam.workspace = true
+wgpu.workspace = true
+bytemuck.workspace = true
+pollster.workspace = true
+image.workspace = true
+serde_json.workspace = true
+
+[[bin]]
+name = "gs-shots"
+path = "src/bin/shots.rs"
+
+
+[[bin]]
+name = "gs-avatar-shots"
+path = "src/bin/avatar_shots.rs"
+
+[lints]
+workspace = true

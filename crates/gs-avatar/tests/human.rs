@@ -1,0 +1,237 @@
+//! Menschenfigur aus den MakeHuman/MPFB-Daten: Maße, Skelett, Posen, Kollision.
+
+use glam::{Mat4, Vec3};
+use gs_avatar::human::{Figure, HumanParams, Measure, Pose, build_human};
+use gs_avatar::{AvatarData, Sdf, SurfaceKind};
+use std::time::Instant;
+
+fn bone_pos(a: &AvatarData, name: &str) -> Vec3 {
+    let b = a
+        .skin
+        .as_ref()
+        .unwrap()
+        .bones
+        .iter()
+        .find(|b| b.name == name)
+        .unwrap();
+    Mat4::from_cols_array(&b.inverse_bind)
+        .inverse()
+        .w_axis
+        .truncate()
+}
+
+#[test]
+fn grundfiguren_erreichen_ihre_sollmasse() {
+    for f in Figure::ALL {
+        let p = HumanParams::preset(f);
+        let t = Instant::now();
+        let h = build_human(&p);
+        println!("{}: {} ms", f.label(), t.elapsed().as_millis());
+        for (m, goal) in &p.measurements {
+            let got = h.measured[m];
+            println!("  {}: soll {goal:.1}, ist {got:.1}", m.label());
+            assert!(
+                (got - goal).abs() < 0.6,
+                "{} {}: {got} statt {goal}",
+                f.label(),
+                m.label()
+            );
+        }
+        // plausible übrige Maße (cm)
+        let between = |m: Measure, lo: f32, hi: f32| {
+            let v = h.measured[&m];
+            assert!((lo..=hi).contains(&v), "{} {}: {v}", f.label(), m.label());
+        };
+        between(Measure::Neck, 25.0, 45.0);
+        between(Measure::Inseam, 60.0, 95.0);
+        between(Measure::ArmLength, 40.0, 65.0);
+        between(Measure::Thigh, 38.0, 70.0);
+    }
+}
+
+#[test]
+fn einzelnes_mass_folgt_dem_regler() {
+    let mut p = HumanParams::preset(Figure::Woman);
+    for (m, v) in [
+        (Measure::Waist, 78.0),
+        (Measure::Thigh, 60.0),
+        (Measure::Neck, 33.0),
+        (Measure::Inseam, 82.0),
+    ] {
+        p.measurements.insert(m, v);
+    }
+    let h = build_human(&p);
+    for (m, v) in &p.measurements {
+        assert!(
+            (h.measured[m] - v).abs() < 0.8,
+            "{}: {} statt {v}",
+            m.label(),
+            h.measured[m]
+        );
+    }
+}
+
+#[test]
+fn skelett_hat_53_knochen_mit_normierten_gewichten() {
+    let a = build_human(&HumanParams::preset(Figure::Man)).avatar;
+    let skin = a.skin.as_ref().unwrap();
+    assert_eq!(skin.bones.len(), 53);
+    assert_eq!(skin.joints.len(), a.positions.len());
+    for (w, j) in skin.weights.iter().zip(&skin.joints) {
+        assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+        assert!(j.iter().all(|&j| (j as usize) < 53));
+    }
+    // Eltern vor Kindern nicht nötig, aber jede Kette endet an der Wurzel
+    for b in &skin.bones {
+        let mut p = b.parent;
+        let mut n = 0;
+        while let Some(q) = p {
+            p = skin.bones[q].parent;
+            n += 1;
+            assert!(n < 60);
+        }
+    }
+    // Bindematrizen und lokale Lagen passen zusammen: Welt = Eltern-Welt · lokal
+    let world = |i: usize| Mat4::from_cols_array(&skin.bones[i].inverse_bind).inverse();
+    for (i, b) in skin.bones.iter().enumerate() {
+        let local = Mat4::from_scale_rotation_translation(
+            b.scale.into(),
+            glam::Quat::from_array(b.rotation),
+            b.translation.into(),
+        );
+        let expect = match b.parent {
+            Some(p) => world(p) * local,
+            None => local,
+        };
+        assert!(expect.abs_diff_eq(world(i), 1e-4), "Knochen {}", b.name);
+    }
+    // Füße auf dem Boden, Kopf oben, linke Seite bei +x
+    let min_y = a
+        .positions
+        .iter()
+        .map(|p| p.y)
+        .fold(f32::INFINITY, f32::min);
+    assert!(min_y.abs() < 1e-4);
+    assert!(bone_pos(&a, "head").y > 1.5);
+    assert!(bone_pos(&a, "upperarm_l").x > 0.1 && bone_pos(&a, "upperarm_r").x < -0.1);
+    assert!(a.parts.iter().any(|p| p.kind == SurfaceKind::Eye));
+}
+
+#[test]
+fn posen_bewegen_arme_und_beine() {
+    let mut p = HumanParams::preset(Figure::Woman);
+    let mut h = build_human(&p);
+    let rest_hand = bone_pos(&h.avatar, "hand_l");
+    let forearm = |a: &AvatarData| bone_pos(a, "hand_l").distance(bone_pos(a, "lowerarm_l"));
+    let rest_forearm = forearm(&h.avatar);
+    let rest_height = h.avatar.positions.iter().map(|p| p.y).fold(0.0, f32::max);
+    for pose in Pose::ALL {
+        p.pose = pose;
+        h.repose(&p);
+        let a = &h.avatar;
+        let (sh, hand) = (bone_pos(a, "upperarm_l"), bone_pos(a, "hand_l"));
+        let top = a.positions.iter().map(|p| p.y).fold(0.0, f32::max);
+        let min_y = a
+            .positions
+            .iter()
+            .map(|p| p.y)
+            .fold(f32::INFINITY, f32::min);
+        println!("{}: Hand {hand:.2}, Scheitel {top:.2}", pose.label());
+        if pose == Pose::Cycling {
+            // auf dem Fahrrad: Füße auf den Pedalen über dem Boden
+            assert!(min_y > 0.03 && min_y < 0.3, "Füße bei {min_y}");
+        } else {
+            assert!(min_y.abs() < 1e-4, "steht auf dem Boden");
+        }
+        match pose {
+            Pose::APose => assert!(hand.distance(rest_hand) < 1e-4),
+            Pose::TPose => assert!((hand.y - sh.y).abs() < 0.03 && hand.x > sh.x + 0.4),
+            Pose::Relaxed => assert!(hand.y < sh.y - 0.45 && (hand.x - sh.x).abs() < 0.2),
+            Pose::Sitting => assert!(top < rest_height - 0.3),
+            Pose::Cycling => assert!(hand.z > sh.z + 0.3 && top < rest_height),
+            Pose::HandsOnHips => {
+                let hip = bone_pos(a, "thigh_l");
+                assert!((hand.y - hip.y).abs() < 0.2 && hand.x > hip.x);
+            }
+            Pose::Walking => {
+                let (l, r) = (bone_pos(a, "foot_l"), bone_pos(a, "foot_r"));
+                assert!(l.z - r.z > 0.2, "linker Fuß vorn");
+            }
+        }
+        // Posen sind starre Drehungen: Knochenlängen bleiben
+        assert!((forearm(a) - rest_forearm).abs() < 1e-4);
+    }
+}
+
+#[test]
+fn abstandsfeld_der_menschenfigur() {
+    let a = build_human(&HumanParams::preset(Figure::Woman)).avatar;
+    let t = Instant::now();
+    let sdf = Sdf::for_avatar(&a);
+    println!(
+        "Abstandsfeld {:?} in {} ms",
+        sdf.dims,
+        t.elapsed().as_millis()
+    );
+    let pelvis = bone_pos(&a, "pelvis");
+    let chest = bone_pos(&a, "spine_03");
+    // Das Feld ist auf ±3 Zellen (2,4 cm) begrenzt
+    assert!(sdf.value(pelvis) < -0.02, "Becken innen");
+    assert!(sdf.value(chest) < -0.02, "Brustkorb innen");
+    assert!(
+        sdf.value(chest + Vec3::new(0.0, 0.0, 0.4)) > 0.02,
+        "vor der Brust"
+    );
+    assert!(
+        sdf.value(Vec3::new(0.0, 0.4, 0.0)) > 0.01,
+        "zwischen den Knien"
+    );
+    // Oberfläche: Punkte des Netzes liegen auf der Nullfläche
+    let mut worst = 0f32;
+    for p in a.positions.iter().step_by(97) {
+        worst = worst.max(sdf.value(*p).abs());
+    }
+    assert!(worst < 0.008, "Oberfläche {worst}");
+}
+
+#[test]
+fn einstellungen_als_json() {
+    let mut p = HumanParams::preset(Figure::ManStrong);
+    p.pose = Pose::Walking;
+    let s = serde_json::to_string(&p).unwrap();
+    let back: HumanParams = serde_json::from_str(&s).unwrap();
+    assert_eq!(p, back);
+}
+
+#[test]
+fn konfektionsgroessen_werden_erreicht_und_erkannt() {
+    use gs_avatar::human::SizeSystem;
+    for (system, size, figure) in [
+        (SizeSystem::Women, 42, Figure::Woman),
+        (SizeSystem::Men, 54, Figure::Man),
+        (SizeSystem::Children, 134, Figure::Child),
+    ] {
+        let mut p = HumanParams::preset(figure);
+        p.measurements.extend(system.measures(size).unwrap());
+        let h = build_human(&p);
+        for (m, goal) in system.measures(size).unwrap() {
+            let got = h.measured[&m];
+            println!(
+                "{} {size} {}: soll {goal}, ist {got:.1}",
+                system.label(),
+                m.label()
+            );
+            assert!(
+                (got - goal).abs() < 1.0,
+                "{} {size} {}",
+                system.label(),
+                m.label()
+            );
+        }
+        assert_eq!(system.nearest(&h.measured), size);
+        assert_eq!(SizeSystem::for_body(p.gender, p.age), system);
+    }
+    // die Grundfiguren entsprechen ihren Größen
+    let h = build_human(&HumanParams::preset(Figure::WomanCurvy));
+    assert_eq!(SizeSystem::Women.nearest(&h.measured), 44);
+}

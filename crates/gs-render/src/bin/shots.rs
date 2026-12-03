@@ -1,0 +1,565 @@
+//! Rendert Vorher/Nachher-Bilder einer Vorlage ohne Fenster nach `docs/bilder`.
+//!
+//! Aufruf: `cargo run --release -p gs-render --bin gs-shots [-- Zielordner [tshirt|rock|fall|figur|requisit|stoff-requisit] [Bilder] [frau|mann|puppe]]`
+//! Beim Rock beginnen die Dateinamen mit `rock-`.
+
+use glam::Vec3;
+use gs_avatar::human::{Figure, HumanParams, build_human};
+use gs_avatar::{Sdf, build_mannequin};
+use gs_model::presets::{skirt_project, tshirt_project};
+use gs_render::*;
+use gs_sim::{CpuSolver, GpuContext, GpuSolver, Solver, metrics, prepare_simulation};
+use image::{RgbaImage, imageops};
+use std::time::Instant;
+
+const FRAMES: usize = 180;
+const SIZE: [u32; 2] = [800, 1000];
+
+fn views() -> Vec<(&'static str, OrbitCamera)> {
+    let base = OrbitCamera::default();
+    vec![
+        (
+            "vorn",
+            OrbitCamera {
+                target: Vec3::new(0.0, 0.9, 0.0),
+                distance: 3.4,
+                ..base
+            },
+        ),
+        (
+            "schraeg",
+            OrbitCamera {
+                target: Vec3::new(0.0, 0.9, 0.0),
+                yaw: 0.65,
+                pitch: 0.12,
+                distance: 3.4,
+                ..base
+            },
+        ),
+        (
+            "hinten",
+            OrbitCamera {
+                target: Vec3::new(0.0, 0.9, 0.0),
+                yaw: std::f32::consts::PI,
+                distance: 3.4,
+                ..base
+            },
+        ),
+        (
+            "schulter",
+            OrbitCamera {
+                target: Vec3::new(0.22, 1.32, 0.0),
+                yaw: 0.9,
+                pitch: 0.25,
+                distance: 0.95,
+                ..base
+            },
+        ),
+    ]
+}
+
+fn side_by_side(a: &RgbaImage, b: &RgbaImage) -> RgbaImage {
+    let gap = 16;
+    let mut out = RgbaImage::from_pixel(
+        a.width() + b.width() + gap,
+        a.height().max(b.height()),
+        image::Rgba([255, 255, 255, 255]),
+    );
+    imageops::overlay(&mut out, a, 0, 0);
+    imageops::overlay(&mut out, b, (a.width() + gap) as i64, 0);
+    out
+}
+
+/// Fallversuch für einige Stoffe nebeneinander, schräg von oben (`fall-*.png`).
+fn drape_shots(dir: &str, frames: usize) {
+    use gs_sim::drape::*;
+    let ctx = GpuContext::new_headless().expect("GPU oder Software-Vulkan nötig");
+    let renderer = Renderer::new(&ctx.device);
+    let stand = drape_stand();
+    let sdf = drape_sdf(&stand);
+    let stand_gpu = AvatarGpu::new(&ctx.device, &stand);
+    let cam = OrbitCamera {
+        target: Vec3::new(0.0, DISC_HEIGHT - 0.04, 0.0),
+        yaw: 0.3,
+        pitch: 0.6,
+        distance: 0.75,
+        ..OrbitCamera::default()
+    };
+    let mut row: Option<RgbaImage> = None;
+    for id in ["silk", "jersey", "poplin", "denim"] {
+        let fabric = gs_model::presets::fabrics()
+            .into_iter()
+            .find(|f| f.id == id)
+            .unwrap();
+        let project = drape_project(&fabric, 6.0);
+        let (mesh, initial) = drape_initial(&project);
+        let setup = gs_sim::build_sim_setup(&project, &mesh, &initial);
+        let mut solver = GpuSolver::new(&ctx, setup, &sdf).expect("GPU-Solver");
+        solver.step(frames, 1.0 / 60.0);
+        let r = evaluate_drape(&solver.positions());
+        println!(
+            "{}: Fallkoeffizient {:.2}, {} Falten",
+            fabric.name, r.coefficient, r.nodes
+        );
+        let colors = vec![piece_color(1); mesh.vertex_count()];
+        let cloth = ClothGpu::new(
+            &renderer,
+            &ctx.device,
+            Some(solver.particles_buffer()),
+            mesh.vertex_count(),
+            &mesh.triangles,
+            &mesh.seam_pairs,
+            &colors,
+        );
+        let img = renderer.capture(
+            &ctx,
+            [600, 600],
+            &cam,
+            &Scene {
+                avatar: Some(&stand_gpu),
+                prop: None,
+                cloth: Some(&cloth),
+                show_avatar: true,
+            },
+        );
+        img.save(format!("{dir}/fall-{id}.png")).unwrap();
+        row = Some(match row {
+            None => img,
+            Some(prev) => side_by_side(&prev, &img),
+        });
+    }
+    let path = format!("{dir}/fall-vergleich.png");
+    row.unwrap().save(&path).unwrap();
+    println!("{path}");
+}
+
+/// Kleidung folgt der Figur: Stoff auf Frau Gr. 38 simulieren, dann auf andere Figuren
+/// und Posen wechseln (`figurwechsel-*.png`). Rechnet auf der CPU (wie die Tests).
+fn refit_shots(dir: &str, frames: usize) {
+    use gs_avatar::human::Pose;
+    use gs_sim::refit::refit_solver;
+    let ctx = GpuContext::new_headless().expect("GPU oder Software-Vulkan nötig");
+    let renderer = Renderer::new(&ctx.device);
+    let cam = OrbitCamera {
+        target: Vec3::new(0.0, 0.88, 0.0),
+        yaw: 0.55,
+        pitch: 0.1,
+        distance: 3.3,
+        ..OrbitCamera::default()
+    };
+    let start = HumanParams::preset(Figure::Woman);
+    let with = |f: &dyn Fn(&mut HumanParams)| {
+        let mut p = start.clone();
+        f(&mut p);
+        p
+    };
+    let curvy = HumanParams {
+        pose: start.pose,
+        ..HumanParams::preset(Figure::WomanCurvy)
+    };
+    let shirt: Vec<(&str, HumanParams)> = vec![
+        ("gr44", curvy.clone()),
+        ("gehen", with(&|p| p.pose = Pose::Walking)),
+        ("huefte", with(&|p| p.pose = Pose::HandsOnHips)),
+    ];
+    let skirt: Vec<(&str, HumanParams)> = vec![
+        ("gr44", curvy),
+        ("gehen", with(&|p| p.pose = Pose::Walking)),
+        ("sitzen", with(&|p| p.pose = Pose::Sitting)),
+    ];
+    for (project, name, targets) in [
+        (tshirt_project(), "shirt", shirt),
+        (skirt_project(), "rock", skirt),
+    ] {
+        let old = build_human(&start).avatar;
+        let sdf = Sdf::for_avatar(&old);
+        let prep = prepare_simulation(&project, &old);
+        let colors: Vec<[u8; 4]> = prep
+            .mesh
+            .piece_of
+            .iter()
+            .map(|&p| piece_color(p as usize))
+            .collect();
+        let mut base = CpuSolver::new(prep.setup.clone(), sdf.clone());
+        base.step(frames, 1.0 / 60.0);
+        let shot = |avatar: &gs_avatar::AvatarData, x: &[[f32; 4]]| {
+            let cloth = ClothGpu::new(
+                &renderer,
+                &ctx.device,
+                None,
+                prep.setup.count,
+                &prep.mesh.triangles,
+                &prep.mesh.seam_pairs,
+                &colors,
+            );
+            cloth.upload(&ctx.queue, x);
+            let a = AvatarGpu::new(&ctx.device, avatar);
+            renderer.capture(
+                &ctx,
+                [640, 1000],
+                &cam,
+                &Scene {
+                    avatar: Some(&a),
+                    prop: None,
+                    cloth: Some(&cloth),
+                    show_avatar: true,
+                },
+            )
+        };
+        let mut row = shot(&old, base.x());
+        let mut naive_row: Option<RgbaImage> = None;
+        for (label, params) in &targets {
+            let new = build_human(params).avatar;
+            let mut s = CpuSolver::new(prep.setup.clone(), sdf.clone());
+            s.set_positions(base.x());
+            s.set_time(base.time());
+            let t0 = Instant::now();
+            let field =
+                refit_solver(&mut s, &prep.setup, &old, &new, 6, 30).expect("gleiches Netz");
+            let m = metrics(&prep.setup, s.x(), &field);
+            let naive = metrics(&prep.setup, base.x(), &field);
+            println!(
+                "{name} → {label}: {} ms; Naht mittel {:.3} mm; Dehnung mittel {:.2} %; in der Figur {} (ohne Mitführen {})",
+                t0.elapsed().as_millis(),
+                m.seam_mean * 1000.0,
+                m.strain_mean * 100.0,
+                m.inside,
+                naive.inside
+            );
+            let img = shot(&new, s.x());
+            img.save(format!("{dir}/figurwechsel-{name}-{label}.png"))
+                .unwrap();
+            row = side_by_side(&row, &img);
+            if *label == "gr44" {
+                naive_row = Some(shot(&new, base.x()));
+            }
+        }
+        let path = format!("{dir}/figurwechsel-{name}.png");
+        row.save(&path).unwrap();
+        println!("{path}");
+        if let Some(n) = naive_row {
+            let path = format!("{dir}/figurwechsel-{name}-ohne.png");
+            n.save(&path).unwrap();
+        }
+    }
+}
+
+/// Stuhl und Fahrrad ohne Stoff (Haltung und Maße prüfen), `requisit-*.png`.
+fn prop_preview(dir: &str) {
+    use gs_avatar::human::Pose;
+    use gs_avatar::props::prop_for;
+    let ctx = GpuContext::new_headless().expect("GPU oder Software-Vulkan nötig");
+    let renderer = Renderer::new(&ctx.device);
+    for (name, fig) in [("frau", Figure::Woman), ("mann", Figure::Man)] {
+        for (pname, pose) in [("sitzen", Pose::Sitting), ("rad", Pose::Cycling)] {
+            let mut params = HumanParams::preset(fig);
+            params.pose = pose;
+            let human = build_human(&params);
+            let prop = prop_for(&human).expect("Requisit");
+            let a = AvatarGpu::new(&ctx.device, &human.avatar);
+            let pg = AvatarGpu::new(&ctx.device, &prop.render_data(Vec3::ZERO));
+            let mut row: Option<RgbaImage> = None;
+            let hand = match human.seat {
+                Some(gs_avatar::human::SeatFit::Bicycle(r)) => Some(r.grips[0]),
+                _ => None,
+            };
+            let mut cams: Vec<(Vec3, f32, f32, f32)> =
+                [(std::f32::consts::FRAC_PI_2, 0.05), (0.7, 0.2), (2.5, 0.25)]
+                    .iter()
+                    .map(|&(y, p)| (Vec3::new(0.0, 0.75, 0.15), y, p, 3.0))
+                    .collect();
+            if let Some(g) = hand {
+                // Nahaufnahmen der linken Hand am Griff: schräg von vorn, von außen, von oben
+                cams.push((g, 0.6, 0.35, 0.45));
+                cams.push((g, std::f32::consts::FRAC_PI_2, 0.0, 0.45));
+                cams.push((g, 0.0, 1.1, 0.45));
+            }
+            for (target, yaw, pitch, distance) in cams {
+                let cam = OrbitCamera {
+                    target,
+                    yaw,
+                    pitch,
+                    distance,
+                    ..OrbitCamera::default()
+                };
+                let img = renderer.capture(
+                    &ctx,
+                    [700, 800],
+                    &cam,
+                    &Scene {
+                        avatar: Some(&a),
+                        prop: Some(&pg),
+                        cloth: None,
+                        show_avatar: true,
+                    },
+                );
+                row = Some(match row {
+                    None => img,
+                    Some(r) => side_by_side(&r, &img),
+                });
+            }
+            let path = format!("{dir}/requisit-{name}-{pname}.png");
+            row.unwrap().save(&path).unwrap();
+            println!("{path}");
+        }
+    }
+}
+
+/// Stoff auf Stuhl und Fahrrad: Kleidung in A-Pose simulieren, dann in die Sitz- bzw.
+/// Fahrradpose mitführen; das Requisit hebt sich von unten in seine Lage (`requisit-*.png`).
+fn prop_cloth_shots(dir: &str, frames: usize) {
+    use gs_avatar::human::Pose;
+    use gs_avatar::props::{prop_for, scene_sdf};
+    use gs_sim::refit::{RefitPlan, refit_solver_with};
+    let ctx = GpuContext::new_headless().expect("GPU oder Software-Vulkan nötig");
+    let renderer = Renderer::new(&ctx.device);
+    let cases: Vec<(&str, gs_model::Project, Figure, Pose, bool)> = vec![
+        (
+            "rock-stuhl",
+            skirt_project(),
+            Figure::Woman,
+            Pose::Sitting,
+            true,
+        ),
+        (
+            "rock-ohne-stuhl",
+            skirt_project(),
+            Figure::Woman,
+            Pose::Sitting,
+            false,
+        ),
+        (
+            "rock-rad",
+            skirt_project(),
+            Figure::Woman,
+            Pose::Cycling,
+            true,
+        ),
+        (
+            "shirt-rad",
+            tshirt_project(),
+            Figure::Man,
+            Pose::Cycling,
+            true,
+        ),
+    ];
+    for (name, project, fig, pose, with_prop) in cases {
+        let start = HumanParams::preset(fig);
+        let old = build_human(&start).avatar;
+        let mut params = start.clone();
+        params.pose = pose;
+        let human = build_human(&params);
+        let prop = if with_prop { prop_for(&human) } else { None };
+        let prep = prepare_simulation(&project, &old);
+        let colors: Vec<[u8; 4]> = prep
+            .mesh
+            .piece_of
+            .iter()
+            .map(|&p| piece_color(p as usize))
+            .collect();
+        let mut s = CpuSolver::new(prep.setup.clone(), Sdf::for_avatar(&old));
+        s.step(frames, 1.0 / 60.0);
+        let plan = RefitPlan::new(&old, &human.avatar)
+            .expect("gleiches Netz")
+            .with_prop(prop.clone());
+        let t0 = Instant::now();
+        refit_solver_with(&mut s, &prep.setup, plan, 6, 60).expect("Gitter");
+        let field = scene_sdf(&human.avatar, prop.as_ref());
+        let m = metrics(&prep.setup, s.x(), &field);
+        println!(
+            "{name}: {} ms; Naht mittel {:.3} mm; Dehnung mittel {:.2} %, max {:.0} %; im Körper/Requisit {}",
+            t0.elapsed().as_millis(),
+            m.seam_mean * 1000.0,
+            m.strain_mean * 100.0,
+            m.strain_max * 100.0,
+            m.inside
+        );
+        let cloth = ClothGpu::new(
+            &renderer,
+            &ctx.device,
+            None,
+            prep.setup.count,
+            &prep.mesh.triangles,
+            &prep.mesh.seam_pairs,
+            &colors,
+        );
+        cloth.upload(&ctx.queue, s.x());
+        let a = AvatarGpu::new(&ctx.device, &human.avatar);
+        let pg = prop
+            .as_ref()
+            .map(|p| AvatarGpu::new(&ctx.device, &p.render_data(Vec3::ZERO)));
+        let mut row: Option<RgbaImage> = None;
+        for (yaw, pitch) in [(std::f32::consts::FRAC_PI_2, 0.05), (0.7, 0.2), (2.4, 0.3)] {
+            let cam = OrbitCamera {
+                target: Vec3::new(0.0, 0.75, 0.15),
+                yaw,
+                pitch,
+                distance: 3.0,
+                ..OrbitCamera::default()
+            };
+            let img = renderer.capture(
+                &ctx,
+                [700, 800],
+                &cam,
+                &Scene {
+                    avatar: Some(&a),
+                    prop: pg.as_ref(),
+                    cloth: Some(&cloth),
+                    show_avatar: true,
+                },
+            );
+            row = Some(match row {
+                None => img,
+                Some(r) => side_by_side(&r, &img),
+            });
+        }
+        let path = format!("{dir}/requisit-{name}.png");
+        row.unwrap().save(&path).unwrap();
+        println!("{path}");
+    }
+}
+
+fn main() {
+    let dir = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "docs/bilder".into());
+    std::fs::create_dir_all(&dir).unwrap();
+    let which = std::env::args().nth(2).unwrap_or_else(|| "tshirt".into());
+    if which == "figur" {
+        let frames = std::env::args()
+            .nth(3)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(120);
+        refit_shots(&dir, frames);
+        return;
+    }
+    if which == "requisit" {
+        prop_preview(&dir);
+        return;
+    }
+    if which == "stoff-requisit" {
+        let frames = std::env::args()
+            .nth(3)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(120);
+        prop_cloth_shots(&dir, frames);
+        return;
+    }
+    if which == "fall" {
+        let frames = std::env::args()
+            .nth(3)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(FRAMES);
+        drape_shots(&dir, frames);
+        return;
+    }
+    let (project, prefix) = match which.as_str() {
+        "rock" => (skirt_project(), "rock-"),
+        _ => (tshirt_project(), ""),
+    };
+    let frames: usize = std::env::args()
+        .nth(3)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(FRAMES);
+    let ctx = GpuContext::new_headless().expect("GPU oder Software-Vulkan nötig");
+    println!("Adapter: {}", ctx.adapter_name);
+    let renderer = Renderer::new(&ctx.device);
+    let avatar = match std::env::args().nth(4).as_deref() {
+        Some("puppe") => build_mannequin(),
+        Some("mann") => build_human(&HumanParams::preset(Figure::Man)).avatar,
+        _ => build_human(&HumanParams::preset(Figure::Woman)).avatar,
+    };
+    let sdf = Sdf::for_avatar(&avatar);
+    let prep = prepare_simulation(&project, &avatar);
+    let colors: Vec<[u8; 4]> = prep
+        .mesh
+        .piece_of
+        .iter()
+        .map(|&p| piece_color(p as usize))
+        .collect();
+    let n = prep.setup.count;
+    let avatar_gpu = AvatarGpu::new(&ctx.device, &avatar);
+
+    // Vorher: Teile um die Figur gelegt (Lage nach dem Hinausschieben aus der Figur)
+    let before = CpuSolver::new(prep.setup.clone(), sdf.clone());
+    let cloth_before = ClothGpu::new(
+        &renderer,
+        &ctx.device,
+        None,
+        n,
+        &prep.mesh.triangles,
+        &prep.mesh.seam_pairs,
+        &colors,
+    );
+    cloth_before.upload(&ctx.queue, before.x());
+
+    // Nachher: GPU-Solver, Darstellung liest seinen Puffer direkt
+    let mut solver = GpuSolver::new(&ctx, prep.setup.clone(), &sdf).expect("GPU-Solver");
+    let t0 = Instant::now();
+    solver.step(frames, 1.0 / 60.0);
+    solver.wait();
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    let cloth_after = ClothGpu::new(
+        &renderer,
+        &ctx.device,
+        Some(solver.particles_buffer()),
+        n,
+        &prep.mesh.triangles,
+        &prep.mesh.seam_pairs,
+        &colors,
+    );
+    let m = metrics(&prep.setup, &solver.positions(), &sdf);
+    println!(
+        "{frames} Bilder auf der GPU in {ms:.0} ms; Naht mittel {:.3} mm, max {:.2} mm; Dehnung mittel {:.2} %; in der Figur {}",
+        m.seam_mean * 1000.0,
+        m.seam_max * 1000.0,
+        m.strain_mean * 100.0,
+        m.inside
+    );
+
+    let mut info = serde_json::Map::new();
+    for (name, cam) in views() {
+        // Die Nahaufnahme der Schulter zeigt beim Rock nichts
+        if prefix == "rock-" && name == "schulter" {
+            continue;
+        }
+        let shot = |cloth: &ClothGpu| {
+            renderer.capture(
+                &ctx,
+                SIZE,
+                &cam,
+                &Scene {
+                    avatar: Some(&avatar_gpu),
+                    prop: None,
+                    cloth: Some(cloth),
+                    show_avatar: true,
+                },
+            )
+        };
+        let (a, b) = (shot(&cloth_before), shot(&cloth_after));
+        a.save(format!("{dir}/{prefix}vorher-{name}.png")).unwrap();
+        b.save(format!("{dir}/{prefix}nachher-{name}.png")).unwrap();
+        side_by_side(&a, &b)
+            .save(format!("{dir}/{prefix}vergleich-{name}.png"))
+            .unwrap();
+        println!("{dir}/{prefix}vergleich-{name}.png");
+    }
+    info.insert("adapter".into(), ctx.adapter_name.clone().into());
+    info.insert("frames".into(), frames.into());
+    info.insert("ms".into(), (ms.round() as u64).into());
+    info.insert("points".into(), n.into());
+    info.insert(
+        "seamMeanMm".into(),
+        ((m.seam_mean * 1e4).round() / 10.0).into(),
+    );
+    info.insert(
+        "strainMeanPercent".into(),
+        ((m.strain_mean * 1e4).round() / 100.0).into(),
+    );
+    info.insert("inside".into(), m.inside.into());
+    std::fs::write(
+        format!("{dir}/{prefix}info.json"),
+        serde_json::to_string_pretty(&info).unwrap() + "\n",
+    )
+    .unwrap();
+}

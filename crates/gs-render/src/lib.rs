@@ -1,0 +1,23 @@
+//! 3D-Darstellung auf wgpu. Der Stoff wird direkt aus dem Positionspuffer des
+//! GPU-Solvers gezeichnet; Normalen rechnet ein Compute-Shader auf demselben
+//! Gerät. Gezeichnet wird in eine eigene Textur, die die Oberfläche anzeigt
+//! oder die als PNG gespeichert wird.
+
+mod camera;
+mod renderer;
+
+pub use camera::OrbitCamera;
+pub use renderer::{AvatarGpu, COLOR_FORMAT, ClothGpu, Renderer, Scene, Viewport};
+
+/// Farbe je Schnittteil (sRGB), in der Reihenfolge der Teile.
+pub fn piece_color(i: usize) -> [u8; 4] {
+    const C: [[u8; 4]; 6] = [
+        [72, 118, 186, 255],
+        [196, 112, 72, 255],
+        [86, 160, 120, 255],
+        [168, 98, 160, 255],
+        [200, 170, 70, 255],
+        [90, 160, 180, 255],
+    ];
+    C[i % C.len()]
+}

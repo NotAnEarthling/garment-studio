@@ -1,0 +1,466 @@
+use serde::{Deserialize, Serialize};
+
+pub const SCHEMA_VERSION: u32 = 1;
+
+pub type Vec2 = [f64; 2];
+
+/// Art eines Konturpunkts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PointKind {
+    /// Knick.
+    Corner,
+    /// Kurve läuft glatt durch den Punkt (automatische Tangenten, wenn keine Griffe gesetzt sind).
+    Smooth,
+}
+
+/// Ein Punkt der Schnittkontur.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlinePoint {
+    pub x: f64,
+    pub y: f64,
+    pub kind: PointKind,
+    /// Bézier-Griff relativ zum Punkt, für das Segment, das hier endet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle_in: Option<Vec2>,
+    /// Bézier-Griff relativ zum Punkt, für das Segment, das hier beginnt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handle_out: Option<Vec2>,
+}
+
+impl OutlinePoint {
+    pub fn corner(x: f64, y: f64) -> Self {
+        Self {
+            x,
+            y,
+            kind: PointKind::Corner,
+            handle_in: None,
+            handle_out: None,
+        }
+    }
+    pub fn smooth(x: f64, y: f64) -> Self {
+        Self {
+            x,
+            y,
+            kind: PointKind::Smooth,
+            handle_in: None,
+            handle_out: None,
+        }
+    }
+    pub fn with_in(mut self, h: Vec2) -> Self {
+        self.handle_in = Some(h);
+        self
+    }
+    pub fn with_out(mut self, h: Vec2) -> Self {
+        self.handle_out = Some(h);
+        self
+    }
+    pub fn pos(&self) -> Vec2 {
+        [self.x, self.y]
+    }
+}
+
+/// Anordnungspunkte am Avatar. Jeder Punkt hat eine Wickelfläche (Zylinder um
+/// Rumpf, Arm oder Bein), um die das Teil vor der Simulation gelegt wird. Der
+/// 2D-Ursprung des Teils (plus `offset`) fällt auf den Punkt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PlacementSlot {
+    /// Rumpf vorn, Ursprung auf Schulterhöhe
+    Front,
+    /// Rumpf hinten, Ursprung auf Schulterhöhe
+    Back,
+    /// Oberarm links (von außen)
+    ArmLeft,
+    /// Oberarm rechts
+    ArmRight,
+    /// Rumpf links (Körperseite)
+    SideLeft,
+    /// Rumpf rechts
+    SideRight,
+    /// Unterarm links, Ursprung am Ellbogen
+    ForearmLeft,
+    /// Unterarm rechts
+    ForearmRight,
+    /// Oberschenkel links vorn, Ursprung auf Hüfthöhe
+    LegLeftFront,
+    /// Oberschenkel links hinten
+    LegLeftBack,
+    /// Oberschenkel rechts vorn
+    LegRightFront,
+    /// Oberschenkel rechts hinten
+    LegRightBack,
+}
+
+impl PlacementSlot {
+    pub const ALL: [PlacementSlot; 12] = [
+        Self::Front,
+        Self::Back,
+        Self::SideLeft,
+        Self::SideRight,
+        Self::ArmLeft,
+        Self::ArmRight,
+        Self::ForearmLeft,
+        Self::ForearmRight,
+        Self::LegLeftFront,
+        Self::LegLeftBack,
+        Self::LegRightFront,
+        Self::LegRightBack,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Front => "Vorn",
+            Self::Back => "Hinten",
+            Self::SideLeft => "Seite links",
+            Self::SideRight => "Seite rechts",
+            Self::ArmLeft => "Arm links",
+            Self::ArmRight => "Arm rechts",
+            Self::ForearmLeft => "Unterarm links",
+            Self::ForearmRight => "Unterarm rechts",
+            Self::LegLeftFront => "Bein links vorn",
+            Self::LegLeftBack => "Bein links hinten",
+            Self::LegRightFront => "Bein rechts vorn",
+            Self::LegRightBack => "Bein rechts hinten",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Placement {
+    pub slot: PlacementSlot,
+    /// Verschiebung des Teils in seiner 2D-Ebene vor dem Umlegen (mm).
+    pub offset: Vec2,
+    /// Zusätzlicher Abstand zur Figur (mm).
+    pub distance: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Piece {
+    pub id: String,
+    pub name: String,
+    /// Geschlossene Kontur, gegen den Uhrzeigersinn, von außen betrachtet.
+    pub outline: Vec<OutlinePoint>,
+    /// Fadenlauf als Winkel in Grad (0 = senkrecht).
+    pub grain: f64,
+    pub fabric_id: String,
+    /// Kantenlänge der Dreiecke in mm.
+    pub resolution: f64,
+    pub placement: Placement,
+    /// Lage auf dem 2D-Zeichenblatt (mm); nur Anzeige, ohne Einfluss auf die Simulation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<Vec2>,
+    /// Innenlinien (Falten, Bügelkanten, Nahtziele im Teil).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub internal_lines: Vec<InternalLine>,
+    /// Innenformen und Löcher.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub internal_shapes: Vec<InternalShape>,
+    /// Simulationszustand des Teils.
+    #[serde(default, skip_serializing_if = "PieceState::is_active")]
+    pub state: PieceState,
+}
+
+/// Wie ein Teil an der Simulation teilnimmt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PieceState {
+    /// Wird simuliert.
+    #[default]
+    Active,
+    /// Bleibt, wo es ist, andere Teile kollidieren aber und nähen sich daran.
+    Frozen,
+    /// Nimmt gar nicht teil, auch seine Nähte nicht.
+    Deactivated,
+}
+
+impl PieceState {
+    pub fn is_active(&self) -> bool {
+        *self == PieceState::Active
+    }
+    /// Aktiv oder eingefroren: wird vernetzt und nimmt an Nähten und Kollision teil.
+    pub fn takes_part(&self) -> bool {
+        *self != PieceState::Deactivated
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Active => "Aktiv",
+            Self::Frozen => "Eingefroren",
+            Self::Deactivated => "Deaktiviert",
+        }
+    }
+    pub const ALL: [PieceState; 3] = [Self::Active, Self::Frozen, Self::Deactivated];
+}
+
+/// Gerade Polylinie im Teil (mm, Koordinaten des Teils). Das Netz bekommt dort
+/// erzwungene Kanten; der Faltwinkel gibt die Ruhelage der Biegung vor.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InternalLine {
+    pub id: String,
+    pub points: Vec<Vec2>,
+    /// Faltwinkel in Grad: 180 = flach (nur Linie), kleiner = gefaltet.
+    #[serde(default = "flat_angle")]
+    pub fold_angle: f64,
+}
+
+fn flat_angle() -> f64 {
+    180.0
+}
+
+/// Geschlossene Form im Teil: als Loch ausgeschnitten oder als Innenform im Netz.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InternalShape {
+    pub id: String,
+    pub outline: Vec<OutlinePoint>,
+    #[serde(default)]
+    pub hole: bool,
+}
+
+/// Hält einen Stoffpunkt im Raum fest.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pin {
+    pub id: String,
+    pub piece_id: String,
+    /// Lage im Teil (mm); gepinnt wird der nächste Netzpunkt.
+    pub at: Vec2,
+    /// Zielpunkt im Raum (m).
+    pub target: [f64; 3],
+}
+
+/// Ein Abschnitt einer Konturkante. Kante i läuft von outline[i] nach outline[i+1].
+/// Ein Abschnitt mit `from`/`to` zwischen 0 und 1 ist eine freie Naht.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeamSide {
+    pub piece_id: String,
+    pub edge: usize,
+    /// Anfang und Ende als Anteil der Kantenlänge (0 bis 1).
+    pub from: f64,
+    pub to: f64,
+}
+
+impl SeamSide {
+    pub fn whole(piece_id: &str, edge: usize) -> Self {
+        Self {
+            piece_id: piece_id.to_string(),
+            edge,
+            from: 0.0,
+            to: 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SeamDirection {
+    /// Die Seiten laufen gegeneinander (Normalfall bei zwei von außen betrachteten Teilen).
+    Opposite,
+    /// Gleiche Richtung.
+    Same,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Seam {
+    pub id: String,
+    /// Seite A: ein oder mehrere Abschnitte, der Reihe nach (M:N-Naht).
+    #[serde(with = "one_or_many")]
+    pub a: Vec<SeamSide>,
+    /// Seite B, wird über die Bogenlänge auf Seite A abgebildet.
+    #[serde(with = "one_or_many")]
+    pub b: Vec<SeamSide>,
+    pub direction: SeamDirection,
+}
+
+impl Seam {
+    /// 1:1-Naht zwischen zwei ganzen Kanten.
+    pub fn simple(id: &str, a: SeamSide, b: SeamSide, direction: SeamDirection) -> Self {
+        Self {
+            id: id.into(),
+            a: vec![a],
+            b: vec![b],
+            direction,
+        }
+    }
+    /// Alle Abschnitte beider Seiten.
+    pub fn sides(&self) -> impl Iterator<Item = &SeamSide> {
+        self.a.iter().chain(&self.b)
+    }
+    pub fn touches(&self, piece_id: &str) -> bool {
+        self.sides().any(|s| s.piece_id == piece_id)
+    }
+}
+
+/// Eine Nahtseite ist im JSON ein Objekt (1 Abschnitt, wie in der Web-Fassung)
+/// oder eine Liste von Abschnitten.
+mod one_or_many {
+    use super::SeamSide;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        One(SeamSide),
+        Many(Vec<SeamSide>),
+    }
+
+    pub fn serialize<S: Serializer>(v: &[SeamSide], s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            [one] => one.serialize(s),
+            many => many.serialize(s),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<SeamSide>, D::Error> {
+        Ok(match Raw::deserialize(d)? {
+            Raw::One(x) => vec![x],
+            Raw::Many(v) => v,
+        })
+    }
+}
+
+/// Stoff mit physikalischen Kennwerten. Kette (warp) läuft entlang des
+/// Fadenlaufs, Schuss (weft) quer dazu.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fabric {
+    pub id: String,
+    pub name: String,
+    /// Flächengewicht in g/m².
+    pub density: f64,
+    /// Zugsteifigkeit in Kettrichtung, N/m (Kraft je Meter Breite bei 100 % Dehnung).
+    pub stretch_warp: f64,
+    /// Zugsteifigkeit in Schussrichtung, N/m.
+    pub stretch_weft: f64,
+    /// Schubsteifigkeit, N/m (bestimmt die Dehnung schräg zum Fadenlauf).
+    pub shear: f64,
+    /// Biegesteifigkeit beim Biegen um eine Achse quer zur Kette, µN·m.
+    pub bend_warp: f64,
+    /// Biegesteifigkeit beim Biegen um eine Achse quer zum Schuss, µN·m.
+    pub bend_weft: f64,
+    /// Restbiegesteifigkeit nach dem Knicken (0 bis 1, 1 = kein Knicken).
+    /// Kleine Werte geben scharfe, schmale Falten.
+    pub buckling: f64,
+    /// Reibung gegen den Körper und den Stoff selbst (0 bis 1).
+    pub friction: f64,
+    /// Stoffdicke in mm, gleichzeitig Kollisionsabstand.
+    pub thickness: f64,
+}
+
+impl Fabric {
+    /// Zugsteifigkeit (N/m) in Richtung `angle` (Bogenmaß) zur Kette, nach dem
+    /// Ansatz für orthotrope Flächen mit Querdehnzahl 0,2.
+    pub fn stretch_at(&self, angle: f64) -> f64 {
+        let (s, c) = angle.sin_cos();
+        let (e1, e2, g) = (
+            self.stretch_warp.max(1e-3),
+            self.stretch_weft.max(1e-3),
+            self.shear.max(1e-3),
+        );
+        let inv = c.powi(4) / e1 + s.powi(4) / e2 + (1.0 / g - 0.4 / e1) * s * s * c * c;
+        1.0 / inv.max(1e-12)
+    }
+
+    /// Biegesteifigkeit (N·m) einer Knickkante, die im Winkel `angle` zur Kette liegt.
+    pub fn bend_at(&self, angle: f64) -> f64 {
+        let (s, c) = angle.sin_cos();
+        // Kante quer zur Kette (s = 1) biegt den Stoff in Kettrichtung
+        (self.bend_warp * s * s + self.bend_weft * c * c) * 1e-6
+    }
+
+    /// Kennwerte in sinnvolle Grenzen bringen (Eingaben aus der Oberfläche).
+    pub fn sanitized(&self) -> Fabric {
+        let pos = |v: f64, lo: f64, hi: f64| if v.is_finite() { v.clamp(lo, hi) } else { lo };
+        Fabric {
+            density: pos(self.density, 10.0, 2000.0),
+            stretch_warp: pos(self.stretch_warp, 1.0, 1e6),
+            stretch_weft: pos(self.stretch_weft, 1.0, 1e6),
+            shear: pos(self.shear, 0.1, 1e6),
+            bend_warp: pos(self.bend_warp, 0.01, 1e5),
+            bend_weft: pos(self.bend_weft, 0.01, 1e5),
+            buckling: pos(self.buckling, 0.01, 1.0),
+            friction: pos(self.friction, 0.0, 1.0),
+            thickness: pos(self.thickness, 0.1, 20.0),
+            ..self.clone()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AvatarSource {
+    /// Eingebaute Puppe.
+    Mannequin,
+    /// Vom Nutzer geladene Datei (nicht im Dokument gespeichert).
+    Glb,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvatarRef {
+    pub source: AvatarSource,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimSettings {
+    pub substeps: u32,
+    /// Dauer des Zusammenziehens der Nähte in Sekunden.
+    pub sew_time: f64,
+    pub gravity: f64,
+    pub damping: f64,
+    /// Stoff stößt an sich selbst und an anderen Teilen.
+    #[serde(default = "yes")]
+    pub self_collision: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub version: u32,
+    pub name: String,
+    pub pieces: Vec<Piece>,
+    pub seams: Vec<Seam>,
+    pub fabrics: Vec<Fabric>,
+    pub avatar: AvatarRef,
+    pub sim: SimSettings,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<Pin>,
+}
+
+impl Project {
+    pub fn piece(&self, id: &str) -> Option<&Piece> {
+        self.pieces.iter().find(|p| p.id == id)
+    }
+    pub fn piece_index(&self, id: &str) -> Option<usize> {
+        self.pieces.iter().position(|p| p.id == id)
+    }
+    pub fn fabric(&self, id: &str) -> Option<&Fabric> {
+        self.fabrics.iter().find(|f| f.id == id)
+    }
+    /// Erzeugt eine neue, noch nicht vergebene ID mit Präfix.
+    pub fn fresh_id(&self, prefix: &str) -> String {
+        (1..)
+            .map(|i| format!("{prefix}{i}"))
+            .find(|id| {
+                !self.pieces.iter().any(|p| &p.id == id)
+                    && !self.seams.iter().any(|s| &s.id == id)
+                    && !self.pins.iter().any(|s| &s.id == id)
+                    && !self.pieces.iter().any(|p| {
+                        p.internal_lines.iter().any(|l| &l.id == id)
+                            || p.internal_shapes.iter().any(|l| &l.id == id)
+                    })
+            })
+            .unwrap()
+    }
+}

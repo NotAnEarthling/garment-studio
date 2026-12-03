@@ -1,0 +1,9 @@
+{
+  "adapter": "llvmpipe (LLVM 20.1.2, 256 bits) (Vulkan)",
+  "frames": 180,
+  "inside": 0,
+  "ms": 20977,
+  "points": 8000,
+  "seamMeanMm": 0.10000000149011612,
+  "strainMeanPercent": 0.8700000047683716
+}
