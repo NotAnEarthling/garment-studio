@@ -291,3 +291,60 @@ fn brustwarzen_sind_weggeformt() {
     println!("vorn ohne {bare:?}, mit Oberteil {covered:?}");
     assert!((bare.z - covered.z).abs() < 0.0005);
 }
+
+#[test]
+fn slip_schnuert_nicht_ein() {
+    // Der Slip wird leicht geglättet (Stoff überspannt Mulden). Die Glättung darf den Körper
+    // nicht schrumpfen lassen, sonst steht die Haut am Bund und an den Beinausschnitten über.
+    let body = |underwear: bool| {
+        let mut p = HumanParams::preset(Figure::Woman);
+        p.underwear = underwear;
+        build_human(&p).avatar
+    };
+    let (bare, covered) = (body(false), body(true));
+    assert_eq!(bare.positions.len(), covered.positions.len());
+    let n = bare.parts[0].first_index as usize
+        ..(bare.parts[0].first_index + bare.parts[0].index_count) as usize;
+    let mut ids: Vec<u32> = bare.indices[n.clone()].to_vec();
+    ids.sort_unstable();
+    ids.dedup();
+    // Verschiebung entlang der Flächennormale, Rumpf und Oberschenkel
+    let mut normals = vec![Vec3::ZERO; bare.positions.len()];
+    for t in bare.indices[n.clone()].chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|k| bare.positions[t[k] as usize]);
+        let f = (b - a).cross(c - a);
+        for &i in t {
+            normals[i as usize] += f;
+        }
+    }
+    let (mut sum, mut count, mut worst, mut at) = (0.0f32, 0, 0.0f32, Vec3::ZERO);
+    for i in ids {
+        let (a, b) = (bare.positions[i as usize], covered.positions[i as usize]);
+        if a.distance(b) < 1e-5 || a.y < 0.6 || a.y > 1.05 || a.x.abs() > 0.22 {
+            continue;
+        }
+        let d = (b - a).dot(normals[i as usize].normalize_or_zero());
+        sum += d;
+        count += 1;
+        if d < worst {
+            (worst, at) = (d, a);
+        }
+    }
+    let mean = sum / count.max(1) as f32;
+    println!(
+        "{count} Punkte verschoben: mittel {:.2} mm, tiefste Stelle {:.2} mm bei {at:?}",
+        mean * 1000.0,
+        worst * 1000.0
+    );
+    assert!(
+        mean > -0.5e-3,
+        "Slip schnürt im Mittel {:.2} mm ein",
+        -mean * 1000.0
+    );
+    // örtlich darf eine Spitze (Schamhügel) ein paar Millimeter flacher werden, wie unter Stoff
+    assert!(
+        worst > -5e-3,
+        "Slip drückt bis {:.2} mm ein",
+        -worst * 1000.0
+    );
+}
