@@ -1,0 +1,571 @@
+//! Zubehör in der Schnittansicht: Steppnähte an Kanten, Knöpfe und Knopflöcher im
+//! Teil, Reißverschlüsse zwischen zwei Kanten. Zeichnen, Setzen, Auswählen, Ziehen.
+
+use super::{PICK_PX, PatternView, add, snap_fraction, sub};
+use crate::app::{GarmentApp, Tool};
+use egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2};
+use gs_model::geometry::{P2, edge_table_default, outline_polygon, point_in_polygon};
+use gs_model::trims::{Rgb, side_polyline, stitches, topstitch_rows};
+use gs_model::{
+    Button, Buttonhole, Command, Project, SeamDirection, SeamSide, Topstitch, Trim, Zipper,
+};
+
+const SELECT: Color32 = Color32::from_rgb(255, 120, 0);
+
+/// Farbe für die Zeichnung: sehr helle Garne würden auf dem Blatt verschwinden.
+fn ink(c: Rgb) -> Color32 {
+    let lum = 0.3 * c[0] as f32 + 0.59 * c[1] as f32 + 0.11 * c[2] as f32;
+    if lum > 200.0 {
+        Color32::from_gray(110)
+    } else {
+        Color32::from_rgb(c[0], c[1], c[2])
+    }
+}
+
+/// Bezeichnung eines Zubehörteils für Liste und Statuszeile.
+pub fn trim_label(project: &Project, id: &str) -> String {
+    let t = &project.trims;
+    let piece = |pid: &str| {
+        project
+            .piece(pid)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| pid.to_string())
+    };
+    if let Some(x) = t.topstitches.iter().find(|x| x.id == id) {
+        return format!(
+            "Steppnaht {} Kante {}",
+            piece(&x.side.piece_id),
+            x.side.edge
+        );
+    }
+    if let Some(x) = t.buttons.iter().find(|x| x.id == id) {
+        return format!("Knopf auf {}", piece(&x.piece_id));
+    }
+    if let Some(x) = t.buttonholes.iter().find(|x| x.id == id) {
+        return format!("Knopfloch auf {}", piece(&x.piece_id));
+    }
+    if let Some(x) = t.zippers.iter().find(|x| x.id == id) {
+        return format!(
+            "Reißverschluss {} – {}",
+            piece(&x.a.piece_id),
+            piece(&x.b.piece_id)
+        );
+    }
+    id.to_string()
+}
+
+/// Teil des Zubehörs, an dem es hängt (für die Auswahl).
+pub fn trim_piece(project: &Project, id: &str) -> Option<String> {
+    let t = &project.trims;
+    t.topstitches
+        .iter()
+        .find(|x| x.id == id)
+        .map(|x| x.side.piece_id.clone())
+        .or_else(|| {
+            t.buttons
+                .iter()
+                .find(|x| x.id == id)
+                .map(|x| x.piece_id.clone())
+        })
+        .or_else(|| {
+            t.buttonholes
+                .iter()
+                .find(|x| x.id == id)
+                .map(|x| x.piece_id.clone())
+        })
+        .or_else(|| {
+            t.zippers
+                .iter()
+                .find(|x| x.id == id)
+                .map(|x| x.a.piece_id.clone())
+        })
+}
+
+impl PatternView {
+    fn local_in_piece(
+        &self,
+        rect: Rect,
+        project: &Project,
+        offsets: &[P2],
+        pos: Pos2,
+    ) -> Option<(String, P2)> {
+        let id = self.pick_piece(rect, project, offsets, pos)?;
+        let idx = project.piece_index(&id)?;
+        let w = self.to_world(rect, pos);
+        let local = sub(w, offsets[idx]);
+        Some((id, [local[0].round(), local[1].round()]))
+    }
+
+    /// Knopf oder Knopfloch unter dem Zeiger, sonst Steppnaht oder Reißverschluss nahe dem Zeiger.
+    pub(super) fn pick_trim(
+        &self,
+        rect: Rect,
+        project: &Project,
+        offsets: &[P2],
+        pos: Pos2,
+        lines: bool,
+    ) -> Option<String> {
+        let t = &project.trims;
+        let screen = |pid: &str, at: P2| {
+            project
+                .piece_index(pid)
+                .map(|i| self.to_screen(rect, add(at, offsets[i])))
+        };
+        let px = |mm: f64| (mm as f32 * self.scale).max(PICK_PX);
+        for b in &t.buttons {
+            if screen(&b.piece_id, b.at).is_some_and(|s| s.distance(pos) <= px(b.diameter / 2.0)) {
+                return Some(b.id.clone());
+            }
+        }
+        for h in &t.buttonholes {
+            if screen(&h.piece_id, h.at).is_some_and(|s| s.distance(pos) <= px(h.length / 2.0)) {
+                return Some(h.id.clone());
+            }
+        }
+        if !lines {
+            return None;
+        }
+        let near_line = |pid: &str, pts: &[P2]| {
+            pts.windows(2).any(|w| {
+                let (Some(a), Some(b)) = (screen(pid, w[0]), screen(pid, w[1])) else {
+                    return false;
+                };
+                let ab = b - a;
+                let t = ((pos - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+                (a + ab * t).distance(pos) <= 5.0
+            })
+        };
+        for s in &t.topstitches {
+            if let Some(pc) = project.piece(&s.side.piece_id)
+                && topstitch_rows(pc, s)
+                    .iter()
+                    .any(|r| near_line(&s.side.piece_id, r))
+            {
+                return Some(s.id.clone());
+            }
+        }
+        None
+    }
+
+    /// Eingaben der Zubehör-Werkzeuge.
+    pub(super) fn trims_input(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        resp: &egui::Response,
+        app: &mut GarmentApp,
+        project: &Project,
+        offsets: &[P2],
+    ) {
+        let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
+        let shift = ui.input(|i| i.modifiers.shift);
+        // Abschnitt entlang einer Kante ziehen (Steppnaht, Reißverschluss)
+        if matches!(app.tool, Tool::Topstitch | Tool::Zipper) {
+            if resp.drag_started_by(egui::PointerButton::Primary)
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
+                self.seam_drag = self
+                    .pick_edge(rect, project, offsets, press)
+                    .map(|(id, e, f)| (id, e, snap_fraction(f)));
+            }
+            if resp.dragged_by(egui::PointerButton::Primary) && self.seam_drag.is_none() {
+                self.pan += resp.drag_delta();
+            }
+            let mut picked: Option<SeamSide> = None;
+            if resp.drag_stopped()
+                && let Some((id, edge, f0)) = self.seam_drag.take()
+                && let Some(p) = pointer
+                && let Some(f1) = self.edge_fraction(rect, project, offsets, &id, edge, p)
+            {
+                let f1 = snap_fraction(f1);
+                let len = project
+                    .piece(&id)
+                    .map(|pc| edge_table_default(&pc.outline, edge).length)
+                    .unwrap_or(0.0);
+                if (f1 - f0).abs() * len >= 5.0 {
+                    picked = Some(SeamSide {
+                        piece_id: id,
+                        edge,
+                        from: f0,
+                        to: f1,
+                    });
+                }
+            }
+            if resp.clicked()
+                && let Some(p) = pointer
+                && let Some((id, edge, _)) = self.pick_edge(rect, project, offsets, p)
+            {
+                picked = Some(SeamSide::whole(&id, edge));
+            }
+            if let Some(side) = picked {
+                if app.tool == Tool::Topstitch {
+                    self.add_topstitch(app, project, side, shift);
+                } else {
+                    self.zipper_side(app, project, side);
+                }
+            }
+            return;
+        }
+        if resp.dragged_by(egui::PointerButton::Primary) {
+            self.pan += resp.drag_delta();
+        }
+        if !resp.clicked() {
+            return;
+        }
+        let Some(p) = pointer else { return };
+        let Some((piece_id, at)) = self.local_in_piece(rect, project, offsets, p) else {
+            app.status = "In ein Schnittteil klicken".into();
+            return;
+        };
+        match app.tool {
+            Tool::Button => {
+                let id = project.fresh_id("knopf");
+                let mut b = Button::new(&id, &piece_id, at);
+                // Form und Farbe vom letzten Knopf übernehmen
+                if let Some(last) = project.trims.buttons.last() {
+                    b = Button {
+                        id: id.clone(),
+                        piece_id: piece_id.clone(),
+                        at,
+                        ..last.clone()
+                    };
+                }
+                if app.run(Command::SetTrim(Trim::Button(b))) {
+                    app.selected_trim = Some(id);
+                    app.status =
+                        "Knopf gesetzt. Mit dem Werkzeug Knopfloch die Gegenstelle setzen.".into();
+                }
+            }
+            Tool::Buttonhole => {
+                let id = project.fresh_id("knopfloch");
+                let mut h = Buttonhole::new(&id, &piece_id, at);
+                if let Some(last) = project.trims.buttonholes.last() {
+                    h.angle = last.angle;
+                    h.length = last.length;
+                    h.color = last.color;
+                }
+                // Knopf an derselben Stelle eines anderen Teils mit gleicher Platzierung:
+                // gleich zuknöpfen (übereinanderliegende Leisten)
+                let slot = project.piece(&piece_id).map(|p| p.placement.slot);
+                let taken: Vec<&str> = project
+                    .trims
+                    .buttonholes
+                    .iter()
+                    .filter_map(|x| x.button.as_deref())
+                    .collect();
+                let button = project
+                    .trims
+                    .buttons
+                    .iter()
+                    .filter(|b| b.piece_id != piece_id && !taken.contains(&b.id.as_str()))
+                    .filter(|b| project.piece(&b.piece_id).map(|p| p.placement.slot) == slot)
+                    .map(|b| ((b.at[0] - at[0]).hypot(b.at[1] - at[1]), b))
+                    .filter(|(d, _)| *d <= 25.0)
+                    .min_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((_, b)) = button {
+                    h.at = b.at;
+                    h.length = h.length.max(b.diameter + 2.0);
+                    h.button = Some(b.id.clone());
+                }
+                let linked = h.button.is_some();
+                if app.run(Command::SetTrim(Trim::Buttonhole(h))) {
+                    app.selected_trim = Some(id);
+                    app.status = if linked {
+                        "Knopfloch gesetzt und zugeknöpft.".into()
+                    } else {
+                        "Knopfloch gesetzt. Rechts lässt es sich mit einem Knopf zuknöpfen.".into()
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn add_topstitch(
+        &mut self,
+        app: &mut GarmentApp,
+        project: &Project,
+        side: SeamSide,
+        all: bool,
+    ) {
+        let template = project.trims.topstitches.last().cloned();
+        let sides: Vec<SeamSide> = if all {
+            let n = project.piece(&side.piece_id).map_or(0, |p| p.outline.len());
+            (0..n).map(|e| SeamSide::whole(&side.piece_id, e)).collect()
+        } else {
+            vec![side]
+        };
+        let mut p = project.clone();
+        let mut last = None;
+        for s in sides {
+            let id = p.fresh_id("stepp");
+            let t = match &template {
+                Some(t) => Topstitch {
+                    id: id.clone(),
+                    side: s,
+                    ..t.clone()
+                },
+                None => Topstitch::new(&id, s),
+            };
+            match Command::SetTrim(Trim::Topstitch(t)).apply(&p) {
+                Ok(next) => {
+                    p = next;
+                    last = Some(id);
+                }
+                Err(e) => app.status = e,
+            }
+        }
+        if let Some(id) = last {
+            // ein Schritt im Verlauf, auch für „rundum“
+            app.history.begin_gesture();
+            for t in p
+                .trims
+                .topstitches
+                .iter()
+                .filter(|t| !project.trims.contains(&t.id))
+            {
+                app.run(Command::SetTrim(Trim::Topstitch(t.clone())));
+            }
+            app.history.end_gesture();
+            app.selected_trim = Some(id);
+            app.status = if all {
+                "Steppnaht rundum angelegt.".into()
+            } else {
+                "Steppnaht angelegt. Umschalt+Klick steppt das ganze Teil rundum.".into()
+            };
+        }
+    }
+
+    fn zipper_side(&mut self, app: &mut GarmentApp, project: &Project, side: SeamSide) {
+        let Some(a) = self.zipper_a.take() else {
+            app.status = format!(
+                "Reißverschluss Seite A: {}. Jetzt die Gegenkante anklicken.",
+                super::side_label(project, &side)
+            );
+            self.zipper_a = Some(side);
+            return;
+        };
+        let id = project.fresh_id("rv");
+        let mut z = Zipper::new(&id, a, side, SeamDirection::Opposite);
+        if let Some(last) = project.trims.zippers.last() {
+            z = Zipper {
+                id: id.clone(),
+                a: z.a,
+                b: z.b,
+                direction: SeamDirection::Opposite,
+                ..last.clone()
+            };
+        }
+        if app.run(Command::SetTrim(Trim::Zipper(z))) {
+            app.selected_trim = Some(id);
+            app.status =
+                "Reißverschluss angelegt. Rechts lässt er sich öffnen und schließen.".into();
+        }
+    }
+
+    /// Zeichnet alles Zubehör auf dem Blatt.
+    pub(super) fn draw_trims(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        app: &GarmentApp,
+        project: &Project,
+        offsets: &[P2],
+    ) {
+        let t = &project.trims;
+        let sel = app.selected_trim.as_deref();
+        let at = |pid: &str, p: P2| {
+            project
+                .piece_index(pid)
+                .map(|i| self.to_screen(rect, add(p, offsets[i])))
+        };
+        for s in &t.topstitches {
+            let Some(pc) = project.piece(&s.side.piece_id) else {
+                continue;
+            };
+            let selected = sel == Some(s.id.as_str());
+            let w = if selected { 2.4 } else { 1.4 };
+            let col = if selected { SELECT } else { ink(s.color) };
+            for row in topstitch_rows(pc, s) {
+                // bei kleinem Maßstab nur gestrichelt, sonst jeder Stich
+                if self.scale * s.stitch_length as f32 >= 4.0 {
+                    for [a, b] in stitches(&row, s.stitch_length) {
+                        if let (Some(a), Some(b)) = (at(&pc.id, a), at(&pc.id, b)) {
+                            painter.line_segment([a, b], Stroke::new(w, col));
+                        }
+                    }
+                } else {
+                    let pts: Vec<Pos2> = row.iter().filter_map(|p| at(&pc.id, *p)).collect();
+                    painter.extend(Shape::dashed_line(&pts, Stroke::new(w, col), 3.0, 2.0));
+                }
+            }
+        }
+        for z in &t.zippers {
+            let selected = sel == Some(z.id.as_str());
+            let col = if selected { SELECT } else { ink(z.teeth_color) };
+            let mut marker: Option<Pos2> = None;
+            for (k, side) in z.sides().iter().enumerate() {
+                let Some(pc) = project.piece(&side.piece_id) else {
+                    continue;
+                };
+                let poly = side_polyline(pc, side, 2.0);
+                let pts: Vec<Pos2> = poly.iter().filter_map(|p| at(&pc.id, *p)).collect();
+                if pts.len() < 2 {
+                    continue;
+                }
+                // Zähne als kurze Querstriche, geschlossener Teil kräftig
+                let len = pts.len() - 1;
+                let closed = if k == 1 && z.direction == SeamDirection::Opposite {
+                    1.0 - z.closed
+                } else {
+                    z.closed
+                };
+                let step = ((5.0 / self.scale.max(0.01)) as usize).clamp(1, 20);
+                let mut i = 0;
+                while i < len {
+                    let (a, b) = (pts[i], pts[(i + 1).min(len)]);
+                    let d = (b - a).normalized();
+                    let n = Vec2::new(-d.y, d.x) * 4.0;
+                    let f = i as f64 / len as f64;
+                    let shut = if k == 1 && z.direction == SeamDirection::Opposite {
+                        f >= closed
+                    } else {
+                        f <= closed
+                    };
+                    let c = if shut { col } else { col.gamma_multiply(0.45) };
+                    painter.line_segment([a - n, a + n], Stroke::new(1.5, c));
+                    i += step;
+                }
+                painter.add(Shape::line(pts.clone(), Stroke::new(1.5, col)));
+                if k == 0 {
+                    let idx = ((z.closed * len as f64).round() as usize).min(len);
+                    marker = Some(pts[idx]);
+                }
+            }
+            if let Some(m) = marker {
+                painter.rect_filled(Rect::from_center_size(m, Vec2::new(9.0, 9.0)), 2.0, col);
+            }
+        }
+        for h in &t.buttonholes {
+            let Some(c) = at(&h.piece_id, h.at) else {
+                continue;
+            };
+            let selected = sel == Some(h.id.as_str());
+            let a = h.angle.to_radians();
+            let d =
+                Vec2::new(a.cos() as f32, -a.sin() as f32) * (h.length as f32 * self.scale / 2.0);
+            let col = if selected {
+                SELECT
+            } else {
+                Color32::from_gray(60)
+            };
+            painter.line_segment([c - d, c + d], Stroke::new(3.0, col));
+            let n = Vec2::new(-d.y, d.x).normalized() * 3.5;
+            for e in [c - d, c + d] {
+                painter.line_segment([e - n, e + n], Stroke::new(1.5, col));
+            }
+            // zugeknöpft: Linie zum Knopf
+            if let Some(b) = h.button.as_ref().and_then(|b| t.button(b))
+                && let Some(bc) = at(&b.piece_id, b.at)
+                && bc.distance(c) > 4.0
+            {
+                painter.extend(Shape::dashed_line(
+                    &[c, bc],
+                    Stroke::new(1.0, Color32::from_rgb(80, 140, 230)),
+                    4.0,
+                    3.0,
+                ));
+            }
+        }
+        for b in &t.buttons {
+            let Some(c) = at(&b.piece_id, b.at) else {
+                continue;
+            };
+            let selected = sel == Some(b.id.as_str());
+            let r = (b.diameter as f32 * self.scale / 2.0).max(3.0);
+            let fill = Color32::from_rgb(b.color[0], b.color[1], b.color[2]);
+            painter.circle(
+                c,
+                r,
+                fill,
+                Stroke::new(
+                    if selected { 2.5 } else { 1.2 },
+                    if selected {
+                        SELECT
+                    } else {
+                        Color32::from_gray(70)
+                    },
+                ),
+            );
+            let fastened = t
+                .buttonholes
+                .iter()
+                .any(|h| h.button.as_deref() == Some(b.id.as_str()));
+            if fastened {
+                painter.circle_stroke(
+                    c,
+                    r * 0.35,
+                    Stroke::new(1.0, Color32::from_rgb(80, 140, 230)),
+                );
+            }
+        }
+    }
+
+    /// Hilfslinien des laufenden Werkzeugs.
+    pub(super) fn draw_trim_overlay(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        project: &Project,
+        offsets: &[P2],
+    ) {
+        if let Some(side) = &self.zipper_a
+            && let Some(idx) = project.piece_index(&side.piece_id)
+        {
+            let pc = &project.pieces[idx];
+            if side.edge < pc.outline.len() {
+                let line =
+                    self.edge_polyline(rect, pc, offsets[idx], side.edge, side.from, side.to);
+                painter.add(Shape::line(line, Stroke::new(5.0, SELECT)));
+            }
+        }
+    }
+
+    /// Verschiebt einen Knopf oder ein Knopfloch (Ziehen im Auswählen-Werkzeug).
+    pub(super) fn drag_trim(
+        &self,
+        app: &mut GarmentApp,
+        project: &Project,
+        offsets: &[P2],
+        id: &str,
+        world: P2,
+    ) {
+        let t = &project.trims;
+        let local = |pid: &str| {
+            project.piece_index(pid).map(|i| {
+                let l = sub(world, offsets[i]);
+                [l[0].round(), l[1].round()]
+            })
+        };
+        let inside = |pid: &str, p: P2| {
+            project
+                .piece(pid)
+                .is_some_and(|pc| point_in_polygon(p, &outline_polygon(&pc.outline, 12)))
+        };
+        if let Some(b) = t.buttons.iter().find(|b| b.id == id)
+            && let Some(at) = local(&b.piece_id)
+            && inside(&b.piece_id, at)
+        {
+            app.run(Command::SetTrim(Trim::Button(Button { at, ..b.clone() })));
+        } else if let Some(h) = t.buttonholes.iter().find(|h| h.id == id)
+            && let Some(at) = local(&h.piece_id)
+            && inside(&h.piece_id, at)
+        {
+            app.run(Command::SetTrim(Trim::Buttonhole(Buttonhole {
+                at,
+                ..h.clone()
+            })));
+        }
+    }
+}

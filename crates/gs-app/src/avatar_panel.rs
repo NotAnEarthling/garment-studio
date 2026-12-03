@@ -65,6 +65,21 @@ impl AvatarPanel {
         Some((self.human.avatar.clone(), self.prop()))
     }
 
+    /// Dieselbe Figur in der A-Pose, wenn `avatar` die Figur dieses Fensters in einer Haltung
+    /// ist, in der sich Teile nicht sauber anlegen lassen (Sitzen, Radfahren).
+    pub fn dressing_for(&self, avatar: &AvatarData) -> Option<AvatarData> {
+        if !matches!(self.human.params.pose, Pose::Sitting | Pose::Cycling)
+            || avatar.positions != self.human.avatar.positions
+        {
+            return None;
+        }
+        let mut dress = self.human.clone();
+        let mut params = self.human.params.clone();
+        params.pose = Pose::APose;
+        dress.repose(&params);
+        Some(dress.avatar)
+    }
+
     /// Die aktuelle Figur.
     pub fn avatar(&self) -> AvatarData {
         self.human.avatar.clone()
@@ -221,7 +236,7 @@ impl AvatarPanel {
         ui.heading("Maße (cm)");
         ui.label(
             egui::RichText::new(
-                "Ein Maß festlegen: Regler ziehen. ○ gibt es wieder frei, dann folgt es dem Körperbau.",
+                "Ein Maß festlegen: Regler ziehen. × gibt es wieder frei, dann folgt es dem Körperbau.",
             )
             .small(),
         );
@@ -250,11 +265,15 @@ impl AvatarPanel {
                         } else {
                             "festgelegt".to_string()
                         };
-                        if ui.small_button("●").on_hover_text(tip).clicked() {
+                        if ui
+                            .small_button("×")
+                            .on_hover_text(format!("{tip}; klicken gibt es frei"))
+                            .clicked()
+                        {
                             p.measurements.remove(&m);
                         }
                     } else {
-                        ui.label("○").on_hover_text("folgt dem Körperbau");
+                        ui.weak("frei").on_hover_text("folgt dem Körperbau");
                     }
                     ui.end_row();
                 }

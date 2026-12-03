@@ -3,7 +3,7 @@
 mod glb;
 pub mod pattern;
 
-pub use glb::{GlbMesh, write_glb};
+pub use glb::{GlbMesh, GlbTrims, write_glb};
 
 use glam::Vec3;
 use gs_avatar::AvatarData;
@@ -114,7 +114,7 @@ pub fn layout_uvs(mesh: &GarmentMesh, padding_mm: f64) -> Vec<[f32; 2]> {
 pub fn finalize_geometry(mesh: &GarmentMesh, pos: &[[f32; 4]]) -> (Vec<Vec3>, Vec<Vec3>) {
     let n = mesh.vertex_count();
     let mut positions: Vec<Vec3> = pos.iter().take(n).map(|p| Vec3::from_slice(p)).collect();
-    let (members, offsets) = weld_groups(&mesh.seam_pairs, n);
+    let (members, offsets) = weld_groups(&mesh.weld_pairs(), n);
     let group_avg = |arr: &mut Vec<Vec3>| {
         for g in offsets.windows(2) {
             let ms = &members[g[0] as usize..g[1] as usize];
@@ -233,7 +233,35 @@ pub fn export_garment_glb(
         }
         None => (None, None),
     };
+    let trims = {
+        let tm = gs_mesh::build_trim_mesh(project, mesh);
+        (!tm.is_empty()).then(|| {
+            let (p, n) = tm.evaluate(pos);
+            let positions: Vec<Vec3> = p.iter().map(|v| Vec3::from_array(*v)).collect();
+            let (joints, weights) = match skinned {
+                Some(a) => {
+                    let (j, w) = transfer_skin(&positions, a);
+                    (Some(j), Some(w))
+                }
+                None => (None, None),
+            };
+            let lin = |c: u8| (c as f32 / 255.0).powf(2.2);
+            glb::GlbTrims {
+                normals: n.iter().map(|v| Vec3::from_array(*v)).collect(),
+                positions,
+                colors: tm
+                    .vertices
+                    .iter()
+                    .map(|v| [lin(v.color[0]), lin(v.color[1]), lin(v.color[2]), 1.0])
+                    .collect(),
+                indices: tm.indices,
+                joints,
+                weights,
+            }
+        })
+    };
     write_glb(&GlbMesh {
+        trims,
         name: project.name.clone(),
         positions,
         normals,

@@ -7,7 +7,7 @@ mod camera;
 mod renderer;
 
 pub use camera::OrbitCamera;
-pub use renderer::{AvatarGpu, COLOR_FORMAT, ClothGpu, Renderer, Scene, Viewport};
+pub use renderer::{AvatarGpu, COLOR_FORMAT, ClothGpu, Renderer, Scene, TrimGpu, Viewport};
 
 /// Farbe je Schnittteil (sRGB), in der Reihenfolge der Teile.
 pub fn piece_color(i: usize) -> [u8; 4] {

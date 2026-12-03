@@ -26,10 +26,10 @@ struct Step {
 @group(0) @binding(1) var<storage, read_write> X: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> P: array<vec4f>;
 @group(0) @binding(3) var<storage, read_write> V: array<vec4f>;
-@group(0) @binding(4) var<storage, read> contact: array<vec2f>;
+@group(0) @binding(4) var<storage, read> contact: array<vec4f>;
 struct Con {
   ij: vec4u,   // Punkte i, j (z, w frei)
-  prm: vec4f,  // Ruhelänge, Nachgiebigkeit, Art, frei
+  prm: vec4f,  // Ruhelänge, Nachgiebigkeit, Art, Naht: Mindestlänge / sonst Raffung (Anteil, um den sie schrumpft)
 };
 // Elemente mit drei oder vier Punkten: zuerst die Biegescharniere, dahinter die Membrandreiecke.
 // Scharnier: idx = Kante x0-x1, Gegenpunkte x2, x3; a = Gewichte des Biegemodells;
@@ -78,7 +78,8 @@ fn solve(@builtin(global_invocation_id) id: vec3u) {
   if (len < 1e-9) { return; }
   let prm = con.prm;
   var rest = prm.x;
-  if (prm.z == KIND_SEAM) { rest = rest * S.seamScale; }
+  if (prm.z == KIND_SEAM) { rest = max(rest * S.seamScale, prm.w); }
+  else { rest = rest * (1.0 - prm.w * min(2.0 * (1.0 - S.seamScale), 1.0)); }
   let alpha = prm.y / (S.dt * S.dt);
   let dl = -(len - rest) / (wsum + alpha) / len;
   X[ij.x] = vec4f(a.xyz + a.w * dl * d, a.w);
@@ -233,7 +234,7 @@ fn finish(@builtin(global_invocation_id) id: vec3u) {
   var x = q.xyz;
   let prev = P[i].xyz;
   let ct = contact[i];
-  let d = sdfValue(x) - ct.x;
+  let d = sdfValue(x) - ct.x - ct.z;
   if (d < 0.0) {
     let g = sdfGrad(x);
     x = x - g * d;

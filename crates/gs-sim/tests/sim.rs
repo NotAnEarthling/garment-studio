@@ -559,9 +559,9 @@ fn hoehere_lage_kommt_nach_aussen() {
     let up = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).y > 0.0;
     // two_layers legt Teil 1 über Teil 0
     let inner: u16 = if up { 0 } else { 1 };
-    for (info, &k) in setup.self_col.info.iter_mut().zip(&piece_of) {
+    for (c, &k) in setup.contact.iter_mut().zip(&piece_of) {
         if k == inner {
-            info[3] += 2.0;
+            c[3] = 1.0;
         }
     }
     let mut s = CpuSolver::new(setup, sdf);
@@ -701,9 +701,9 @@ fn hoehere_lage_auf_der_gpu_wie_auf_der_cpu() {
     let p = |i: u32| Vec3::from_slice(&setup.particles[i as usize]);
     let up = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).y > 0.0;
     let inner: u16 = if up { 0 } else { 1 };
-    for (info, &k) in setup.self_col.info.iter_mut().zip(&piece_of) {
+    for (c, &k) in setup.contact.iter_mut().zip(&piece_of) {
         if k == inner {
-            info[3] += 2.0;
+            c[3] = 1.0;
         }
     }
     let mut g = GpuSolver::new(&ctx, setup, &sdf).unwrap();

@@ -33,11 +33,12 @@ pub struct SimSetup {
     pub particles: Vec<[f32; 4]>,
     /// inverse Masse je Punkt ohne Pins und Einfrieren (zum Lösen eines Pins)
     pub free_inv_mass: Vec<f32>,
-    /// Stoffdicke (m) und Reibung je Punkt
-    pub contact: Vec<[f32; 2]>,
+    /// Stoffdicke (m), Reibung, zusätzlicher Abstand zur Figur (m) und Lage je Punkt
+    pub contact: Vec<[f32; 4]>,
     /// Punktpaare je Bedingung
     pub pairs: Vec<[u32; 2]>,
-    /// Ruhelänge, Nachgiebigkeit, Art, frei
+    /// Ruhelänge, Nachgiebigkeit, Art, Raffung (Anteil, um den die Ruhelänge
+    /// während der Nähzeit schrumpft; Gummizug und Kräuseln)
     pub params: Vec<[f32; 4]>,
     /// Beginn jeder Farbe in der Bedingungsliste, letzter Eintrag = Gesamtzahl
     pub color_offsets: Vec<u32>,
@@ -93,6 +94,8 @@ struct Raw {
     rest: f32,
     compliance: f32,
     kind: ConstraintKind,
+    /// kleinste Länge einer Naht nach dem Nähen (m)
+    min: f32,
 }
 
 /// Greedy-Färbung: kleinste Farbe, die keiner der beiden Punkte schon trägt.
@@ -295,6 +298,44 @@ pub fn membrane_rest(p: [[f64; 2]; 3], warp: [f64; 2]) -> Option<([f64; 4], f64)
     Some(([e2[1] / det, -e2[0] / det, -e1[1] / det, e1[0] / det], area))
 }
 
+/// Gewicht von Knöpfen und Reißverschlüssen auf die Stoffpunkte darunter (kg).
+fn add_trim_mass(project: &Project, mesh: &GarmentMesh, mass: &mut [f64]) {
+    let r = &mesh.rest2d;
+    for b in &project.trims.buttons {
+        let Some(info) = mesh.piece(&b.piece_id) else {
+            continue;
+        };
+        let radius = b.diameter / 2.0;
+        let mut under: Vec<usize> = (info.vertex_start..info.vertex_start + info.vertex_count)
+            .filter(|&v| (r[v][0] - b.at[0]).hypot(r[v][1] - b.at[1]) <= radius)
+            .collect();
+        if under.is_empty() {
+            under.extend(mesh.nearest_vertex(&b.piece_id, b.at).map(|v| v as usize));
+        }
+        for &v in &under {
+            mass[v] += b.weight / 1000.0 / under.len() as f64;
+        }
+    }
+    for z in &project.trims.zippers {
+        for side in z.sides() {
+            let Some(pc) = project.piece(&side.piece_id) else {
+                continue;
+            };
+            let poly = gs_model::trims::side_polyline(pc, side, pc.resolution.max(2.0));
+            let len: f64 = poly
+                .windows(2)
+                .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                .sum();
+            let kg = z.weight / 1000.0 * len / 1000.0 / 2.0 / poly.len() as f64;
+            for p in &poly {
+                if let Some(v) = mesh.nearest_vertex(&side.piece_id, *p) {
+                    mass[v as usize] += kg;
+                }
+            }
+        }
+    }
+}
+
 /// Faltlinien halten ihren Winkel deutlich steifer als normaler Stoff
 /// (Faktor auf die Nachgiebigkeit).
 const FOLD_STIFFNESS: f64 = 0.02;
@@ -329,6 +370,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             mass[v as usize] += kg;
         }
     }
+    add_trim_mass(project, mesh, &mut mass);
     let free_inv_mass: Vec<f32> = mass
         .iter()
         .map(|&m| if m > 0.0 { (1.0 / m) as f32 } else { 0.0 })
@@ -339,10 +381,14 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
     for v in fixed_vertices(project, mesh) {
         particles[v as usize][3] = 0.0;
     }
-    let contact: Vec<[f32; 2]> = (0..n)
+    let contact: Vec<[f32; 4]> = (0..n)
         .map(|i| {
-            let f = &fabric_of[mesh.piece_of[i] as usize];
-            [(f.thickness / 1000.0) as f32, f.friction as f32]
+            let pi = mesh.piece_of[i] as usize;
+            let f = &fabric_of[pi];
+            let t = (f.thickness / 1000.0) as f32;
+            // höhere Lagen halten mehr Abstand zur Figur und liegen so außen
+            let layer = project.pieces[pi].layer as f32 * t;
+            [t, f.friction as f32, layer, project.pieces[pi].layer as f32]
         })
         .collect();
 
@@ -398,7 +444,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
     };
     // Membran: Kette, Schuss und Schub je Dreieck getrennt
     let mut membrane_list: Vec<([u32; 4], [f32; 4], [f32; 4], [f32; 4])> = Vec::new();
-    for t in &mesh.triangles {
+    for (ti, t) in mesh.triangles.iter().enumerate() {
         let f = &fabric_of[mesh.piece_of[t[0] as usize] as usize];
         let m = |v: u32| [r[v as usize][0] / 1000.0, r[v as usize][1] / 1000.0];
         let Some((inv, area)) = membrane_rest([m(t[0]), m(t[1]), m(t[2])], warp_of(t[0])) else {
@@ -406,7 +452,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         };
         let comp = |e: f64| (1.0 / (e.max(1e-3) * area)) as f32;
         membrane_list.push((
-            [t[0], t[1], t[2], 0],
+            [t[0], t[1], t[2], ti as u32],
             inv.map(|x| x as f32),
             [
                 comp(f.stretch_warp),
@@ -429,8 +475,20 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
     for (k, ((i, j), opp)) in edge_list.iter().enumerate() {
         let f = &fabric_of[mesh.piece_of[*i as usize] as usize];
         let theta = grain_angle(*i, *j);
+        let len_m = rest(*i, *j) as f64;
         edges.push([*i, *j]);
-        edge_rest.push(rest(*i, *j));
+        edge_rest.push(len_m as f32);
+        // Kantenfeder, nur noch für Gummizug und Kräuseln (siehe `finish_membranes`);
+        // Federsteifigkeit der Kante aus der Flächensteifigkeit: k = E·A/L²
+        let k_edge = f.stretch_at(theta) * edge_area[k] / (len_m * len_m).max(1e-12);
+        list.push(Raw {
+            i: *i,
+            j: *j,
+            rest: len_m as f32,
+            compliance: (1.0 / k_edge.max(1e-9)) as f32,
+            kind: ConstraintKind::Stretch,
+            min: 0.0,
+        });
         let [c, d] = opp[..] else { continue };
         if let Some(&angle) = folds.get(&(*i, *j)) {
             // Faltlinie: fester Abstand der Gegenpunkte für den Faltwinkel
@@ -448,6 +506,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
                 rest: rest as f32,
                 compliance: (FOLD_STIFFNESS * edge_area[k] / (3.0 * b * 1e3)) as f32,
                 kind: ConstraintKind::Bend,
+                min: 0.0,
             });
             continue;
         }
@@ -472,29 +531,32 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             ],
         ));
     }
-    for [i, j] in &mesh.seam_pairs {
+    for ([i, j], &si) in mesh.seam_pairs.iter().zip(&mesh.seam_of_pair) {
         let d = initial[*i as usize].distance(initial[*j as usize]);
+        // Knopf und Knopfloch: zwei Lagen, die übereinander liegen bleiben
+        let min = if si == gs_mesh::BUTTON_PAIR {
+            contact[*i as usize][0].max(contact[*j as usize][0]) * 1.2
+        } else {
+            0.0
+        };
         list.push(Raw {
             i: *i,
             j: *j,
             rest: d,
             compliance: 0.0,
             kind: ConstraintKind::Seam,
+            min,
         });
     }
 
     let (sorted, color_offsets) = color_constraints(&list, |c| (c.i, c.j), n);
     let (hinges_sorted, hinge_color_offsets) = color_hinges(&hinge_list, |h| h.0, n);
-    let (membranes_sorted, membrane_color_offsets) =
-        color_hinges(&membrane_list, |m| [m.0[0], m.0[1], m.0[2], m.0[2]], n);
-    let (weld_members, weld_offsets) = weld_groups(&mesh.seam_pairs, n);
+    let (weld_members, weld_offsets) = weld_groups(&mesh.weld_pairs(), n);
     let self_thickness_max = contact.iter().map(|c| c[0]).fold(0.0, f32::max);
     let self_col = if project.sim.self_collision {
-        let layers: Vec<u32> = project.pieces.iter().map(|pc| pc.layer).collect();
         self_setup(
             &mesh.rest2d,
             &mesh.piece_of,
-            &layers,
             &mesh.triangles,
             &weld_members,
             self_thickness_max,
@@ -502,7 +564,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
     } else {
         SelfSetup::default()
     };
-    SimSetup {
+    let mut setup = SimSetup {
         count: n,
         particles,
         free_inv_mass,
@@ -510,7 +572,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         pairs: sorted.iter().map(|c| [c.i, c.j]).collect(),
         params: sorted
             .iter()
-            .map(|c| [c.rest, c.compliance, c.kind as u32 as f32, 0.0])
+            .map(|c| [c.rest, c.compliance, c.kind as u32 as f32, c.min])
             .collect(),
         color_offsets,
         triangles: mesh.triangles.clone(),
@@ -518,11 +580,11 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         hinge_k: hinges_sorted.iter().map(|h| h.1).collect(),
         hinge_params: hinges_sorted.iter().map(|h| h.2).collect(),
         hinge_color_offsets,
-        membranes: membranes_sorted.iter().map(|m| m.0).collect(),
-        membrane_inv: membranes_sorted.iter().map(|m| m.1).collect(),
-        membrane_params: membranes_sorted.iter().map(|m| m.2).collect(),
-        membrane_limits: membranes_sorted.iter().map(|m| m.3).collect(),
-        membrane_color_offsets,
+        membranes: membrane_list.iter().map(|m| m.0).collect(),
+        membrane_inv: membrane_list.iter().map(|m| m.1).collect(),
+        membrane_params: membrane_list.iter().map(|m| m.2).collect(),
+        membrane_limits: membrane_list.iter().map(|m| m.3).collect(),
+        membrane_color_offsets: vec![0],
         edges,
         edge_rest,
         self_col,
@@ -530,7 +592,72 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         weld_members,
         weld_offsets,
         settings: project.sim.clone(),
+    };
+    // Gummizug, Kräuseln, Einlagen
+    let before: Vec<[f32; 4]> = setup.params.clone();
+    crate::finishing::apply_finishing(project, mesh, &mut setup);
+    finish_membranes(&mut setup, &before);
+    setup
+}
+
+/// Verteilt die Dehnung auf Membran und Kantenfedern, nachdem die Stoffverarbeitung
+/// ihre Kanten verändert hat. Dreiecke mit einer gerafften Kante (Gummizug, Kräuseln)
+/// rechnen weiter mit Kantenfedern, weil sich deren Ruhelänge in eine Richtung
+/// verkürzt; alle anderen nur mit der Membran (Einlagen versteifen sie). Danach
+/// werden Kanten und Dreiecke neu gefärbt.
+fn finish_membranes(setup: &mut SimSetup, before: &[[f32; 4]]) {
+    let n = setup.count;
+    let mut pair_of: HashMap<(u32, u32), usize> = HashMap::new();
+    for (k, [a, b]) in setup.pairs.iter().enumerate() {
+        if ConstraintKind::from_f32(setup.params[k][2]) == ConstraintKind::Stretch {
+            pair_of.insert(((*a).min(*b), (*a).max(*b)), k);
+        }
     }
+    let mut keep = vec![false; setup.pairs.len()];
+    let mut list = Vec::with_capacity(setup.membranes.len());
+    for m in 0..setup.membranes.len() {
+        let t = setup.membranes[m];
+        let ks: Vec<usize> = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]
+            .iter()
+            .filter_map(|&(a, b)| pair_of.get(&(a.min(b), a.max(b))).copied())
+            .collect();
+        if ks.iter().any(|&k| setup.params[k][3] > 0.0) {
+            // gerafft: Kantenfedern statt Membran
+            for &k in &ks {
+                keep[k] = true;
+            }
+            continue;
+        }
+        // Einlage: Kanten wurden um denselben Faktor steifer
+        let stiffer = ks
+            .iter()
+            .map(|&k| before[k][1] / setup.params[k][1].max(1e-30))
+            .fold(1.0f32, f32::max);
+        let mut prm = setup.membrane_params[m];
+        for c in &mut prm[..3] {
+            *c /= stiffer;
+        }
+        list.push((t, setup.membrane_inv[m], prm, setup.membrane_limits[m]));
+    }
+    let (sorted, offsets) = color_hinges(&list, |m| [m.0[0], m.0[1], m.0[2], m.0[2]], n);
+    setup.membranes = sorted.iter().map(|m| m.0).collect();
+    setup.membrane_inv = sorted.iter().map(|m| m.1).collect();
+    setup.membrane_params = sorted.iter().map(|m| m.2).collect();
+    setup.membrane_limits = sorted.iter().map(|m| m.3).collect();
+    setup.membrane_color_offsets = offsets;
+    // übrige Bedingungen ohne die Kantenfedern der Membrandreiecke neu färben
+    let pairs: Vec<([u32; 2], [f32; 4])> = setup
+        .pairs
+        .iter()
+        .zip(&setup.params)
+        .enumerate()
+        .filter(|(k, (_, p))| keep[*k] || ConstraintKind::from_f32(p[2]) != ConstraintKind::Stretch)
+        .map(|(_, (ij, p))| (*ij, *p))
+        .collect();
+    let (sorted, offsets) = color_constraints(&pairs, |c| (c.0[0], c.0[1]), n);
+    setup.pairs = sorted.iter().map(|c| c.0).collect();
+    setup.params = sorted.iter().map(|c| c.1).collect();
+    setup.color_offsets = offsets;
 }
 
 /// Fasst über Nahtpaare verbundene Punkte zu Gruppen zusammen (Union-Find).

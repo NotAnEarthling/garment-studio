@@ -22,6 +22,8 @@ struct VsOut {
   @location(2) col: vec4f,
   // Abstand zum Rand der aufgemalten Unterwäsche (m, positiv = bedeckt)
   @location(3) cover: f32,
+  // Zubehör: 1 = Metall
+  @location(4) mat: f32,
 };
 
 @vertex
@@ -32,6 +34,7 @@ fn vs_mesh(v: VsIn) -> VsOut {
   o.nrm = v.nrm.xyz;
   o.col = v.col;
   o.cover = (v.extra.x - 0.5) * 0.03;
+  o.mat = v.extra.y;
   return o;
 }
 
@@ -90,6 +93,21 @@ fn shade_eye(albedo: vec3f, n_in: vec3f, world: vec3f) -> vec3f {
   return albedo * diff + vec3f(spec);
 }
 
+// Metall (Knöpfe, Reißverschluss): wenig Streulicht, heller Glanz, gespiegelter Himmel.
+fn shade_metal(base: vec3f, n_in: vec3f, world: vec3f) -> vec3f {
+  var n = normalize(n_in);
+  let v = normalize(cam.eye.xyz - world);
+  if (dot(n, v) < 0.0) { n = -n; }
+  let l = normalize(cam.light.xyz);
+  let h = normalize(l + v);
+  let r = reflect(-v, n);
+  let env = mix(vec3f(0.35, 0.34, 0.33), vec3f(0.95, 0.96, 1.0), clamp(r.y * 0.5 + 0.5, 0.0, 1.0));
+  let spec = pow(max(dot(n, h), 0.0), 60.0) * 1.4;
+  let f = 0.6 + 0.4 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+  let diff = max(dot(n, l), 0.0) * 0.25 + 0.12;
+  return base * (diff + env * f * 0.7) + base * spec + vec3f(spec * 0.25);
+}
+
 @fragment
 fn fs_mesh(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   // Alpha kennzeichnet das Material: 0 Puppe, 1…127 Haut (mit Verdeckung),
@@ -106,6 +124,9 @@ fn fs_mesh(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let skin = shade_skin(base, i.nrm, i.world, ao);
     let cloth = shade(fabric, i.nrm, i.world, false) * mix(0.6, 1.0, ao);
     return vec4f(mix(skin, cloth, cov), 1.0);
+  }
+  if (code == 0u && i.mat > 0.5) {
+    return vec4f(shade_metal(base, i.nrm, i.world), 1.0);
   }
   if (code >= 128u && code <= 254u) {
     return vec4f(shade_eye(base, i.nrm, i.world), 1.0);

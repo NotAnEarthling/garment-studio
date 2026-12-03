@@ -182,3 +182,23 @@ fn glb_mit_menschenfigur_hat_mpfb_skelett() {
         .fold(0f32, f32::max);
     assert!(max < 1e-4, "Ruhelage weicht ab: {max}");
 }
+
+#[test]
+fn glb_enthaelt_das_zubehoer_als_zweite_primitive() {
+    let project = gs_model::presets::shirt_project();
+    let avatar = gs_avatar::build_mannequin();
+    let prep = gs_sim::prepare_simulation(&project, &avatar);
+    let pos = prep.setup.particles.clone();
+    let glb = gs_export::export_garment_glb(
+        &project,
+        &prep.mesh,
+        &pos,
+        Some(&avatar),
+        &gs_export::ExportOptions::default(),
+    );
+    let (doc, _, _) = gltf::import_slice(&glb).expect("gültiges GLB");
+    let mesh = doc.meshes().next().unwrap();
+    assert_eq!(mesh.primitives().count(), 2);
+    let trims = mesh.primitives().nth(1).unwrap();
+    assert!(trims.get(&gltf::Semantic::Colors(0)).is_some());
+}

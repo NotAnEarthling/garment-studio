@@ -4,7 +4,8 @@ struct SelfGlobals {
   count: u32,
   tris: u32,
   mask: u32,
-  _pad0: u32,
+  // 1 = nur Punkte und Dreiecke verschiedener Lagen (während des Nähens)
+  layersOnly: u32,
   cell: f32,
   skip2: f32,
   margin: f32,
@@ -18,7 +19,7 @@ const SLOTS: u32 = 16u;
 @group(0) @binding(2) var<storage, read_write> P: array<vec4f>;
 @group(0) @binding(3) var<storage, read> tris: array<vec4u>;
 @group(0) @binding(4) var<storage, read> info: array<vec4f>;
-@group(0) @binding(5) var<storage, read> contact: array<vec2f>;
+@group(0) @binding(5) var<storage, read> contact: array<vec4f>;
 @group(0) @binding(6) var<storage, read_write> cellCount: array<atomic<u32>>;
 @group(0) @binding(7) var<storage, read_write> slots: array<u32>;
 @group(0) @binding(8) var<storage, read_write> Y: array<vec4f>;
@@ -69,13 +70,9 @@ fn triPush(i: u32, xi: vec3f, pi: vec3f, wi: f32, t: u32) -> vec4f {
   let tri = tris[t];
   if (tri.x == i || tri.y == i || tri.z == i) { return vec4f(0.0); }
   let me = info[i];
-  // w = Naht + 2 · Lage
-  let seamT = ((u32(info[tri.x].w) | u32(info[tri.y].w) | u32(info[tri.z].w)) & 1u) != 0u;
-  if ((u32(me.w) & 1u) != 0u && seamT) {
+  if (me.w > 0.0 && (info[tri.x].w > 0.0 || info[tri.y].w > 0.0 || info[tri.z].w > 0.0)) {
     return vec4f(0.0);
   }
-  let layerI = u32(me.w) >> 1u;
-  let layerT = u32(info[tri.x].w) >> 1u;
   if (info[tri.x].z == me.z) {
     for (var k = 0u; k < 3u; k++) {
       let o = info[tri[k]];
@@ -84,7 +81,11 @@ fn triPush(i: u32, xi: vec3f, pi: vec3f, wi: f32, t: u32) -> vec4f {
     }
   }
   let ct = contact[i];
+  let triLayer = contact[tri.x].w;
+  if (SG.layersOnly != 0u && triLayer == ct.w) { return vec4f(0.0); }
   let thick = ct.x;
+  let layerI = ct.w;
+  let layerT = triLayer;
   let A = X[tri.x]; let B = X[tri.y]; let C = X[tri.z];
   let a = A.xyz; let b = B.xyz; let c = C.xyz;
   var nrm = cross(b - a, c - a);

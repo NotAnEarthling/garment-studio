@@ -90,7 +90,7 @@ struct SelfGlobals {
     count: u32,
     tris: u32,
     mask: u32,
-    _pad0: u32,
+    layers_only: u32,
     cell: f32,
     skip2: f32,
     margin: f32,
@@ -132,6 +132,9 @@ pub struct GpuSolver {
     pipes: [wgpu::ComputePipeline; 10],
     main_group: wgpu::BindGroup,
     self_group: wgpu::BindGroup,
+    /// dieselbe Selbstkollision, nur zwischen verschiedenen Lagen (während des Nähens)
+    self_group_layers: wgpu::BindGroup,
+    layered: bool,
     step_group: wgpu::BindGroup,
     slot_size: u64,
     step_data: Vec<u8>,
@@ -315,18 +318,24 @@ impl GpuSolver {
             storage,
         );
         let sc_out = init("Selbstkollision Ergebnis", &vec![0u8; n * 16], storage);
+        let self_globals = |layers_only: u32| SelfGlobals {
+            count: n as u32,
+            tris: setup.triangles.len() as u32,
+            mask: sc.table.saturating_sub(1),
+            layers_only,
+            cell: sc.cell.max(1e-3),
+            skip2: sc.skip2,
+            margin: MARGIN,
+            _pad1: 0.0,
+        };
         let sc_globals = init(
             "SelfGlobals",
-            bytemuck::bytes_of(&SelfGlobals {
-                count: n as u32,
-                tris: setup.triangles.len() as u32,
-                mask: sc.table.saturating_sub(1),
-                _pad0: 0,
-                cell: sc.cell.max(1e-3),
-                skip2: sc.skip2,
-                margin: MARGIN,
-                _pad1: 0.0,
-            }),
+            bytemuck::bytes_of(&self_globals(0)),
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let sc_globals_layers = init(
+            "SelfGlobals Lagen",
+            bytemuck::bytes_of(&self_globals(1)),
             wgpu::BufferUsages::UNIFORM,
         );
         let self_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -398,6 +407,14 @@ impl GpuSolver {
             layout: &self_layout,
             entries: &self_entries,
         });
+        let layered = crate::selfcol::has_layers(&setup);
+        let mut layer_entries = self_entries.clone();
+        layer_entries[0].resource = sc_globals_layers.as_entire_binding();
+        let self_group_layers = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Selbstkollision Lagen"),
+            layout: &self_layout,
+            entries: &layer_entries,
+        });
         let buffers = [
             &globals_buf,
             &particles,
@@ -448,6 +465,8 @@ impl GpuSolver {
             pipes,
             main_group,
             self_group,
+            self_group_layers,
+            layered,
             step_group,
             slot_size: align,
             grabbed: None,
@@ -570,13 +589,16 @@ impl GpuSolver {
                     weld_groups.div_ceil(WG),
                 ));
             }
-            if self.setup.self_col.cell > 0.0 && self_active(sew) {
+            let full = self_active(sew);
+            if self.setup.self_col.cell > 0.0 && (full || self.layered) {
+                // bei den Selbstkollisions-Kernen wählt `slot` die Gruppe: 1 = nur Lagen
+                let g = u32::from(!full);
                 let table = self.setup.self_col.table;
                 let tris = self.setup.triangles.len() as u32;
-                plan.push((Kernel::SelfClear, 0, table.div_ceil(WG)));
-                plan.push((Kernel::SelfInsert, 0, tris.div_ceil(WG)));
-                plan.push((Kernel::SelfCollide, 0, count.div_ceil(WG)));
-                plan.push((Kernel::SelfApply, 0, count.div_ceil(WG)));
+                plan.push((Kernel::SelfClear, g, table.div_ceil(WG)));
+                plan.push((Kernel::SelfInsert, g, tris.div_ceil(WG)));
+                plan.push((Kernel::SelfCollide, g, count.div_ceil(WG)));
+                plan.push((Kernel::SelfApply, g, count.div_ceil(WG)));
             }
             plan.push((
                 Kernel::Finish,
@@ -603,7 +625,12 @@ impl GpuSolver {
             }
             pass.set_pipeline(&self.pipes[kernel as usize]);
             if kernel.is_self() {
-                pass.set_bind_group(0, &self.self_group, &[]);
+                let group = if slot == 1 {
+                    &self.self_group_layers
+                } else {
+                    &self.self_group
+                };
+                pass.set_bind_group(0, group, &[]);
             } else {
                 pass.set_bind_group(0, &self.main_group, &[]);
                 pass.set_bind_group(1, &self.step_group, &[slot * self.slot_size as u32]);

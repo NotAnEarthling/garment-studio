@@ -40,6 +40,13 @@ pub fn self_active(sew: f32) -> bool {
     sew <= 0.3
 }
 
+/// Hat das Projekt Teile in verschiedenen Lagen? Dann stoßen diese Lagen schon
+/// während des Nähens aneinander, damit die obere außen bleibt.
+pub fn has_layers(setup: &SimSetup) -> bool {
+    let first = setup.contact.first().map_or(0.0, |c| c[3]);
+    setup.contact.iter().any(|c| c[3] != first)
+}
+
 /// Raster und Ausnahmen für die Selbstkollision, aus der Ruhelage berechnet.
 #[derive(Clone, Debug, Default)]
 pub struct SelfSetup {
@@ -71,7 +78,6 @@ fn cell_of(p: Vec3, cell: f32) -> [i32; 3] {
 pub fn self_setup(
     rest2d_mm: &[[f64; 2]],
     piece_of: &[u16],
-    layer_of_piece: &[u32],
     triangles: &[[u32; 3]],
     seam_vertices: &[u32],
     thickness_max: f32,
@@ -112,11 +118,7 @@ pub fn self_setup(
                 (rest2d_mm[i][0] / 1000.0) as f32,
                 (rest2d_mm[i][1] / 1000.0) as f32,
                 piece_of[i] as f32,
-                (near[i] as u32
-                    + 2 * layer_of_piece
-                        .get(piece_of[i] as usize)
-                        .copied()
-                        .unwrap_or(0)) as f32,
+                if near[i] { 1.0 } else { 0.0 },
             ]
         })
         .collect();
@@ -147,6 +149,7 @@ impl SelfGrid {
 }
 
 /// Ein Durchgang Selbstkollision auf der CPU.
+/// `layers_only`: nur Punkte und Dreiecke verschiedener Lagen (während des Nähens).
 ///
 /// Verschiebungen, die verschiedene Lagen sortieren, wandern auch in `prev`, damit sie
 /// keine Geschwindigkeit erzeugen (sonst würde die äußere Lage weggeschleudert).
@@ -155,6 +158,7 @@ pub fn self_collide(
     grid: &mut SelfGrid,
     x: &mut [[f32; 4]],
     prev: &mut [[f32; 4]],
+    layers_only: bool,
 ) {
     let s = &setup.self_col;
     if s.cell <= 0.0 {
@@ -175,7 +179,7 @@ pub fn self_collide(
     let xs: &[[f32; 4]] = x;
     let ps: &[[f32; 4]] = prev;
     let body = |(i, out): (usize, &mut [f32; 4])| {
-        let (d, sort) = vertex_push(i, xs, ps, setup, count, slots, mask);
+        let (d, sort) = vertex_push(i, xs, ps, setup, count, slots, mask, layers_only);
         *out = [xs[i][0] + d.x, xs[i][1] + d.y, xs[i][2] + d.z, sort];
     };
     if x.len() >= 2048 {
@@ -208,6 +212,7 @@ fn vertex_push(
     count: &[u32],
     slots: &[u32],
     mask: u32,
+    layers_only: bool,
 ) -> (Vec3, f32) {
     let s = &setup.self_col;
     let wi = x[i][3];
@@ -230,7 +235,7 @@ fn vertex_push(
         let used = (count[h] as usize).min(SLOTS);
         for k in 0..used {
             let t = setup.triangles[slots[h * SLOTS + k] as usize];
-            if let Some((push, sort)) = tri_push(i, xi, pi, t, x, prev, setup) {
+            if let Some((push, sort)) = tri_push(i, xi, pi, t, x, prev, setup, layers_only) {
                 sum += push;
                 hits += 1;
                 let l = push.length();
@@ -259,8 +264,13 @@ fn tri_push(
     x: &[[f32; 4]],
     prev: &[[f32; 4]],
     setup: &SimSetup,
+    layers_only: bool,
 ) -> Option<(Vec3, f32)> {
     let s = &setup.self_col;
+    let (my_layer, tri_layer) = (setup.contact[i][3], setup.contact[t[0] as usize][3]);
+    if layers_only && my_layer == tri_layer {
+        return None;
+    }
     let me = s.info[i];
     let wi = x[i][3];
     let thick = setup.contact[i][0];
@@ -269,10 +279,10 @@ fn tri_push(
         return None;
     }
     // Naht gegen Naht (auch innerhalb eines Teils, etwa die Ärmelnaht)
-    if seam_flag(me[3]) && t.iter().any(|&v| seam_flag(s.info[v as usize][3])) {
+    if me[3] > 0.0 && t.iter().any(|&v| s.info[v as usize][3] > 0.0) {
         return None;
     }
-    let (layer_i, layer_t) = (layer(me[3]), layer(s.info[t[0] as usize][3]));
+    let (layer_i, layer_t) = (my_layer, tri_layer);
     // gleiches Teil: nur Punkte, die im Schnitt weit auseinander liegen
     if s.info[t[0] as usize][2] == me[2]
         && t.iter().any(|&v| {
@@ -358,16 +368,6 @@ fn tri_push(
         0.0
     };
     Some((push * share, sort))
-}
-
-#[inline]
-fn seam_flag(w: f32) -> bool {
-    (w as u32) & 1 != 0
-}
-
-#[inline]
-fn layer(w: f32) -> u32 {
-    (w as u32) >> 1
 }
 
 /// Baryzentrische Koordinaten von `q` (in der Ebene) oder `None`, wenn außerhalb.
