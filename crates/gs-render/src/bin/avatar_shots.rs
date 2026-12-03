@@ -4,7 +4,9 @@
 
 use glam::Vec3;
 use gs_avatar::Sdf;
-use gs_avatar::human::{Figure, HumanParams, Pose, SKIN_TONES, build_human};
+use gs_avatar::human::{
+    BREAST_ROUND, BREAST_TEARDROP, Figure, HumanParams, Pose, SKIN_TONES, build_human,
+};
 use gs_model::presets::tshirt_project;
 use gs_render::*;
 use gs_sim::{GpuContext, GpuSolver, Solver, prepare_simulation};
@@ -86,7 +88,18 @@ fn main() {
     if std::env::args().nth(2).as_deref() == Some("brust") {
         // Brustform (rund, Tropfen) mit und ohne Unterwäsche, seitlich und schräg
         let mut rows = Vec::new();
-        for (round, drop) in [(0.0, 0.0), (1.0, 0.25)] {
+        let variants: Vec<(f32, f32)> = std::env::var("GS_BV")
+            .ok()
+            .map(|v| {
+                v.split(';')
+                    .map(|e| {
+                        let mut it = e.split(',').map(|x| x.parse().unwrap());
+                        (it.next().unwrap(), it.next().unwrap())
+                    })
+                    .collect()
+            })
+            .unwrap_or(vec![(BREAST_ROUND, BREAST_TEARDROP)]);
+        for (round, drop) in variants {
             let mut imgs = Vec::new();
             for underwear in [false, true] {
                 let mut p = HumanParams::preset(Figure::Woman);
