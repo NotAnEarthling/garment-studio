@@ -159,6 +159,23 @@ pub enum Command {
         depth: f64,
         seam_id: String,
     },
+    /// Setzt oder entfernt den Größensatz.
+    SetGrading(Option<crate::grading::Grading>),
+    /// Wählt die Größe, die simuliert und angezeigt wird.
+    SetActiveSize(usize),
+    /// Gradierregel eines Konturpunkts (mm je Größenschritt); `None` löscht sie.
+    SetGrade {
+        id: String,
+        index: usize,
+        grade: Option<Vec2>,
+    },
+    /// Proportionale Gradierregeln für ein Teil: ganze Breite und Länge wachsen
+    /// je Größe um `width` bzw. `length` mm.
+    AutoGrade {
+        id: String,
+        width: f64,
+        length: f64,
+    },
 }
 
 /// Spiegelachse für [`Command::MirrorPiece`].
@@ -303,6 +320,7 @@ impl Command {
                     handle_in: None,
                     handle_out: None,
                     allowance: pt.allowance,
+                    grade: pt.grade,
                 };
                 Ok(())
             }),
@@ -547,6 +565,37 @@ impl Command {
                 pt.allowance = width.map(clean_width);
                 Ok(())
             }),
+            Command::SetGrading(g) => Ok(Project {
+                grading: g.clone().and_then(|g| g.sanitized()),
+                ..p.clone()
+            }),
+            Command::SetActiveSize(i) => {
+                let mut next = p.clone();
+                let g = next
+                    .grading
+                    .as_mut()
+                    .ok_or_else(|| "Kein Größensatz angelegt".to_string())?;
+                if *i >= g.sizes.len() {
+                    return Err(format!("Größe {i} gibt es nicht"));
+                }
+                g.active = *i;
+                Ok(next)
+            }
+            Command::SetGrade { id, index, grade } => map_piece(p, id, |pc| {
+                let pt = pc
+                    .outline
+                    .get_mut(*index)
+                    .ok_or_else(|| format!("Punkt {index} gibt es nicht"))?;
+                pt.grade = grade.filter(|g| g[0].is_finite() && g[1].is_finite());
+                Ok(())
+            }),
+            Command::AutoGrade { id, width, length } => map_piece(p, id, |pc| {
+                if !width.is_finite() || !length.is_finite() {
+                    return Err("Gradiermaß ungültig".into());
+                }
+                *pc = crate::grading::proportional_rules(pc, *width, *length);
+                Ok(())
+            }),
             Command::MirrorPiece { id, axis } => mirror_command(p, id, *axis),
             Command::DuplicateMirrored { id, new_id } => duplicate_mirrored(p, id, new_id),
             Command::Unfold { id, edge } => unfold(p, id, *edge),
@@ -610,6 +659,7 @@ pub fn split_edge(outline: &mut Vec<OutlinePoint>, edge: usize, f: f64, at: Opti
         let m = at.unwrap_or_else(|| point_at_fraction(&edge_table_default(outline, edge), f));
         let mut q = OutlinePoint::corner(m[0], m[1]);
         q.allowance = allowance;
+        q.grade = lerp_grade(&outline[ia], &outline[ib], f);
         outline.insert(edge + 1, q);
         return edge + 1;
     }
@@ -631,9 +681,19 @@ pub fn split_edge(outline: &mut Vec<OutlinePoint>, edge: usize, f: f64, at: Opti
         handle_in: Some(vsub(l[2], m)),
         handle_out: Some(vsub(r[1], m)),
         allowance,
+        grade: lerp_grade(&outline[ia], &outline[ib], f),
     };
     outline.insert(edge + 1, q);
     edge + 1
+}
+
+/// Gradierregel eines eingefügten Punkts: zwischen denen der Nachbarn.
+fn lerp_grade(a: &OutlinePoint, b: &OutlinePoint, f: f64) -> Option<Vec2> {
+    if a.grade.is_none() && b.grade.is_none() {
+        return None;
+    }
+    let (ga, gb) = (a.grade.unwrap_or([0.0; 2]), b.grade.unwrap_or([0.0; 2]));
+    Some([ga[0] + (gb[0] - ga[0]) * f, ga[1] + (gb[1] - ga[1]) * f])
 }
 
 /// Spiegelt Punkte, Griffe und Laufrichtung einer Kontur. `refl` bildet Punkte ab,
@@ -655,6 +715,7 @@ fn mirror_outline(
                 handle_in: o.handle_out.map(reflv),
                 handle_out: o.handle_in.map(reflv),
                 allowance: outline[(2 * n - 1 - j) % n].allowance,
+                grade: o.grade.map(reflv),
             }
         })
         .collect()
@@ -813,6 +874,7 @@ fn unfold(p: &Project, id: &str, edge: usize) -> Result<Project, String> {
             handle_in: src.handle_out.map(reflv),
             handle_out: src.handle_in.map(reflv),
             allowance: o[(i + n - 1) % n].allowance,
+            grade: src.grade.map(reflv),
         });
     }
     let mut next = p.clone();

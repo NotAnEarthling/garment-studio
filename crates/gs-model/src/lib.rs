@@ -6,10 +6,12 @@
 
 pub mod commands;
 pub mod geometry;
+pub mod grading;
 pub mod presets;
 pub mod serialize;
 mod types;
 
 pub use commands::{Command, History, MirrorAxis};
+pub use grading::{GradeSize, Grading};
 pub use serialize::{ProjectError, parse_project, serialize_project};
 pub use types::*;

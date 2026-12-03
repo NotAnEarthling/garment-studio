@@ -148,6 +148,8 @@ impl GarmentApp {
                     });
                 }
 
+                self.grade_rules(ui, project, pc);
+
                 if let Some(e) = self.pattern.selected_edge.filter(|&e| e < n) {
                     ui.separator();
                     let len = edge_length(&pc.outline, e);

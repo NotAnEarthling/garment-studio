@@ -44,6 +44,27 @@ impl AvatarPanel {
         }
     }
 
+    /// Stellt die Figur auf eine Konfektionsgröße (Name wie „42“) ihres
+    /// Größensystems; liefert die neue Figur, wenn sie sich ändert.
+    pub fn dress_size(&mut self, name: &str) -> Option<(AvatarData, Option<Prop>)> {
+        let size: u32 = name.trim().parse().ok()?;
+        let system = self
+            .sizes
+            .unwrap_or_else(|| SizeSystem::for_body(self.params.gender, self.params.age));
+        let m = system.measures(size)?;
+        self.params.measurements.extend(m);
+        if self.params == self.human.params {
+            return None;
+        }
+        if self.human.needs_refit(&self.params) {
+            self.human = build_human(&self.params);
+        } else {
+            self.human.repose(&self.params);
+        }
+        self.built_with_prop = self.with_prop;
+        Some((self.human.avatar.clone(), self.prop()))
+    }
+
     /// Die aktuelle Figur.
     pub fn avatar(&self) -> AvatarData {
         self.human.avatar.clone()

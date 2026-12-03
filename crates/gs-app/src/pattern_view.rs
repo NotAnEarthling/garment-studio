@@ -88,6 +88,8 @@ pub struct PatternView {
     /// Zeitpunkt der letzten Übernahme während einer Geste (s)
     pub live_at: f64,
     last_tool: Option<Tool>,
+    /// Größensatz (alle gradierten Umrisse) ausblenden
+    pub hide_nest: bool,
 }
 
 /// Legt ein neues Teil aus einer Kontur in Blattkoordinaten an. Der Ursprung des
@@ -533,6 +535,9 @@ impl PatternView {
                     Stroke::new(1.2, Color32::WHITE),
                 );
             }
+        }
+        if !self.hide_nest {
+            self.draw_nest(&painter, rect, &project, &offsets);
         }
         self.draw_construction(&painter, rect, app, &project, &offsets, hover);
         self.draw_tool_overlay(&painter, rect, app, &project, &offsets, hover);
@@ -1047,6 +1052,61 @@ impl PatternView {
             egui::FontId::proportional(13.0),
             Color32::from_gray(50),
         );
+    }
+
+    /// Umrisse aller Größen des Größensatzes, die aktive kräftiger, mit Legende.
+    fn draw_nest(&self, painter: &egui::Painter, rect: Rect, project: &Project, offsets: &[P2]) {
+        let Some(g) = &project.grading else { return };
+        let n = g.sizes.len();
+        for i in 0..n {
+            if i == g.base {
+                continue;
+            }
+            let [r, gr, b] = gs_export::pattern::size_rgb(i, n);
+            let col = Color32::from_rgb(r, gr, b);
+            let width = if i == g.active { 2.2 } else { 1.0 };
+            let sized = gs_model::grading::graded(project, i);
+            for (pc, off) in sized.pieces.iter().zip(offsets) {
+                let pts: Vec<Pos2> = outline_polygon(&pc.outline, 16)
+                    .iter()
+                    .map(|p| self.to_screen(rect, add(*p, *off)))
+                    .collect();
+                if pts.len() > 2 {
+                    painter.add(Shape::closed_line(
+                        pts,
+                        Stroke::new(width, col.gamma_multiply(0.85)),
+                    ));
+                }
+            }
+        }
+        // Legende unten links
+        let mut x = rect.left() + 10.0;
+        let y = rect.bottom() - 14.0;
+        for (i, s) in g.sizes.iter().enumerate() {
+            let [r, gr, b] = gs_export::pattern::size_rgb(i, n);
+            let col = if i == g.base {
+                Color32::from_gray(60)
+            } else {
+                Color32::from_rgb(r, gr, b)
+            };
+            painter.line_segment(
+                [Pos2::new(x, y), Pos2::new(x + 14.0, y)],
+                Stroke::new(if i == g.active { 3.0 } else { 1.5 }, col),
+            );
+            let label = if i == g.base {
+                format!("{} Grund", s.name)
+            } else {
+                s.name.clone()
+            };
+            let r = painter.text(
+                Pos2::new(x + 18.0, y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                egui::FontId::proportional(if i == g.active { 13.0 } else { 11.0 }),
+                Color32::from_gray(if i == g.active { 20 } else { 80 }),
+            );
+            x = r.right() + 12.0;
+        }
     }
 
     fn draw_tool_overlay(
