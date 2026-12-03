@@ -673,3 +673,70 @@ pub fn refit_solver_with(
     }
     Some(run.plan.sdf(last))
 }
+
+/// Körperpunkte, die durch den Stoff schauen: Punkte der Hautoberfläche, deren nächste
+/// Stoffstelle (innerhalb von 2 cm) auf der Körperseite und ungefähr unter ihnen liegt,
+/// also weiter innen als der Körperpunkt selbst. `margin` (m) ist die geduldete Tiefe.
+pub fn body_through_cloth(
+    avatar: &AvatarData,
+    cloth: &[[f32; 4]],
+    triangles: &[[u32; 3]],
+    margin: f32,
+) -> Vec<u32> {
+    let pos: Vec<Vec3> = cloth.iter().map(|p| Vec3::from_slice(p)).collect();
+    if triangles.is_empty() {
+        return Vec::new();
+    }
+    let grid = TriGrid::new(&pos, triangles, 0.02);
+    let normals = avatar.normals();
+    let skin: Vec<bool> = {
+        let mut s = vec![avatar.parts.is_empty(); avatar.positions.len()];
+        for part in &avatar.parts {
+            if part.kind != gs_avatar::SurfaceKind::Eye {
+                let r = part.first_index as usize..(part.first_index + part.index_count) as usize;
+                for &i in &avatar.indices[r] {
+                    s[i as usize] = true;
+                }
+            }
+        }
+        s
+    };
+    (0..avatar.positions.len() as u32)
+        .into_par_iter()
+        .filter(|&i| {
+            if !skin[i as usize] {
+                return false;
+            }
+            let p = avatar.positions[i as usize];
+            let n = normals[i as usize];
+            let c = grid.cell_of(p);
+            // (Abstand², Tiefe entlang n, seitlicher Versatz)
+            let mut best: Option<(f32, f32, f32)> = None;
+            for z in c[2].saturating_sub(1)..=(c[2] + 1).min(grid.dims[2] - 1) {
+                for y in c[1].saturating_sub(1)..=(c[1] + 1).min(grid.dims[1] - 1) {
+                    for x in c[0].saturating_sub(1)..=(c[0] + 1).min(grid.dims[0] - 1) {
+                        let id = x + grid.dims[0] * (y + grid.dims[1] * z);
+                        for &k in &grid.items[grid.start[id] as usize..grid.start[id + 1] as usize]
+                        {
+                            let t = triangles[k as usize];
+                            let (a, b, cc) =
+                                (pos[t[0] as usize], pos[t[1] as usize], pos[t[2] as usize]);
+                            let (v, w) = closest_on_triangle(p, a, b, cc);
+                            let q = a + (b - a) * v + (cc - a) * w;
+                            let d2 = (q - p).length_squared();
+                            if d2 < 0.02 * 0.02 && best.is_none_or(|(bd, _, _)| d2 < bd) {
+                                let depth = (q - p).dot(n);
+                                let side = ((q - p) - n * depth).length();
+                                best = Some((d2, depth, side));
+                            }
+                        }
+                    }
+                }
+            }
+            // Die nächste Stoffstelle muss unter dem Punkt liegen, nicht seitlich daneben:
+            // an Saum, Ärmel- und Halsausschnitt liegt der Stoffrand sonst schräg hinter
+            // unbedeckter Haut, ohne dass etwas durchschaut.
+            best.is_some_and(|(_, depth, side)| depth < -margin && side < (-depth).max(0.004))
+        })
+        .collect()
+}

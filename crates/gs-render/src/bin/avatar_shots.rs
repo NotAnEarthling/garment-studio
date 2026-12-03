@@ -56,6 +56,66 @@ fn main() {
         )
     };
 
+    if std::env::args().nth(2).as_deref() == Some("gesicht") {
+        // Gesicht und Haar von vorn, schräg und hinten
+        let mut imgs = Vec::new();
+        for f in [Figure::Woman, Figure::Man, Figure::Child] {
+            let p = HumanParams::preset(f);
+            let h = build_human(&p);
+            let top = h
+                .avatar
+                .positions
+                .iter()
+                .map(|v| v.y)
+                .fold(0.0f32, f32::max);
+            for yaw in [0.0f32, 0.8, 2.2] {
+                let c = OrbitCamera {
+                    target: Vec3::new(0.0, top - 0.11, 0.0),
+                    yaw,
+                    pitch: 0.05,
+                    distance: 0.55,
+                    ..OrbitCamera::default()
+                };
+                imgs.push(shot(&p, &c, [400, 400]));
+            }
+        }
+        row(&imgs).save(format!("{dir}/avatar-haar.png")).unwrap();
+        return;
+    }
+
+    if std::env::args().nth(2).as_deref() == Some("brust") {
+        // Brustform (rund, Tropfen) mit und ohne Unterwäsche, seitlich und schräg
+        let mut rows = Vec::new();
+        for (round, drop) in [(0.0, 0.0), (1.0, 0.25)] {
+            let mut imgs = Vec::new();
+            for underwear in [false, true] {
+                let mut p = HumanParams::preset(Figure::Woman);
+                p.breast_round = round;
+                p.breast_teardrop = drop;
+                p.underwear = underwear;
+                for yaw in [0.5f32, std::f32::consts::FRAC_PI_2] {
+                    let c = OrbitCamera {
+                        target: Vec3::new(0.0, 1.27, 0.0),
+                        yaw,
+                        pitch: 0.05,
+                        distance: 0.6,
+                        ..OrbitCamera::default()
+                    };
+                    imgs.push(shot(&p, &c, [500, 500]));
+                }
+            }
+            println!("Zeile: rund {round}, Tropfen {drop}");
+            rows.push(row(&imgs));
+        }
+        let w = rows[0].width();
+        let mut out = RgbaImage::new(w, 500 * rows.len() as u32);
+        for (k, r) in rows.iter().enumerate() {
+            imageops::overlay(&mut out, r, 0, 500 * k as i64);
+        }
+        out.save(format!("{dir}/avatar-brust.png")).unwrap();
+        return;
+    }
+
     // Grundfiguren von vorn
     let tones = [1usize, 2, 4, 3, 0];
     let figures: Vec<RgbaImage> = Figure::ALL

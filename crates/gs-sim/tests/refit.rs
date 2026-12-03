@@ -99,9 +99,22 @@ fn drape_then_change(
 }
 
 fn check(m: &Metrics) {
+    check_with(m, 0.004, 0.03);
+}
+
+/// Wie [`check`], mit eigenen Grenzen für die größte Nahtlücke (m) und die mittlere Dehnung.
+fn check_with(m: &Metrics, seam_max: f32, strain_mean: f32) {
     assert!(m.seam_mean < 0.001, "Naht mittel");
-    assert!(m.seam_max < 0.004, "Naht max");
-    assert!(m.strain_mean < 0.03, "Dehnung");
+    assert!(
+        m.seam_max < seam_max,
+        "Naht max {:.2} mm",
+        m.seam_max * 1000.0
+    );
+    assert!(
+        m.strain_mean < strain_mean,
+        "Dehnung {:.2} %",
+        m.strain_mean * 100.0
+    );
     assert_eq!(m.inside, 0, "Punkte in der Figur");
 }
 
@@ -131,7 +144,11 @@ fn rock_folgt_beim_hinsetzen() {
     let mut to = from.clone();
     to.pose = Pose::Sitting;
     let (_, m) = drape_then_change(&skirt_project(), &from, &to);
-    check(&m);
+    // Ohne Stuhl hängt das Rückenteil frei und zieht an den Seitennähten; je nach Plattform
+    // (Rundung, Reihenfolge der Threads) klafft dort die größte Naht 4 bis 5 mm. Der enge
+    // Rock liegt im Sitzen straff auf Hüfte und Oberschenkeln; mit 3 mm Hautzuschlag
+    // (`Sdf::AVATAR_SKIN`) dehnt er sich im Mittel gut 3 %.
+    check_with(&m, 0.006, 0.04);
 }
 
 /// Versuchsaufbau (nicht in CI): Stufen einzeln ausgeben.
@@ -291,7 +308,8 @@ fn rock_liegt_auf_dem_stuhl() {
     // Oberschenkel und Sitzfläche eingeklemmt (Linux 3,8 mm, Windows 5,1 mm).
     assert!(m.seam_mean < 0.001, "Naht mittel");
     assert!(m.seam_max < 0.007, "Naht max");
-    assert!(m.strain_mean < 0.03, "Dehnung");
+    // straff über Oberschenkel und Sitzfläche, mit 3 mm Hautzuschlag gut 3 %
+    assert!(m.strain_mean < 0.04, "Dehnung");
     assert_eq!(m.inside, 0, "Punkte in Figur oder Stuhl");
     // Sitzfläche: Oberkante und Grundriss aus dem Stuhl
     let seat: Vec<Vec3> = chair

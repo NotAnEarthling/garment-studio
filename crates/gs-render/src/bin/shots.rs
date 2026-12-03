@@ -419,12 +419,146 @@ fn prop_cloth_shots(dir: &str, frames: usize) {
     }
 }
 
+/// Prüft, wo der Körper durch den Stoff schaut (Frau Gr. 38, Shirt und Rock), und rendert
+/// Nahaufnahmen rundum (`durch-*.png`).
+fn poke_shots(dir: &str, frames: usize) {
+    use gs_avatar::human::Pose;
+    use gs_sim::refit::{body_through_cloth, refit_solver};
+    let ctx = GpuContext::new_headless().expect("GPU oder Software-Vulkan nötig");
+    let renderer = Renderer::new(&ctx.device);
+    let base = HumanParams::preset(Figure::Woman);
+    let old = build_human(&base).avatar;
+    let sdf = Sdf::for_avatar(&old);
+    let targets: Vec<(&str, HumanParams)> = vec![
+        ("ruhe", base.clone()),
+        (
+            "gehen",
+            HumanParams {
+                pose: Pose::Walking,
+                ..base.clone()
+            },
+        ),
+        (
+            "sitzen",
+            HumanParams {
+                pose: Pose::Sitting,
+                ..base.clone()
+            },
+        ),
+        ("kurvig", HumanParams::preset(Figure::WomanCurvy)),
+    ];
+    for (project, name) in [(tshirt_project(), "shirt"), (skirt_project(), "rock")] {
+        let prep = prepare_simulation(&project, &old);
+        let mut s0 = CpuSolver::new(prep.setup.clone(), sdf.clone());
+        s0.step(frames, 1.0 / 60.0);
+        let start = s0.positions();
+        let colors: Vec<[u8; 4]> = prep
+            .mesh
+            .piece_of
+            .iter()
+            .map(|&p| piece_color(p as usize))
+            .collect();
+        let mut rows: Vec<RgbaImage> = Vec::new();
+        for (case, to) in &targets {
+            if std::env::var("GS_CASE").is_ok_and(|c| c != format!("{name}-{case}")) {
+                continue;
+            }
+            let new = build_human(to).avatar;
+            let mut s = CpuSolver::new(prep.setup.clone(), sdf.clone());
+            s.set_positions(&start);
+            s.set_time(frames as f32 / 60.0);
+            if *case != "ruhe" {
+                refit_solver(&mut s, &prep.setup, &old, &new, 6, 30).expect("gleiches Netz");
+            }
+            let x = s.positions();
+            let pokes = body_through_cloth(&new, &x, &prep.mesh.triangles, 0.0005);
+            println!("{name} {case}: {} Körperpunkte schauen durch", pokes.len());
+            let sdf_new = Sdf::for_avatar(&new);
+            for &i in pokes.iter().take(8) {
+                let q = new.positions[i as usize];
+                let near = x
+                    .iter()
+                    .map(|c| Vec3::from_slice(c))
+                    .min_by(|a, b| a.distance(q).total_cmp(&b.distance(q)))
+                    .unwrap();
+                println!(
+                    "  {q:?}: Feld am Körperpunkt {:.1} mm, nächster Stoffpunkt {:.1} mm entfernt, Feld dort {:.1} mm",
+                    sdf_new.value(q) * 1000.0,
+                    near.distance(q) * 1000.0,
+                    sdf_new.value(near) * 1000.0
+                );
+            }
+            let gpu_avatar = AvatarGpu::new(&ctx.device, &new);
+            let cloth = ClothGpu::new(
+                &renderer,
+                &ctx.device,
+                None,
+                prep.setup.count,
+                &prep.mesh.triangles,
+                &prep.mesh.seam_pairs,
+                &colors,
+            );
+            cloth.upload(&ctx.queue, &x);
+            let ty = if pokes.is_empty() {
+                if name == "rock" { 0.9 } else { 1.2 }
+            } else {
+                pokes
+                    .iter()
+                    .map(|&i| new.positions[i as usize].y)
+                    .sum::<f32>()
+                    / pokes.len() as f32
+            };
+            let mut row: Option<RgbaImage> = None;
+            for yaw in [0.0f32, std::f32::consts::FRAC_PI_2, std::f32::consts::PI] {
+                let cam = OrbitCamera {
+                    target: Vec3::new(0.0, ty, 0.0),
+                    yaw,
+                    pitch: 0.1,
+                    distance: 1.5,
+                    ..OrbitCamera::default()
+                };
+                let img = renderer.capture(
+                    &ctx,
+                    [400, 560],
+                    &cam,
+                    &Scene {
+                        avatar: Some(&gpu_avatar),
+                        prop: None,
+                        cloth: Some(&cloth),
+                        show_avatar: true,
+                    },
+                );
+                row = Some(match row {
+                    None => img,
+                    Some(r) => side_by_side(&r, &img),
+                });
+            }
+            rows.push(row.unwrap());
+        }
+        if rows.is_empty() {
+            continue;
+        }
+        let w = rows[0].width();
+        let mut out = RgbaImage::new(w, rows.iter().map(|r| r.height()).sum());
+        let mut y = 0;
+        for r in &rows {
+            imageops::overlay(&mut out, r, 0, y);
+            y += r.height() as i64;
+        }
+        out.save(format!("{dir}/durch-{name}.png")).unwrap();
+    }
+}
+
 fn main() {
     let dir = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "docs/bilder".into());
     std::fs::create_dir_all(&dir).unwrap();
     let which = std::env::args().nth(2).unwrap_or_else(|| "tshirt".into());
+    if which == "durch" {
+        poke_shots(&dir, 120);
+        return;
+    }
     if which == "figur" {
         let frames = std::env::args()
             .nth(3)

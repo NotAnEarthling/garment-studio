@@ -54,7 +54,9 @@ Windows ist die Hauptplattform, Linux und macOS laufen mit.
 Fenster **Datei → Menschenfigur anpassen …**:
 
 - **Grundfiguren:** Frau (Gr. 38 und 44), Mann (Gr. 50 und 56), Kind (Gr. 146).
-- **Körperbau:** weiblich–männlich, Alter (11 bis 90 Jahre), Muskeln, Körperfett, Brust.
+- **Körperbau:** weiblich–männlich, Alter (11 bis 90 Jahre), Muskeln, Körperfett, Brust
+  (Volumen, Festigkeit, Form: rund und Tropfenform; voreingestellt rund und leicht
+  birnenförmig).
 - **16 Maße in cm:** Körpergröße, Brust, Unterbrust, Taille, Hüfte, Hals, Schulterbreite,
   Rückenlänge, Armlänge, Oberarm, Handgelenk, Schrittlänge, Oberschenkel, Knie, Wade, Knöchel.
   Ein festgelegtes Maß wird eingepasst (Umfänge wie mit dem Maßband als konvexe Hülle des
@@ -62,7 +64,9 @@ Fenster **Datei → Menschenfigur anpassen …**:
 - **Posen:** A-Pose, T-Pose, Stehen mit hängenden Armen, Gehen, Hände an der Hüfte, Sitzen.
   Verformt wird mit Dual-Quaternion-Skinning.
 - **Aussehen:** Hautfarben mit weicher Lichtstreuung und Umgebungsverdeckung, Augen mit Iris,
-  aufgemalte Unterwäsche (abschaltbar).
+  aufgemalter Kurzhaarschnitt (abschaltbar, Haarfarbe wählbar), Augenbrauen und Lippen,
+  aufgemalte Unterwäsche (abschaltbar). Der Körper wird einmal glatt unterteilt
+  (Loop-Unterteilung), unter dem Oberteil sind die Brustwarzen weggeformt.
 - **Skelett:** 53 Knochen mit den Namen des MPFB-Rigs „game_engine“ (wie in SaddleQuest). Die
   gewählte Pose ist die Bindehaltung im GLB-Export.
 - **Kollision:** Abstandsfeld aus dem Körpernetz, wie bei der Puppe.
@@ -71,6 +75,14 @@ Fenster **Datei → Menschenfigur anpassen …**:
 | Grundfiguren | Posen |
 | --- | --- |
 | ![Grundfiguren](docs/bilder/avatar-figuren.png) | ![Posen](docs/bilder/avatar-posen.png) |
+
+| Gesicht und Haar: Frau, Mann, Kind (vorn, schräg, hinten) |
+| --- |
+| ![Gesichter](docs/bilder/avatar-haar.png) |
+
+| Brustform: oben Rohdaten, unten Voreinstellung (rund, leicht tropfenförmig), je ohne und mit Unterwäsche |
+| --- |
+| ![Brustform](docs/bilder/avatar-brust.png) |
 
 ![T-Shirt auf Frau und Mann](docs/bilder/avatar-tshirt.png)
 
@@ -91,6 +103,9 @@ Körperbau oder Pose nicht neu angelegt, sondern mitgeführt:
   durch ihn hindurchzuwachsen. Die Abstandsfelder der Zwischenformen werden im Hintergrund
   gebacken; die Figur wandert im Fenster sichtbar mit.
 - Nähte bleiben geschlossen, Pins und eingefrorene Teile bleiben stehen.
+- Der Stoff hält 3 mm Abstand zur Haut (Zuschlag auf das Abstandsfeld), damit gewölbte Stellen
+  wie Schulterblatt, Achsel und Knie nicht zwischen den Stoffpunkten durchschauen. Geprüft wird
+  das mit `gs_sim::refit::body_through_cloth` (Bilder: `gs-shots <ordner> durch`).
 - Das klappt zwischen allen Menschenfiguren (gleiches Netz). Beim Wechsel zur Puppe oder zu
   einer importierten Figur wird der Stoff wie bisher neu angelegt.
 

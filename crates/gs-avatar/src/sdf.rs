@@ -13,6 +13,9 @@ pub struct Sdf {
     pub dims: [u32; 3],
     pub cell: f32,
     pub data: Vec<f32>,
+    /// Zuschlag, um den die Fläche gegenüber dem Körper nach außen versetzt ist (m), siehe
+    /// [`Sdf::inflated`]; der echte Körper liegt bei `value(p) == -skin`.
+    pub skin: f32,
 }
 
 fn closest_on_triangle(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> DVec3 {
@@ -197,6 +200,7 @@ pub fn bake_sdf_on(grid: &SdfGrid, positions: &[Vec3], indices: &[u32], band: f3
         dims: grid.dims,
         cell,
         data,
+        skin: 0.0,
     }
 }
 
@@ -210,7 +214,23 @@ impl Sdf {
             Self::AVATAR_MARGIN,
             Self::AVATAR_BAND,
         )
+        .inflated(Self::AVATAR_SKIN)
     }
+
+    /// Fläche um `d` nach außen versetzt (alle Abstände um `d` kleiner).
+    pub fn inflated(mut self, d: f32) -> Sdf {
+        for v in &mut self.data {
+            *v -= d;
+        }
+        self.skin += d;
+        self
+    }
+
+    /// Zuschlag auf die Körperoberfläche für den Stoff (m). Das Feld ist auf einem
+    /// 8-mm-Gitter abgetastet und der Stoff liegt mit geraden Dreiecken auf gewölbten
+    /// Stellen (Knie, Schulterblatt, Achsel); ohne Zuschlag schauen dort einzelne
+    /// Körperpunkte durch.
+    pub const AVATAR_SKIN: f32 = 0.003;
 
     pub const AVATAR_CELL: f32 = 0.008;
     pub const AVATAR_MARGIN: f32 = 0.12;
@@ -233,6 +253,7 @@ impl Sdf {
             dims: grid.dims,
             cell: grid.cell,
             data: vec![1.0; (nx * ny * nz) as usize],
+            skin: 0.0,
         }
     }
 
@@ -243,6 +264,7 @@ impl Sdf {
             dims: [2, 2, 2],
             cell: 1.0,
             data: vec![1.0; 8],
+            skin: 0.0,
         }
     }
 

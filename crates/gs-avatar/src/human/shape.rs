@@ -44,6 +44,10 @@ pub struct Macro {
     pub weight: f32,
     pub cup: f32,
     pub firmness: f32,
+    /// Brustform: 0 wie in den Daten (eher spitz) … 1 rund
+    pub breast_round: f32,
+    /// Brustform: 0 wie in den Daten … 1 Volumen nach unten (Tropfen-/Birnenform)
+    pub breast_teardrop: f32,
 }
 
 /// Anteile der Morph-Ziele für Grundwerte ohne Größe, dazu getrennt die Ziele für
@@ -114,6 +118,19 @@ pub(crate) fn macro_mix(m: &Model, p: &Macro) -> MacroMix {
                 }
             }
         }
+    }
+    // Brustform (örtliche MakeHuman-Ziele), nur beim weiblichen Anteil
+    let female = 1.0 - p.gender.clamp(0.0, 1.0);
+    for (name, v) in [
+        ("breast-point-decr", p.breast_round),
+        ("breast-volume-vert-down", p.breast_teardrop),
+    ] {
+        // Die Ziele wirken schwach; bis zum Doppelten bleibt die Form glatt.
+        add(
+            &mut mix.fixed,
+            name.to_string(),
+            2.0 * v.clamp(0.0, 1.0) * female,
+        );
     }
     mix
 }
