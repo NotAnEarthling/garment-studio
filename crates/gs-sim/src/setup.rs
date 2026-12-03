@@ -33,8 +33,8 @@ pub struct SimSetup {
     pub particles: Vec<[f32; 4]>,
     /// inverse Masse je Punkt ohne Pins und Einfrieren (zum Lösen eines Pins)
     pub free_inv_mass: Vec<f32>,
-    /// Stoffdicke (m) und Reibung je Punkt
-    pub contact: Vec<[f32; 2]>,
+    /// Stoffdicke (m), Reibung, zusätzlicher Abstand zur Figur (m) und Lage je Punkt
+    pub contact: Vec<[f32; 4]>,
     /// Punktpaare je Bedingung
     pub pairs: Vec<[u32; 2]>,
     /// Ruhelänge, Nachgiebigkeit, Art, Raffung (Anteil, um den die Ruhelänge
@@ -78,6 +78,8 @@ struct Raw {
     rest: f32,
     compliance: f32,
     kind: ConstraintKind,
+    /// kleinste Länge einer Naht nach dem Nähen (m)
+    min: f32,
 }
 
 /// Greedy-Färbung: kleinste Farbe, die keiner der beiden Punkte schon trägt.
@@ -248,6 +250,44 @@ pub fn folded_distance(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], angle
         .sqrt()
 }
 
+/// Gewicht von Knöpfen und Reißverschlüssen auf die Stoffpunkte darunter (kg).
+fn add_trim_mass(project: &Project, mesh: &GarmentMesh, mass: &mut [f64]) {
+    let r = &mesh.rest2d;
+    for b in &project.trims.buttons {
+        let Some(info) = mesh.piece(&b.piece_id) else {
+            continue;
+        };
+        let radius = b.diameter / 2.0;
+        let mut under: Vec<usize> = (info.vertex_start..info.vertex_start + info.vertex_count)
+            .filter(|&v| (r[v][0] - b.at[0]).hypot(r[v][1] - b.at[1]) <= radius)
+            .collect();
+        if under.is_empty() {
+            under.extend(mesh.nearest_vertex(&b.piece_id, b.at).map(|v| v as usize));
+        }
+        for &v in &under {
+            mass[v] += b.weight / 1000.0 / under.len() as f64;
+        }
+    }
+    for z in &project.trims.zippers {
+        for side in z.sides() {
+            let Some(pc) = project.piece(&side.piece_id) else {
+                continue;
+            };
+            let poly = gs_model::trims::side_polyline(pc, side, pc.resolution.max(2.0));
+            let len: f64 = poly
+                .windows(2)
+                .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                .sum();
+            let kg = z.weight / 1000.0 * len / 1000.0 / 2.0 / poly.len() as f64;
+            for p in &poly {
+                if let Some(v) = mesh.nearest_vertex(&side.piece_id, *p) {
+                    mass[v as usize] += kg;
+                }
+            }
+        }
+    }
+}
+
 /// Faltlinien halten ihren Winkel deutlich steifer als normaler Stoff
 /// (Faktor auf die Nachgiebigkeit).
 const FOLD_STIFFNESS: f64 = 0.02;
@@ -282,6 +322,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             mass[v as usize] += kg;
         }
     }
+    add_trim_mass(project, mesh, &mut mass);
     let free_inv_mass: Vec<f32> = mass
         .iter()
         .map(|&m| if m > 0.0 { (1.0 / m) as f32 } else { 0.0 })
@@ -292,10 +333,14 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
     for v in fixed_vertices(project, mesh) {
         particles[v as usize][3] = 0.0;
     }
-    let contact: Vec<[f32; 2]> = (0..n)
+    let contact: Vec<[f32; 4]> = (0..n)
         .map(|i| {
-            let f = &fabric_of[mesh.piece_of[i] as usize];
-            [(f.thickness / 1000.0) as f32, f.friction as f32]
+            let pi = mesh.piece_of[i] as usize;
+            let f = &fabric_of[pi];
+            let t = (f.thickness / 1000.0) as f32;
+            // höhere Lagen halten mehr Abstand zur Figur und liegen so außen
+            let layer = project.pieces[pi].layer as f32 * t;
+            [t, f.friction as f32, layer, project.pieces[pi].layer as f32]
         })
         .collect();
 
@@ -364,6 +409,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             rest: len_m as f32,
             compliance: (1.0 / k_edge.max(1e-9)) as f32,
             kind: ConstraintKind::Stretch,
+            min: 0.0,
         });
         let [c, d] = opp[..] else { continue };
         if let Some(&angle) = folds.get(&(*i, *j)) {
@@ -382,6 +428,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
                 rest: rest as f32,
                 compliance: (FOLD_STIFFNESS * edge_area[k] / (3.0 * b * 1e3)) as f32,
                 kind: ConstraintKind::Bend,
+                min: 0.0,
             });
             continue;
         }
@@ -406,20 +453,27 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             ],
         ));
     }
-    for [i, j] in &mesh.seam_pairs {
+    for ([i, j], &si) in mesh.seam_pairs.iter().zip(&mesh.seam_of_pair) {
         let d = initial[*i as usize].distance(initial[*j as usize]);
+        // Knopf und Knopfloch: zwei Lagen, die übereinander liegen bleiben
+        let min = if si == gs_mesh::BUTTON_PAIR {
+            contact[*i as usize][0].max(contact[*j as usize][0]) * 1.2
+        } else {
+            0.0
+        };
         list.push(Raw {
             i: *i,
             j: *j,
             rest: d,
             compliance: 0.0,
             kind: ConstraintKind::Seam,
+            min,
         });
     }
 
     let (sorted, color_offsets) = color_constraints(&list, |c| (c.i, c.j), n);
     let (hinges_sorted, hinge_color_offsets) = color_hinges(&hinge_list, |h| h.0, n);
-    let (weld_members, weld_offsets) = weld_groups(&mesh.seam_pairs, n);
+    let (weld_members, weld_offsets) = weld_groups(&mesh.weld_pairs(), n);
     let self_thickness_max = contact.iter().map(|c| c[0]).fold(0.0, f32::max);
     let self_col = if project.sim.self_collision {
         self_setup(
@@ -440,7 +494,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         pairs: sorted.iter().map(|c| [c.i, c.j]).collect(),
         params: sorted
             .iter()
-            .map(|c| [c.rest, c.compliance, c.kind as u32 as f32, 0.0])
+            .map(|c| [c.rest, c.compliance, c.kind as u32 as f32, c.min])
             .collect(),
         color_offsets,
         triangles: mesh.triangles.clone(),

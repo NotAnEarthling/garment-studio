@@ -14,6 +14,18 @@ pub struct GlbMesh {
     pub weights: Option<Vec<[f32; 4]>>,
     pub color: [f32; 4],
     pub bones: Option<Vec<Bone>>,
+    /// Zubehör (Knöpfe, Stiche, Reißverschluss) als zweite Primitive mit Punktfarben
+    pub trims: Option<GlbTrims>,
+}
+
+pub struct GlbTrims {
+    pub positions: Vec<Vec3>,
+    pub normals: Vec<Vec3>,
+    /// linear, RGBA
+    pub colors: Vec<[f32; 4]>,
+    pub indices: Vec<u32>,
+    pub joints: Option<Vec<[u16; 4]>>,
+    pub weights: Option<Vec<[f32; 4]>>,
 }
 
 const ARRAY_BUFFER: u32 = 34962;
@@ -142,6 +154,75 @@ pub fn write_glb(mesh: &GlbMesh) -> Vec<u8> {
         Some((vec![imin as f64], vec![imax as f64])),
     );
 
+    let mut primitives =
+        vec![json!({ "attributes": attributes, "indices": indices, "material": 0, "mode": 4 })];
+    if let Some(t) = mesh.trims.as_ref().filter(|t| !t.indices.is_empty()) {
+        let m = t.positions.len();
+        let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        for p in &t.positions {
+            lo = lo.min(*p);
+            hi = hi.max(*p);
+        }
+        let mut a = Map::new();
+        let pos = b.accessor(
+            &f32_bytes(t.positions.iter().flat_map(|p| p.to_array())),
+            m,
+            FLOAT,
+            "VEC3",
+            Some(ARRAY_BUFFER),
+            Some((
+                lo.to_array().map(f64::from).to_vec(),
+                hi.to_array().map(f64::from).to_vec(),
+            )),
+        );
+        a.insert("POSITION".into(), json!(pos));
+        let nor = b.accessor(
+            &f32_bytes(t.normals.iter().flat_map(|p| p.to_array())),
+            m,
+            FLOAT,
+            "VEC3",
+            Some(ARRAY_BUFFER),
+            None,
+        );
+        a.insert("NORMAL".into(), json!(nor));
+        let col = b.accessor(
+            &f32_bytes(t.colors.iter().flatten().copied()),
+            m,
+            FLOAT,
+            "VEC4",
+            Some(ARRAY_BUFFER),
+            None,
+        );
+        a.insert("COLOR_0".into(), json!(col));
+        if let (Some(_), Some(j), Some(w)) = (skinned, &t.joints, &t.weights) {
+            let jb: Vec<u8> = j.iter().flatten().flat_map(|x| x.to_le_bytes()).collect();
+            let ja = b.accessor(&jb, m, UNSIGNED_SHORT, "VEC4", Some(ARRAY_BUFFER), None);
+            let wa = b.accessor(
+                &f32_bytes(w.iter().flatten().copied()),
+                m,
+                FLOAT,
+                "VEC4",
+                Some(ARRAY_BUFFER),
+                None,
+            );
+            a.insert("JOINTS_0".into(), json!(ja));
+            a.insert("WEIGHTS_0".into(), json!(wa));
+        }
+        let ib: Vec<u8> = t.indices.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let idx = b.accessor(
+            &ib,
+            t.indices.len(),
+            UNSIGNED_INT,
+            "SCALAR",
+            Some(ELEMENT_ARRAY_BUFFER),
+            Some((
+                vec![*t.indices.iter().min().unwrap() as f64],
+                vec![*t.indices.iter().max().unwrap() as f64],
+            )),
+        );
+        primitives.push(json!({ "attributes": a, "indices": idx, "material": 1, "mode": 4 }));
+    }
+
     let mut nodes = vec![json!({ "name": mesh.name, "mesh": 0 })];
     let mut scene_nodes = vec![0usize];
     let mut skins = None;
@@ -195,11 +276,15 @@ pub fn write_glb(mesh: &GlbMesh) -> Vec<u8> {
         "scene": 0,
         "scenes": [{ "name": "Szene", "nodes": scene_nodes }],
         "nodes": nodes,
-        "meshes": [{ "name": mesh.name, "primitives": [{ "attributes": attributes, "indices": indices, "material": 0, "mode": 4 }] }],
+        "meshes": [{ "name": mesh.name, "primitives": primitives }],
         "materials": [{
             "name": format!("{} Stoff", mesh.name),
             "doubleSided": true,
             "pbrMetallicRoughness": { "baseColorFactor": mesh.color, "metallicFactor": 0.0, "roughnessFactor": 0.9 }
+        }, {
+            "name": format!("{} Zubehör", mesh.name),
+            "doubleSided": true,
+            "pbrMetallicRoughness": { "baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.5 }
         }],
         "accessors": b.accessors,
         "bufferViews": b.views,

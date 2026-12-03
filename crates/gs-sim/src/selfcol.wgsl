@@ -4,7 +4,8 @@ struct SelfGlobals {
   count: u32,
   tris: u32,
   mask: u32,
-  _pad0: u32,
+  // 1 = nur Punkte und Dreiecke verschiedener Lagen (während des Nähens)
+  layersOnly: u32,
   cell: f32,
   skip2: f32,
   margin: f32,
@@ -18,7 +19,7 @@ const SLOTS: u32 = 16u;
 @group(0) @binding(2) var<storage, read> P: array<vec4f>;
 @group(0) @binding(3) var<storage, read> tris: array<vec4u>;
 @group(0) @binding(4) var<storage, read> info: array<vec4f>;
-@group(0) @binding(5) var<storage, read> contact: array<vec2f>;
+@group(0) @binding(5) var<storage, read> contact: array<vec4f>;
 @group(0) @binding(6) var<storage, read_write> cellCount: array<atomic<u32>>;
 @group(0) @binding(7) var<storage, read_write> slots: array<u32>;
 @group(0) @binding(8) var<storage, read_write> Y: array<vec4f>;
@@ -79,6 +80,8 @@ fn triPush(i: u32, xi: vec3f, pi: vec3f, wi: f32, t: u32) -> vec4f {
     }
   }
   let ct = contact[i];
+  let triLayer = contact[tri.x].w;
+  if (SG.layersOnly != 0u && triLayer == ct.w) { return vec4f(0.0); }
   let thick = ct.x;
   let A = X[tri.x]; let B = X[tri.y]; let C = X[tri.z];
   let a = A.xyz; let b = B.xyz; let c = C.xyz;
@@ -93,7 +96,10 @@ fn triPush(i: u32, xi: vec3f, pi: vec3f, wi: f32, t: u32) -> vec4f {
   let pa = P[tri.x].xyz; let pb = P[tri.y].xyz; let pc = P[tri.z].xyz;
   let dp = dot(pi - pa, cross(pb - pa, pc - pa));
   var side = 1.0;
-  if (abs(dp) > 1e-12) { side = sign(dp); } else if (d != 0.0) { side = sign(d); }
+  if (triLayer != ct.w) {
+    // verschiedene Lagen: die höhere liegt außen (Dreiecksnormale zeigt nach außen)
+    side = select(-1.0, 1.0, ct.w > triLayer);
+  } else if (abs(dp) > 1e-12) { side = sign(dp); } else if (d != 0.0) { side = sign(d); }
   let depth = thick - side * d;
   if (depth <= 0.0) { return vec4f(0.0); }
   let wt = (A.w + B.w + C.w) / 3.0;

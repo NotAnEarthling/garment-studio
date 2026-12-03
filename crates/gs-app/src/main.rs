@@ -10,6 +10,7 @@ mod grading_panel;
 mod pattern_panel;
 mod pattern_view;
 mod sim;
+mod trims_panel;
 mod view3d;
 
 fn main() -> eframe::Result {

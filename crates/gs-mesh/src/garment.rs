@@ -39,7 +39,9 @@ pub struct GarmentMesh {
     pub pieces: Vec<PieceMeshInfo>,
     /// Punktpaare, die durch Nähte verbunden werden (globale Indizes)
     pub seam_pairs: Vec<[u32; 2]>,
-    /// Index der Naht im Projekt je Paar
+    /// Index der Naht im Projekt je Paar. Reißverschlüsse folgen den Nähten
+    /// (`seams.len() + k` für Reißverschluss k), zugeknöpfte Knöpfe haben
+    /// [`BUTTON_PAIR`].
     pub seam_of_pair: Vec<usize>,
     /// Netzkanten auf Innenlinien
     pub fold_edges: Vec<FoldEdge>,
@@ -48,6 +50,17 @@ pub struct GarmentMesh {
 impl GarmentMesh {
     pub fn vertex_count(&self) -> usize {
         self.rest2d.len()
+    }
+
+    /// Nahtpaare, die nach dem Nähen verschweißt werden (ohne Knopf und Knopfloch,
+    /// die als zwei Lagen übereinander bleiben).
+    pub fn weld_pairs(&self) -> Vec<[u32; 2]> {
+        self.seam_pairs
+            .iter()
+            .zip(&self.seam_of_pair)
+            .filter(|(_, s)| **s != BUTTON_PAIR)
+            .map(|(p, _)| *p)
+            .collect()
     }
 
     /// Netzinfo eines Teils, falls es vernetzt wurde.
@@ -68,6 +81,27 @@ impl GarmentMesh {
             })
             .map(|i| i as u32)
     }
+}
+
+/// Kennzeichen eines Paars aus Knopf und Knopfloch in `seam_of_pair`.
+pub const BUTTON_PAIR: usize = usize::MAX;
+
+/// Projekt, in dem jeder Reißverschluss als zusätzliche Naht über seine ganze
+/// Länge steht (beide Seiten bekommen so gleich viele Randpunkte).
+fn with_zipper_seams(project: &Project) -> std::borrow::Cow<'_, Project> {
+    if project.trims.zippers.is_empty() {
+        return std::borrow::Cow::Borrowed(project);
+    }
+    let mut p = project.clone();
+    for z in &project.trims.zippers {
+        p.seams.push(gs_model::Seam {
+            id: format!("zipper:{}", z.id),
+            a: vec![z.a.clone()],
+            b: vec![z.b.clone()],
+            direction: z.direction,
+        });
+    }
+    std::borrow::Cow::Owned(p)
 }
 
 /// Schlüssel eines Nahtabschnitts: (Naht, Seite b?, Abschnitt)
@@ -220,6 +254,10 @@ fn nearest(list: &[(f64, u32)], t: f64) -> Option<u32> {
 }
 
 pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
+    let original = project;
+    let zipper_base = project.seams.len();
+    let extended = with_zipper_seams(project);
+    let project: &Project = &extended;
     let active = |id: &str| project.piece(id).is_some_and(|p| p.state.takes_part());
     let tables: HashMap<&str, Vec<EdgeTable>> = project
         .pieces
@@ -386,23 +424,42 @@ pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
         if a.is_empty() || b.is_empty() {
             continue;
         }
-        let mut pairs: Vec<[u32; 2]> = Vec::new();
+        let mut pairs: Vec<([u32; 2], f64)> = Vec::new();
         for &(t, v) in &a {
             if let Some(w) = nearest(&b, t) {
-                pairs.push([v, w]);
+                pairs.push(([v, w], t));
             }
         }
         for &(t, w) in &b {
             if let Some(v) = nearest(&a, t) {
-                pairs.push([v, w]);
+                pairs.push(([v, w], t));
             }
         }
+        // Reißverschluss: nur der geschlossene Teil verbindet
+        let closed = (si >= zipper_base).then(|| original.trims.zippers[si - zipper_base].closed);
         let mut seen = std::collections::HashSet::new();
-        for p in pairs {
+        for (p, t) in pairs {
+            if closed.is_some_and(|c| c <= 0.0 || t > c + 1e-9) {
+                continue;
+            }
             if p[0] != p[1] && seen.insert(p) {
                 mesh.seam_pairs.push(p);
                 mesh.seam_of_pair.push(si);
             }
+        }
+    }
+    // Zugeknöpft: Knopf und Mitte des Knopflochs werden verbunden
+    for h in &original.trims.buttonholes {
+        let Some(b) = h.button.as_ref().and_then(|b| original.trims.button(b)) else {
+            continue;
+        };
+        if let (Some(v), Some(w)) = (
+            mesh.nearest_vertex(&b.piece_id, b.at),
+            mesh.nearest_vertex(&h.piece_id, h.at),
+        ) && v != w
+        {
+            mesh.seam_pairs.push([v, w]);
+            mesh.seam_of_pair.push(BUTTON_PAIR);
         }
     }
     mesh

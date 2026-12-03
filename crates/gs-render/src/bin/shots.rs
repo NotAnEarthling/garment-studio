@@ -119,6 +119,7 @@ fn drape_shots(dir: &str, frames: usize) {
                 avatar: Some(&stand_gpu),
                 prop: None,
                 cloth: Some(&cloth),
+                trims: None,
                 show_avatar: true,
             },
         );
@@ -202,6 +203,7 @@ fn refit_shots(dir: &str, frames: usize) {
                     avatar: Some(&a),
                     prop: None,
                     cloth: Some(&cloth),
+                    trims: None,
                     show_avatar: true,
                 },
             )
@@ -290,6 +292,7 @@ fn prop_preview(dir: &str) {
                         avatar: Some(&a),
                         prop: Some(&pg),
                         cloth: None,
+                        trims: None,
                         show_avatar: true,
                     },
                 );
@@ -405,6 +408,7 @@ fn prop_cloth_shots(dir: &str, frames: usize) {
                     avatar: Some(&a),
                     prop: pg.as_ref(),
                     cloth: Some(&cloth),
+                    trims: None,
                     show_avatar: true,
                 },
             );
@@ -484,6 +488,7 @@ fn size_shots(dir: &str, frames: usize) {
                     avatar: Some(&a),
                     prop: None,
                     cloth: Some(&cloth),
+                    trims: None,
                     show_avatar: true,
                 },
             );
@@ -607,6 +612,7 @@ fn poke_shots(dir: &str, frames: usize) {
                         avatar: Some(&gpu_avatar),
                         prop: None,
                         cloth: Some(&cloth),
+                        trims: None,
                         show_avatar: true,
                     },
                 );
@@ -702,6 +708,7 @@ fn finishing_shots(dir: &str, frames: usize) {
                     avatar: Some(&avatar_gpu),
                     prop: None,
                     cloth: Some(&cloth),
+                    trims: None,
                     show_avatar: true,
                 },
             );
@@ -772,6 +779,7 @@ fn finishing_shots(dir: &str, frames: usize) {
                 avatar: Some(&stand_gpu),
                 prop: None,
                 cloth: Some(&cloth),
+                trims: None,
                 show_avatar: true,
             },
         );
@@ -783,6 +791,126 @@ fn finishing_shots(dir: &str, frames: usize) {
     let path = format!("{dir}/verarbeitung-einlage.png");
     row.unwrap().save(&path).unwrap();
     println!("{path}");
+}
+
+/// Zubehör: Hemd mit Knopfleiste, Jacke mit Reißverschluss (zu und halb offen),
+/// Rock mit seitlichem Reißverschluss. Je Gesamtansicht und Nahaufnahme
+/// (`zubehoer-*.png`). Rechnet auf der CPU (im Container schneller als lavapipe).
+fn trim_shots(dir: &str, frames: usize, only: Option<&str>) {
+    use gs_model::presets::{jacket_project, shirt_project, skirt_zipper_project};
+    let ctx = GpuContext::new_headless().expect("GPU oder Software-Vulkan nötig");
+    let renderer = Renderer::new(&ctx.device);
+    let avatar = build_human(&HumanParams::preset(Figure::Woman)).avatar;
+    let sdf = Sdf::for_avatar(&avatar);
+    let avatar_gpu = AvatarGpu::new(&ctx.device, &avatar);
+    let base = OrbitCamera::default();
+    let cam = |target: Vec3, yaw: f32, pitch: f32, distance: f32| OrbitCamera {
+        target,
+        yaw,
+        pitch,
+        distance,
+        ..base
+    };
+    let mut half_open = jacket_project();
+    half_open.trims.zippers[0].closed = 0.45;
+    half_open.name = "Jacke halb offen".into();
+    let cases: Vec<(&str, gs_model::Project, Vec<OrbitCamera>)> = vec![
+        (
+            "hemd",
+            shirt_project(),
+            vec![
+                cam(Vec3::new(0.0, 1.0, 0.0), 0.35, 0.08, 2.2),
+                cam(Vec3::new(0.0, 1.12, 0.1), 0.25, 0.1, 0.55),
+            ],
+        ),
+        (
+            "jacke",
+            jacket_project(),
+            vec![
+                cam(Vec3::new(0.0, 1.0, 0.0), 0.35, 0.08, 2.2),
+                cam(Vec3::new(0.0, 1.2, 0.1), 0.3, 0.15, 0.45),
+            ],
+        ),
+        (
+            "jacke-offen",
+            half_open,
+            vec![
+                cam(Vec3::new(0.0, 1.0, 0.0), 0.35, 0.08, 2.2),
+                cam(Vec3::new(0.0, 1.05, 0.1), 0.3, 0.1, 0.55),
+            ],
+        ),
+        (
+            "rock",
+            skirt_zipper_project(),
+            vec![
+                cam(Vec3::new(0.0, 0.75, 0.0), -0.9, 0.08, 2.2),
+                cam(Vec3::new(-0.15, 0.92, 0.0), -1.45, 0.1, 0.5),
+            ],
+        ),
+    ];
+    for (name, project, cams) in cases {
+        if only.is_some_and(|o| o != name) {
+            continue;
+        }
+        let prep = prepare_simulation(&project, &avatar);
+        let colors: Vec<[u8; 4]> = prep
+            .mesh
+            .piece_of
+            .iter()
+            .map(|&p| piece_color(p as usize))
+            .collect();
+        let mut solver = CpuSolver::new(prep.setup.clone(), sdf.clone());
+        let t0 = Instant::now();
+        solver.step(frames, 1.0 / 60.0);
+        let m = metrics(&prep.setup, &solver.positions(), &sdf);
+        println!(
+            "{name}: {frames} Bilder in {:.0} s; Naht mittel {:.2} mm; Dehnung mittel {:.2} %, max {:.0} %; in der Figur {}",
+            t0.elapsed().as_secs_f64(),
+            m.seam_mean * 1000.0,
+            m.strain_mean * 100.0,
+            m.strain_max * 100.0,
+            m.inside
+        );
+        let cloth = ClothGpu::new(
+            &renderer,
+            &ctx.device,
+            None,
+            prep.setup.count,
+            &prep.mesh.triangles,
+            &prep.mesh.seam_pairs,
+            &colors,
+        );
+        cloth.upload(&ctx.queue, solver.x());
+        let trim_mesh = gs_mesh::build_trim_mesh(&project, &prep.mesh);
+        let trims = TrimGpu::new(&renderer, &ctx.device, &cloth, &trim_mesh);
+        println!(
+            "  Zubehör: {} Punkte, {} Dreiecke",
+            trim_mesh.vertices.len(),
+            trim_mesh.indices.len() / 3
+        );
+        let mut row: Option<RgbaImage> = None;
+        for c in &cams {
+            let img = renderer.capture(
+                &ctx,
+                SIZE,
+                c,
+                &Scene {
+                    avatar: Some(&avatar_gpu),
+                    prop: None,
+                    cloth: Some(&cloth),
+                    trims: Some(&trims),
+                    show_avatar: true,
+                },
+            );
+            row = Some(match row {
+                None => img,
+                Some(r) => side_by_side(&r, &img),
+            });
+        }
+        let path = format!("{dir}/zubehoer-{name}.png");
+        row.unwrap().save(&path).unwrap();
+        println!("{path}");
+    }
 }
 
 fn main() {
@@ -801,6 +929,14 @@ fn main() {
             .and_then(|s| s.parse().ok())
             .unwrap_or(120);
         refit_shots(&dir, frames);
+        return;
+    }
+    if which == "zubehoer" {
+        let frames = std::env::args()
+            .nth(3)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(150);
+        trim_shots(&dir, frames, std::env::args().nth(4).as_deref());
         return;
     }
     if which == "verarbeitung" {
@@ -918,6 +1054,7 @@ fn main() {
                     avatar: Some(&avatar_gpu),
                     prop: None,
                     cloth: Some(cloth),
+                    trims: None,
                     show_avatar: true,
                 },
             )

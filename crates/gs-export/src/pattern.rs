@@ -141,6 +141,16 @@ fn notch_spots(project: &Project, piece_id: &str) -> Vec<(usize, f64)> {
             }
         }
     }
+    // Anfang und Ende eines Reißverschlusses
+    for z in &project.trims.zippers {
+        for s in z.sides().into_iter().filter(|s| s.piece_id == piece_id) {
+            for f in [s.from, s.to] {
+                if f > 0.02 && f < 0.98 {
+                    out.push((s.edge, f));
+                }
+            }
+        }
+    }
     out.sort_by(|a, b| a.partial_cmp(b).unwrap());
     out.dedup_by(|a, b| a.0 == b.0 && (a.1 - b.1).abs() < 0.01);
     out
@@ -192,17 +202,43 @@ fn draw_size(
         .filter(|(e, _)| *e < pc.outline.len())
         .map(|(e, f)| notch(pc, e, f, has_allowance))
         .collect();
+    // Zubehör als Markierung: Steppnähte und Knopflöcher als Linien, Knöpfe als Kreis
+    let mut internal_lines: Vec<Vec<P2>> =
+        pc.internal_lines.iter().map(|l| l.points.clone()).collect();
+    let mut shapes: Vec<(Vec<P2>, bool)> = pc
+        .internal_shapes
+        .iter()
+        .map(|s| (outline_polygon(&s.outline, 16), s.hole))
+        .collect();
+    let t = &project.trims;
+    for s in t.topstitches.iter().filter(|s| s.side.piece_id == pc.id) {
+        internal_lines.extend(gs_model::trims::topstitch_rows(pc, s));
+    }
+    for h in t.buttonholes.iter().filter(|h| h.piece_id == pc.id) {
+        let a = h.angle.to_radians();
+        let d = [a.cos() * h.length / 2.0, a.sin() * h.length / 2.0];
+        internal_lines.push(vec![
+            [h.at[0] - d[0], h.at[1] - d[1]],
+            [h.at[0] + d[0], h.at[1] + d[1]],
+        ]);
+    }
+    for b in t.buttons.iter().filter(|b| b.piece_id == pc.id) {
+        let r = b.diameter / 2.0;
+        let circle = (0..24)
+            .map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / 24.0;
+                [b.at[0] + r * a.cos(), b.at[1] + r * a.sin()]
+            })
+            .collect();
+        shapes.push((circle, false));
+    }
     DrawnSize {
         size,
         color,
         cut,
         sew: if has_allowance { sew } else { vec![] },
-        internal_lines: pc.internal_lines.iter().map(|l| l.points.clone()).collect(),
-        shapes: pc
-            .internal_shapes
-            .iter()
-            .map(|s| (outline_polygon(&s.outline, 16), s.hole))
-            .collect(),
+        internal_lines,
+        shapes,
         notches,
     }
 }
