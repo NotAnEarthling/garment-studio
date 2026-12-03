@@ -10,9 +10,7 @@
 
 use crate::GarmentMesh;
 use gs_model::geometry::P2;
-use gs_model::trims::{
-    ButtonStyle, Rgb, inward, side_polyline, stitches, topstitch_rows,
-};
+use gs_model::trims::{ButtonStyle, Rgb, inward, side_polyline, stitches, topstitch_rows};
 use gs_model::{Button, Buttonhole, Piece, Project, Zipper};
 
 /// Stelle im Stoffnetz: Dreieck, baryzentrische Gewichte und deren Ableitung
@@ -317,7 +315,10 @@ impl Builder<'_> {
             for j in 0..SEG {
                 let th = std::f64::consts::PI * j as f64 / (SEG - 1) as f64;
                 let (sn, cs) = th.sin_cos();
-                let off = [side[0] * cs * wid / 2.0 * scale, side[1] * cs * wid / 2.0 * scale];
+                let off = [
+                    side[0] * cs * wid / 2.0 * scale,
+                    side[1] * cs * wid / 2.0 * scale,
+                ];
                 let pos = [
                     a[0] + d[0] * s + off[0],
                     a[1] + d[1] * s + off[1],
@@ -409,7 +410,8 @@ const LIFT: f64 = 0.25;
 
 fn add_topstitches(out: &mut TrimMesh, project: &Project, locs: &Locators) {
     for t in &project.trims.topstitches {
-        let (Some(piece), Some(l)) = (project.piece(&t.side.piece_id), locs.get(&t.side.piece_id)) else {
+        let (Some(piece), Some(l)) = (project.piece(&t.side.piece_id), locs.get(&t.side.piece_id))
+        else {
             continue;
         };
         for row in topstitch_rows(piece, t) {
@@ -530,7 +532,10 @@ fn add_buttonhole(out: &mut TrimMesh, h: &Buttonhole, anchor: Anchor) {
     }
     // Riegel an den Enden
     for s in [-1.0, 1.0] {
-        let c = [dir[0] * s * (len / 2.0 - 0.6), dir[1] * s * (len / 2.0 - 0.6)];
+        let c = [
+            dir[0] * s * (len / 2.0 - 0.6),
+            dir[1] * s * (len / 2.0 - 0.6),
+        ];
         bld.block(c, dir, 1.3, 4.2, LIFT, LIFT + 0.75);
     }
 }
@@ -547,9 +552,19 @@ fn side_frame(poly: &[P2], reversed: bool, t: f64) -> (P2, P2, P2) {
     for (k, w) in poly.windows(2).enumerate() {
         let l = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
         if acc + l >= target || k == poly.len() - 2 {
-            let f = if l > 0.0 { ((target - acc) / l).clamp(0.0, 1.0) } else { 0.0 };
-            let p = [w[0][0] + (w[1][0] - w[0][0]) * f, w[0][1] + (w[1][1] - w[0][1]) * f];
-            let d = [(w[1][0] - w[0][0]) / l.max(1e-12), (w[1][1] - w[0][1]) / l.max(1e-12)];
+            let f = if l > 0.0 {
+                ((target - acc) / l).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let p = [
+                w[0][0] + (w[1][0] - w[0][0]) * f,
+                w[0][1] + (w[1][1] - w[0][1]) * f,
+            ];
+            let d = [
+                (w[1][0] - w[0][0]) / l.max(1e-12),
+                (w[1][1] - w[0][1]) / l.max(1e-12),
+            ];
             let n = inward(poly, k, reversed);
             return (p, d, [-n[0], -n[1]]);
         }
@@ -585,7 +600,11 @@ fn add_zipper(out: &mut TrimMesh, project: &Project, z: &Zipper, locs: &Locators
     let tape = rgba(z.tape_color);
     let lens: Vec<f64> = sides
         .iter()
-        .map(|s| s.2.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum())
+        .map(|s| {
+            s.2.windows(2)
+                .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                .sum()
+        })
         .collect();
     let len = lens[0].min(lens[1]).max(1.0);
     let n = (len / pitch).floor().max(1.0) as usize;
@@ -630,7 +649,11 @@ fn add_zipper(out: &mut TrimMesh, project: &Project, z: &Zipper, locs: &Locators
         metal: true,
     };
     // Schieber sitzt mittig über der Kette (auf der Seite a um eine halbe Breite außen)
-    let c = if closed >= 1.0 - 1e-6 { [0.0, 0.0] } else { [o[0] * w * 0.2, o[1] * w * 0.2] };
+    let c = if closed >= 1.0 - 1e-6 {
+        [0.0, 0.0]
+    } else {
+        [o[0] * w * 0.2, o[1] * w * 0.2]
+    };
     let back = [c[0] - d[0] * w * 0.9, c[1] - d[1] * w * 0.9];
     bld.block(back, d, w * 2.6, w * 1.5, LIFT + 0.5, LIFT + 3.0);
     // Lasche hängt in Richtung des geschlossenen Teils

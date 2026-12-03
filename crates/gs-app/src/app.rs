@@ -6,7 +6,8 @@ use gs_avatar::props::{Prop, scene_sdf};
 use gs_avatar::{AvatarData, Sdf, build_mannequin, load_avatar_glb};
 use gs_export::{ExportOptions, export_garment_glb};
 use gs_model::presets::{
-    empty_project, rectangle_piece, skirt_project, tshirt_graded, tshirt_project,
+    empty_project, jacket_project, rectangle_piece, shirt_project, skirt_project,
+    skirt_zipper_project, tshirt_graded, tshirt_project,
 };
 use gs_model::{
     AvatarSource, Command, Fabric, History, PieceState, PlacementSlot, Project, SeamDirection,
@@ -31,10 +32,14 @@ pub enum Tool {
     Shape,
     Grab,
     Pin,
+    Topstitch,
+    Button,
+    Buttonhole,
+    Zipper,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 12] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 16] = [
         (Tool::Select, "Auswählen", "V"),
         (Tool::Draw, "Polygon", "P"),
         (Tool::Rect, "Rechteck", "R"),
@@ -47,6 +52,10 @@ impl Tool {
         (Tool::Shape, "Innenform", "O"),
         (Tool::Grab, "Stoff ziehen", "G"),
         (Tool::Pin, "Pin", "K"),
+        (Tool::Topstitch, "Steppnaht", "T"),
+        (Tool::Button, "Knopf", "B"),
+        (Tool::Buttonhole, "Knopfloch", "H"),
+        (Tool::Zipper, "Reißverschluss", "Z"),
     ];
 
     /// Kurzhilfe für die Statuszeile beim Wechsel auf das Werkzeug.
@@ -72,6 +81,14 @@ impl Tool {
             Tool::Shape => "In ein Teil klicken und die Form Punkt für Punkt setzen.",
             Tool::Grab => "Stoff im 3D-Fenster ziehen.",
             Tool::Pin => "Im 3D-Fenster auf den Stoff klicken, um ihn festzustecken.",
+            Tool::Topstitch => {
+                "Kante anklicken oder Abschnitt ziehen; Umschalt+Klick steppt das Teil rundum."
+            }
+            Tool::Button => "In ein Teil klicken, um einen Knopf zu setzen.",
+            Tool::Buttonhole => {
+                "In ein Teil klicken. Liegt dort ein Knopf eines anderen Teils, wird zugeknöpft."
+            }
+            Tool::Zipper => "Erste Kante anklicken (oder Abschnitt ziehen), dann die Gegenkante.",
         }
     }
 }
@@ -81,6 +98,8 @@ pub struct GarmentApp {
     pub tool: Tool,
     pub selected_piece: Option<String>,
     pub selected_point: Option<usize>,
+    /// Gewähltes Zubehör (Knopf, Knopfloch, Steppnaht, Reißverschluss)
+    pub selected_trim: Option<String>,
     pub status: String,
     pub ctx: GpuContext,
     pub renderer: Arc<Renderer>,
@@ -130,6 +149,7 @@ impl GarmentApp {
             tool: Tool::Select,
             selected_piece: None,
             selected_point: None,
+            selected_trim: None,
             status: format!("Bereit. Grafik: {}", ctx.adapter_name),
             ctx,
             renderer,
@@ -453,7 +473,10 @@ impl GarmentApp {
             s.running = !s.running;
         }
         if ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) {
-            if let (Some(id), Some(pt)) = (self.selected_piece.clone(), self.selected_point) {
+            if let Some(id) = self.selected_trim.take() {
+                self.run(Command::RemoveTrim(id));
+            } else if let (Some(id), Some(pt)) = (self.selected_piece.clone(), self.selected_point)
+            {
                 if self.run(Command::DeletePoint { id, index: pt }) {
                     self.selected_point = None;
                 }
@@ -491,6 +514,18 @@ impl GarmentApp {
                     self.history.replace(skirt_project());
                     self.reset_sim();
                     self.file_path = None;
+                }
+                for (label, make) in [
+                    ("Hemd mit Knopfleiste", shirt_project as fn() -> Project),
+                    ("Jacke mit Reißverschluss", jacket_project),
+                    ("Rock mit Reißverschluss", skirt_zipper_project),
+                ] {
+                    if ui.button(label).clicked() {
+                        self.history.replace(make());
+                        self.reset_sim();
+                        self.file_path = None;
+                        self.selected_trim = None;
+                    }
                 }
                 ui.separator();
                 if ui.button("Öffnen …   Strg+O").clicked() {
@@ -775,6 +810,18 @@ impl GarmentApp {
                     state,
                 });
             }
+            let mut layer = pc.layer;
+            ui.add(egui::Slider::new(&mut layer, 0..=4).text("Lage"))
+                .on_hover_text(
+                    "Teile mit höherer Lage liegen außen, etwa die Leiste mit den Knopflöchern \
+                     oder eine Jacke über dem Hemd.",
+                );
+            if layer != pc.layer && !ui.ctx().egui_is_using_pointer() {
+                self.run(Command::SetLayer {
+                    id: pc.id.clone(),
+                    layer,
+                });
+            }
             let mut res = pc.resolution;
             if ui
                 .add(
@@ -945,6 +992,8 @@ impl GarmentApp {
                     });
                 }
             });
+        ui.separator();
+        self.trims_panel(ui, &project);
         ui.separator();
         ui.heading("Simulation");
         let mut sim = project.sim.clone();

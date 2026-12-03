@@ -3,8 +3,10 @@
 //! Ellipse, Kurve, Abnäher, Maßband, Griffe, Fadenlauf) stehen in [`tools`].
 
 mod tools;
+mod trims;
 
 pub use tools::fmt_len;
+pub use trims::{trim_label, trim_piece};
 
 use crate::app::{GarmentApp, Tool};
 use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Vec2};
@@ -53,6 +55,10 @@ enum Drag {
         start_sheet: P2,
         start_world: P2,
     },
+    /// Knopf oder Knopfloch verschieben
+    Trim {
+        id: String,
+    },
     Pan,
 }
 
@@ -90,6 +96,8 @@ pub struct PatternView {
     last_tool: Option<Tool>,
     /// Größensatz (alle gradierten Umrisse) ausblenden
     pub hide_nest: bool,
+    /// Reißverschluss im Aufbau: erste Seite
+    zipper_a: Option<SeamSide>,
 }
 
 /// Legt ein neues Teil aus einer Kontur in Blattkoordinaten an. Der Ursprung des
@@ -194,6 +202,7 @@ impl PatternView {
         self.seam_drag = None;
         self.inner_piece = None;
         self.inner_points.clear();
+        self.zipper_a = None;
     }
 
     /// Anteil auf Kante `edge` von Teil `id`, der dem Zeiger am nächsten liegt.
@@ -536,6 +545,8 @@ impl PatternView {
                 );
             }
         }
+        self.draw_trims(&painter, rect, app, &project, &offsets);
+        self.draw_trim_overlay(&painter, rect, &project, &offsets);
         if !self.hide_nest {
             self.draw_nest(&painter, rect, &project, &offsets);
         }
@@ -563,6 +574,12 @@ impl PatternView {
                     if let Some(d) = self.pick_handle_or_grain(rect, app, project, offsets, press) {
                         app.history.begin_gesture();
                         self.drag = Some(d);
+                    } else if let Some(id) = self.pick_trim(rect, project, offsets, press, false) {
+                        app.selected_trim = Some(id.clone());
+                        app.selected_piece = trim_piece(project, &id);
+                        app.selected_point = None;
+                        app.history.begin_gesture();
+                        self.drag = Some(Drag::Trim { id });
                     } else if let Some((id, index)) = self.pick_point(
                         rect,
                         project,
@@ -618,6 +635,10 @@ impl PatternView {
                             });
                         }
                         Some(Drag::Pan) => self.pan += resp.drag_delta(),
+                        Some(Drag::Trim { id }) => {
+                            let id = id.clone();
+                            self.drag_trim(app, project, offsets, &id, w);
+                        }
                         Some(Drag::Handle { id, index, out }) => {
                             let (id, index, out) = (id.clone(), *index, *out);
                             let shift = ui.input(|i| i.modifiers.shift);
@@ -649,6 +670,7 @@ impl PatternView {
                         self.drag,
                         Some(
                             Drag::Point { .. }
+                                | Drag::Trim { .. }
                                 | Drag::Piece { .. }
                                 | Drag::Handle { .. }
                                 | Drag::Grain { .. }
@@ -680,7 +702,23 @@ impl PatternView {
                 } else if resp.clicked()
                     && let Some(p) = pointer
                 {
-                    if let Some((id, index)) =
+                    app.selected_trim = None;
+                    let edge_hit = self.pick_edge(rect, project, offsets, p).is_some()
+                        || self.pick_point(rect, project, offsets, p, None).is_some();
+                    let trim = self
+                        .pick_trim(rect, project, offsets, p, false)
+                        .or_else(|| {
+                            (!edge_hit)
+                                .then(|| self.pick_trim(rect, project, offsets, p, true))
+                                .flatten()
+                        });
+                    if let Some(id) = trim {
+                        app.selected_piece = trim_piece(project, &id);
+                        app.selected_point = None;
+                        self.selected_edge = None;
+                        app.status = trim_label(project, &id);
+                        app.selected_trim = Some(id);
+                    } else if let Some((id, index)) =
                         self.pick_point(rect, project, offsets, p, app.selected_piece.as_deref())
                     {
                         app.selected_piece = Some(id);
@@ -853,6 +891,12 @@ impl PatternView {
             Tool::Rect | Tool::Ellipse | Tool::Curve | Tool::Dart | Tool::Measure => {
                 self.construction_input(ui, rect, resp, app, project, offsets);
             }
+            Tool::Topstitch | Tool::Button | Tool::Buttonhole | Tool::Zipper => {
+                self.trims_input(ui, rect, resp, app, project, offsets);
+            }
+        }
+        if app.tool != Tool::Zipper {
+            self.zipper_a = None;
         }
         if app.tool != Tool::Draw {
             self.draw_points.clear();
@@ -860,6 +904,8 @@ impl PatternView {
         if app.tool != Tool::Seam {
             self.seam_sides = Default::default();
             self.seam_on_b = false;
+        }
+        if !matches!(app.tool, Tool::Seam | Tool::Topstitch | Tool::Zipper) {
             self.seam_drag = None;
         }
         if !matches!(app.tool, Tool::Line | Tool::Shape) {

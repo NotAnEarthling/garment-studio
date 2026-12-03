@@ -252,7 +252,11 @@ impl Trims {
         for b in self.buttons.iter_mut().filter(|b| b.piece_id == piece_id) {
             b.at = f(b.at);
         }
-        for h in self.buttonholes.iter_mut().filter(|b| b.piece_id == piece_id) {
+        for h in self
+            .buttonholes
+            .iter_mut()
+            .filter(|b| b.piece_id == piece_id)
+        {
             let tip = [
                 h.at[0] + h.angle.to_radians().cos(),
                 h.at[1] + h.angle.to_radians().sin(),
@@ -330,7 +334,12 @@ fn resample_between(poly: &[P2], s0: f64, s1: f64) -> Vec<P2> {
         if hi >= s0 && lo <= s1 && l > 0.0 {
             let ta = ((s0 - lo) / l).clamp(0.0, 1.0);
             let tb = ((s1 - lo) / l).clamp(0.0, 1.0);
-            let at = |t: f64| [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t];
+            let at = |t: f64| {
+                [
+                    w[0][0] + (w[1][0] - w[0][0]) * t,
+                    w[0][1] + (w[1][1] - w[0][1]) * t,
+                ]
+            };
             if out.is_empty() {
                 out.push(at(ta));
             }

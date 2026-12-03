@@ -49,6 +49,11 @@ pub enum Command {
         id: String,
         resolution: f64,
     },
+    /// Lage eines Teils (höhere Lagen liegen außen).
+    SetLayer {
+        id: String,
+        layer: u32,
+    },
     /// Fadenlauf eines Teils in Grad (0 = Kette senkrecht im Schnitt).
     SetGrain {
         id: String,
@@ -369,7 +374,11 @@ fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
             }
             let x = Buttonhole {
                 length: pos(x.length, 4.0, 100.0),
-                angle: if x.angle.is_finite() { x.angle.rem_euclid(360.0) } else { 0.0 },
+                angle: if x.angle.is_finite() {
+                    x.angle.rem_euclid(360.0)
+                } else {
+                    0.0
+                },
                 ..x.clone()
             };
             // ein Knopf steckt in höchstens einem Loch
@@ -769,6 +778,10 @@ impl Command {
             }),
             Command::MirrorPiece { id, axis } => mirror_command(p, id, *axis),
             Command::SetTrim(t) => set_trim(p, t),
+            Command::SetLayer { id, layer } => map_piece(p, id, |pc| {
+                pc.layer = (*layer).min(9);
+                Ok(())
+            }),
             Command::RemoveTrim(id) => {
                 let mut next = p.clone();
                 if !next.trims.remove(id) {

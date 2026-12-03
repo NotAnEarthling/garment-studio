@@ -1,8 +1,8 @@
 //! Zubehör in der Simulation: Knopfleiste bleibt in der Lage, Reißverschluss schließt.
 
 use glam::Vec3;
-use gs_avatar::human::{Figure, HumanParams, build_human};
 use gs_avatar::Sdf;
+use gs_avatar::human::{Figure, HumanParams, build_human};
 use gs_model::presets::{jacket_project, shirt_project};
 use gs_sim::*;
 
