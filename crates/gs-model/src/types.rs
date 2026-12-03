@@ -27,6 +27,9 @@ pub struct OutlinePoint {
     /// Bézier-Griff relativ zum Punkt, für das Segment, das hier beginnt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handle_out: Option<Vec2>,
+    /// Nahtzugabe (mm) der Kante, die hier beginnt; `None` = Vorgabe des Teils.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowance: Option<f64>,
 }
 
 impl OutlinePoint {
@@ -37,6 +40,7 @@ impl OutlinePoint {
             kind: PointKind::Corner,
             handle_in: None,
             handle_out: None,
+            allowance: None,
         }
     }
     pub fn smooth(x: f64, y: f64) -> Self {
@@ -46,6 +50,7 @@ impl OutlinePoint {
             kind: PointKind::Smooth,
             handle_in: None,
             handle_out: None,
+            allowance: None,
         }
     }
     pub fn with_in(mut self, h: Vec2) -> Self {
@@ -161,6 +166,25 @@ pub struct Piece {
     /// Simulationszustand des Teils.
     #[serde(default, skip_serializing_if = "PieceState::is_active")]
     pub state: PieceState,
+    /// Nahtzugabe in mm für alle Kanten ohne eigenen Wert (0 = keine). Nur
+    /// für Zeichnung und Ausgabe, die Simulation rechnet mit der Nählinie.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub seam_allowance: f64,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
+}
+
+impl Piece {
+    /// Nahtzugabe der Kante `edge` (mm).
+    pub fn allowance(&self, edge: usize) -> f64 {
+        self.outline
+            .get(edge)
+            .and_then(|p| p.allowance)
+            .unwrap_or(self.seam_allowance)
+            .max(0.0)
+    }
 }
 
 /// Wie ein Teil an der Simulation teilnimmt.

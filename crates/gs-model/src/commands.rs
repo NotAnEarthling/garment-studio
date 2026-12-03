@@ -1,7 +1,10 @@
 //! Befehle und Verlauf. Ein Befehl erzeugt aus einem Projekt ein neues; das
 //! alte bleibt unverändert, Rückgängig ist damit ein Zeigerwechsel.
 
-use crate::geometry::{dist_to_polygon, edge_length, outline_polygon, point_in_polygon};
+use crate::geometry::{
+    P2, bounds, dist_to_polygon, edge_control_points, edge_length, edge_table_default, is_straight,
+    outline_polygon, param_at_fraction, point_at_fraction, point_in_polygon, split_bezier,
+};
 use crate::types::*;
 
 /// Alle Änderungen am Dokument laufen über diese Befehle.
@@ -112,6 +115,59 @@ pub enum Command {
     RemovePin(String),
     /// Entfernt alle Pins (oder nur die eines Teils).
     ClearPins(Option<String>),
+    /// Setzt die Bézier-Griffe eines Konturpunkts (relativ zum Punkt).
+    SetHandles {
+        id: String,
+        index: usize,
+        handle_in: Option<Vec2>,
+        handle_out: Option<Vec2>,
+    },
+    /// Nahtzugabe des ganzen Teils (mm, 0 = keine).
+    SetSeamAllowance {
+        id: String,
+        width: f64,
+    },
+    /// Eigene Nahtzugabe einer Kante; `None` übernimmt wieder die des Teils.
+    SetEdgeAllowance {
+        id: String,
+        edge: usize,
+        width: Option<f64>,
+    },
+    /// Spiegelt ein Teil an seiner Mitte. Nähte, Innenlinien und Pins wandern mit.
+    MirrorPiece {
+        id: String,
+        axis: MirrorAxis,
+    },
+    /// Legt eine seitenverkehrte Kopie an (z. B. linkes Vorderteil aus dem rechten).
+    DuplicateMirrored {
+        id: String,
+        new_id: String,
+    },
+    /// Klappt ein halbes Teil an einer geraden Kante (Stoffbruch) zum ganzen Teil auf.
+    Unfold {
+        id: String,
+        edge: usize,
+    },
+    /// Schneidet einen Abnäher (Keil) in die Kante `edge` und vernäht seine Schenkel.
+    /// `fraction` ist die Mitte (Anteil der Bogenlänge), `width` die Öffnung an der
+    /// Kante und `depth` die Länge bis zur Spitze (mm).
+    AddDart {
+        id: String,
+        edge: usize,
+        fraction: f64,
+        width: f64,
+        depth: f64,
+        seam_id: String,
+    },
+}
+
+/// Spiegelachse für [`Command::MirrorPiece`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirrorAxis {
+    /// links und rechts tauschen
+    Vertical,
+    /// oben und unten tauschen
+    Horizontal,
 }
 
 /// Liegt ein Punkt im Teil (Rand eingeschlossen)?
@@ -246,6 +302,7 @@ impl Command {
                     kind: *kind,
                     handle_in: None,
                     handle_out: None,
+                    allowance: pt.allowance,
                 };
                 Ok(())
             }),
@@ -262,7 +319,7 @@ impl Command {
                     if edge >= pc.outline.len() {
                         return Err(format!("Kante {edge} gibt es nicht"));
                     }
-                    pc.outline.insert(edge + 1, OutlinePoint::corner(*x, *y));
+                    split_edge(&mut pc.outline, edge, f, Some([*x, *y]));
                     Ok(())
                 })?;
                 map_seam_sides(&mut next, id, |s| {
@@ -470,8 +527,450 @@ impl Command {
                     .retain(|x| piece.as_ref().is_some_and(|id| &x.piece_id != id));
                 Ok(next)
             }
+            Command::SetHandles {
+                id,
+                index,
+                handle_in,
+                handle_out,
+            } => map_piece(p, id, |pc| {
+                let pt = pc.outline.get_mut(*index).ok_or("Punkt gibt es nicht")?;
+                pt.handle_in = *handle_in;
+                pt.handle_out = *handle_out;
+                Ok(())
+            }),
+            Command::SetSeamAllowance { id, width } => map_piece(p, id, |pc| {
+                pc.seam_allowance = clean_width(*width);
+                Ok(())
+            }),
+            Command::SetEdgeAllowance { id, edge, width } => map_piece(p, id, |pc| {
+                let pt = pc.outline.get_mut(*edge).ok_or("Kante gibt es nicht")?;
+                pt.allowance = width.map(clean_width);
+                Ok(())
+            }),
+            Command::MirrorPiece { id, axis } => mirror_command(p, id, *axis),
+            Command::DuplicateMirrored { id, new_id } => duplicate_mirrored(p, id, new_id),
+            Command::Unfold { id, edge } => unfold(p, id, *edge),
+            Command::AddDart {
+                id,
+                edge,
+                fraction,
+                width,
+                depth,
+                seam_id,
+            } => add_dart(p, id, *edge, *fraction, *width, *depth, seam_id),
         }
     }
+}
+
+fn clean_width(w: f64) -> f64 {
+    if w.is_finite() {
+        w.clamp(0.0, 200.0)
+    } else {
+        0.0
+    }
+}
+
+fn vsub(a: P2, b: P2) -> P2 {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+/// Griff als Abstand zum Punkt; ein Griff der Länge 0 an einer Ecke entfällt.
+fn handle(v: P2, kind: PointKind) -> Option<Vec2> {
+    (v[0].hypot(v[1]) > 1e-9 || kind == PointKind::Smooth).then_some(v)
+}
+
+/// Schreibt die automatischen Griffe runder Punkte aus, damit sich die Kurve
+/// nicht ändert, wenn sich die Nachbarn ändern.
+fn freeze_handles(outline: &mut [OutlinePoint], index: usize) {
+    let n = outline.len();
+    let pt = &outline[index];
+    if pt.kind != PointKind::Smooth {
+        return;
+    }
+    let before = edge_control_points(outline, (index + n - 1) % n);
+    let after = edge_control_points(outline, index);
+    let p = outline[index].pos();
+    if outline[index].handle_in.is_none() {
+        outline[index].handle_in = Some(vsub(before[2], p));
+    }
+    if outline[index].handle_out.is_none() {
+        outline[index].handle_out = Some(vsub(after[1], p));
+    }
+}
+
+/// Fügt auf Kante `edge` bei Anteil `f` der Bogenlänge einen Punkt ein, ohne die
+/// Kurvenform zu ändern (Teilung der Bézierkurve). `at` ersetzt die berechnete Lage.
+/// Gibt den Index des neuen Punkts zurück.
+pub fn split_edge(outline: &mut Vec<OutlinePoint>, edge: usize, f: f64, at: Option<P2>) -> usize {
+    let n = outline.len();
+    let (ia, ib) = (edge, (edge + 1) % n);
+    let c = edge_control_points(outline, edge);
+    let allowance = outline[ia].allowance;
+    if is_straight(&c) {
+        let m = at.unwrap_or_else(|| point_at_fraction(&edge_table_default(outline, edge), f));
+        let mut q = OutlinePoint::corner(m[0], m[1]);
+        q.allowance = allowance;
+        outline.insert(edge + 1, q);
+        return edge + 1;
+    }
+    // Nachbarn mit automatischen Griffen festhalten
+    freeze_handles(outline, (ia + n - 1) % n);
+    freeze_handles(outline, ib);
+    freeze_handles(outline, ia);
+    let t = param_at_fraction(&edge_table_default(outline, edge), f);
+    let (l, r) = split_bezier(&c, t);
+    let m = at.unwrap_or(l[3]);
+    let ka = outline[ia].kind;
+    let kb = outline[ib].kind;
+    outline[ia].handle_out = handle(vsub(l[1], l[0]), ka);
+    outline[ib].handle_in = handle(vsub(r[2], r[3]), kb);
+    let q = OutlinePoint {
+        x: m[0],
+        y: m[1],
+        kind: PointKind::Smooth,
+        handle_in: Some(vsub(l[2], m)),
+        handle_out: Some(vsub(r[1], m)),
+        allowance,
+    };
+    outline.insert(edge + 1, q);
+    edge + 1
+}
+
+/// Spiegelt Punkte, Griffe und Laufrichtung einer Kontur. `refl` bildet Punkte ab,
+/// `reflv` Richtungen. Neue Kante j entspricht der alten Kante n-1-j, rückwärts.
+fn mirror_outline(
+    outline: &[OutlinePoint],
+    refl: &impl Fn(P2) -> P2,
+    reflv: &impl Fn(P2) -> P2,
+) -> Vec<OutlinePoint> {
+    let n = outline.len();
+    (0..n)
+        .map(|j| {
+            let o = &outline[(n - j) % n];
+            let q = refl(o.pos());
+            OutlinePoint {
+                x: q[0],
+                y: q[1],
+                kind: o.kind,
+                handle_in: o.handle_out.map(reflv),
+                handle_out: o.handle_in.map(reflv),
+                allowance: outline[(2 * n - 1 - j) % n].allowance,
+            }
+        })
+        .collect()
+}
+
+/// Spiegelt ein Teil (ohne Nähte) an seiner Mitte.
+fn mirrored_piece(pc: &Piece, axis: MirrorAxis) -> Piece {
+    let b = bounds(&outline_polygon(&pc.outline, 16));
+    let (cx, cy) = ((b.min_x + b.max_x) / 2.0, (b.min_y + b.max_y) / 2.0);
+    let refl = move |p: P2| match axis {
+        MirrorAxis::Vertical => [2.0 * cx - p[0], p[1]],
+        MirrorAxis::Horizontal => [p[0], 2.0 * cy - p[1]],
+    };
+    let reflv = move |v: P2| match axis {
+        MirrorAxis::Vertical => [-v[0], v[1]],
+        MirrorAxis::Horizontal => [v[0], -v[1]],
+    };
+    let mut out = pc.clone();
+    out.outline = mirror_outline(&pc.outline, &refl, &reflv);
+    for l in &mut out.internal_lines {
+        for q in &mut l.points {
+            *q = refl(*q);
+        }
+    }
+    for sh in &mut out.internal_shapes {
+        sh.outline = mirror_outline(&sh.outline, &refl, &reflv);
+    }
+    out.grain = (-pc.grain).rem_euclid(180.0);
+    out
+}
+
+fn mirror_command(p: &Project, id: &str, axis: MirrorAxis) -> Result<Project, String> {
+    let pc = p
+        .piece(id)
+        .ok_or_else(|| format!("Schnittteil {id} gibt es nicht"))?;
+    let n = pc.outline.len();
+    let b = bounds(&outline_polygon(&pc.outline, 16));
+    let (cx, cy) = ((b.min_x + b.max_x) / 2.0, (b.min_y + b.max_y) / 2.0);
+    let mirrored = mirrored_piece(pc, axis);
+    let mut next = p.clone();
+    let idx = next.piece_index(id).unwrap();
+    next.pieces[idx] = mirrored;
+    map_seam_sides(&mut next, id, |s| {
+        Some(SeamSide {
+            edge: n - 1 - s.edge,
+            from: 1.0 - s.from,
+            to: 1.0 - s.to,
+            ..s.clone()
+        })
+    });
+    for pin in next.pins.iter_mut().filter(|x| x.piece_id == id) {
+        pin.at = match axis {
+            MirrorAxis::Vertical => [2.0 * cx - pin.at[0], pin.at[1]],
+            MirrorAxis::Horizontal => [pin.at[0], 2.0 * cy - pin.at[1]],
+        };
+    }
+    Ok(next)
+}
+
+/// Gegenstück links/rechts eines Anordnungspunkts.
+pub fn opposite_slot(s: PlacementSlot) -> PlacementSlot {
+    use PlacementSlot::*;
+    match s {
+        ArmLeft => ArmRight,
+        ArmRight => ArmLeft,
+        SideLeft => SideRight,
+        SideRight => SideLeft,
+        ForearmLeft => ForearmRight,
+        ForearmRight => ForearmLeft,
+        LegLeftFront => LegRightFront,
+        LegRightFront => LegLeftFront,
+        LegLeftBack => LegRightBack,
+        LegRightBack => LegLeftBack,
+        other => other,
+    }
+}
+
+fn duplicate_mirrored(p: &Project, id: &str, new_id: &str) -> Result<Project, String> {
+    let pc = p
+        .piece(id)
+        .ok_or_else(|| format!("Schnittteil {id} gibt es nicht"))?;
+    if p.piece(new_id).is_some() {
+        return Err(format!("Schnittteil {new_id} gibt es schon"));
+    }
+    let mut copy = mirrored_piece(pc, MirrorAxis::Vertical);
+    copy.id = new_id.to_string();
+    copy.name = format!("{} (gespiegelt)", pc.name);
+    copy.placement.slot = opposite_slot(pc.placement.slot);
+    copy.placement.offset[0] = -pc.placement.offset[0];
+    let b = bounds(&outline_polygon(&pc.outline, 16));
+    copy.sheet = pc.sheet.map(|s| [s[0] + (b.max_x - b.min_x) + 60.0, s[1]]);
+    for (k, l) in copy.internal_lines.iter_mut().enumerate() {
+        l.id = format!("{new_id}-linie{}", k + 1);
+    }
+    for (k, sh) in copy.internal_shapes.iter_mut().enumerate() {
+        sh.id = format!("{new_id}-form{}", k + 1);
+    }
+    let mut next = p.clone();
+    next.pieces.push(copy);
+    Ok(next)
+}
+
+fn unfold(p: &Project, id: &str, edge: usize) -> Result<Project, String> {
+    let pc = p
+        .piece(id)
+        .ok_or_else(|| format!("Schnittteil {id} gibt es nicht"))?;
+    let o = &pc.outline;
+    let n = o.len();
+    if edge >= n {
+        return Err(format!("Kante {edge} gibt es nicht"));
+    }
+    if !is_straight(&edge_control_points(o, edge)) {
+        return Err("Aufklappen geht nur an einer geraden Kante (Stoffbruch)".into());
+    }
+    let (a, b) = (o[edge].pos(), o[(edge + 1) % n].pos());
+    let d = vsub(b, a);
+    let len = d[0].hypot(d[1]);
+    if len < 1e-6 {
+        return Err("Die Bruchkante hat keine Länge".into());
+    }
+    let d = [d[0] / len, d[1] / len];
+    let reflv = move |v: P2| {
+        let s = 2.0 * (v[0] * d[0] + v[1] * d[1]);
+        [s * d[0] - v[0], s * d[1] - v[1]]
+    };
+    let refl = move |q: P2| {
+        let r = reflv(vsub(q, a));
+        [a[0] + r[0], a[1] + r[1]]
+    };
+    let ie = edge;
+    let ie1 = (edge + 1) % n;
+    let prev = edge_control_points(o, (edge + n - 1) % n); // P_{e-1} -> P_e
+    let after = edge_control_points(o, ie1); // P_{e+1} -> P_{e+2}
+    let mut out: Vec<OutlinePoint> = Vec::with_capacity(2 * n - 2);
+    for k in 0..n {
+        let i = (ie1 + k) % n;
+        let mut q = o[i].clone();
+        if i == ie {
+            q.handle_in = handle(vsub(prev[2], prev[3]), q.kind);
+            q.handle_out = handle(reflv(vsub(prev[2], prev[3])), q.kind);
+            q.allowance = o[(ie + n - 1) % n].allowance;
+        } else if i == ie1 {
+            q.handle_out = handle(vsub(after[1], after[0]), q.kind);
+            q.handle_in = handle(reflv(vsub(after[1], after[0])), q.kind);
+        }
+        out.push(q);
+    }
+    for k in 1..n - 1 {
+        let i = (ie + n - k) % n; // P_{e-1} rückwärts bis P_{e+2}
+        let src = &o[i];
+        let r = refl(src.pos());
+        out.push(OutlinePoint {
+            x: r[0],
+            y: r[1],
+            kind: src.kind,
+            handle_in: src.handle_out.map(reflv),
+            handle_out: src.handle_in.map(reflv),
+            allowance: o[(i + n - 1) % n].allowance,
+        });
+    }
+    let mut next = p.clone();
+    let idx = next.piece_index(id).unwrap();
+    let mut extra_lines = Vec::new();
+    let mut extra_shapes = Vec::new();
+    {
+        let piece = &next.pieces[idx];
+        for l in &piece.internal_lines {
+            extra_lines.push(InternalLine {
+                id: String::new(),
+                points: l.points.iter().map(|q| refl(*q)).collect(),
+                fold_angle: l.fold_angle,
+            });
+        }
+        for sh in &piece.internal_shapes {
+            extra_shapes.push(InternalShape {
+                id: String::new(),
+                outline: mirror_outline(&sh.outline, &refl, &reflv),
+                hole: sh.hole,
+            });
+        }
+    }
+    for l in &mut extra_lines {
+        l.id = next.fresh_id("linie");
+        next.pieces[idx].internal_lines.push(l.clone());
+    }
+    for sh in &mut extra_shapes {
+        sh.id = next.fresh_id("form");
+        next.pieces[idx].internal_shapes.push(sh.clone());
+    }
+    next.pieces[idx].outline = out;
+    map_seam_sides(&mut next, id, |s| {
+        (s.edge != edge).then(|| SeamSide {
+            edge: (s.edge + n - ie1) % n,
+            ..s.clone()
+        })
+    });
+    Ok(next)
+}
+
+fn add_dart(
+    p: &Project,
+    id: &str,
+    edge: usize,
+    fraction: f64,
+    width: f64,
+    depth: f64,
+    seam_id: &str,
+) -> Result<Project, String> {
+    let pc = p
+        .piece(id)
+        .ok_or_else(|| format!("Schnittteil {id} gibt es nicht"))?;
+    if edge >= pc.outline.len() {
+        return Err(format!("Kante {edge} gibt es nicht"));
+    }
+    if p.seams.iter().any(|s| s.id == seam_id) {
+        return Err(format!("Naht {seam_id} gibt es schon"));
+    }
+    let table = edge_table_default(&pc.outline, edge);
+    let len = table.length;
+    if width < 2.0 || depth < 2.0 {
+        return Err("Ein Abnäher braucht mindestens 2 mm Breite und Länge".into());
+    }
+    let (f1, f2) = (fraction - width / 2.0 / len, fraction + width / 2.0 / len);
+    if f1 < 0.01 || f2 > 0.99 {
+        return Err("Der Abnäher ist zu breit für diese Stelle der Kante".into());
+    }
+    // Spitze: von der Mitte nach innen (links der Laufrichtung)
+    let m = point_at_fraction(&table, fraction);
+    let ahead = point_at_fraction(&table, (fraction + 0.002).min(1.0));
+    let behind = point_at_fraction(&table, (fraction - 0.002).max(0.0));
+    let t = vsub(ahead, behind);
+    let tl = t[0].hypot(t[1]).max(1e-12);
+    let apex = [m[0] - t[1] / tl * depth, m[1] + t[0] / tl * depth];
+    let poly = outline_polygon(&pc.outline, 16);
+    if !point_in_polygon(apex, &poly) {
+        return Err("Die Spitze des Abnähers liegt außerhalb des Teils".into());
+    }
+    let mut outline = pc.outline.clone();
+    let i1 = split_edge(&mut outline, edge, f1, None);
+    // Kante i1 läuft jetzt von D1 zum alten Ende; Anteil von f2 auf ihr
+    let i2 = split_edge(&mut outline, i1, (f2 - f1) / (1.0 - f1), None);
+    let base = outline[edge].allowance;
+    {
+        let d1 = &mut outline[i1];
+        d1.kind = PointKind::Corner;
+        d1.handle_out = None;
+        d1.allowance = Some(0.0);
+    }
+    {
+        let d2 = &mut outline[i2];
+        d2.kind = PointKind::Corner;
+        d2.handle_in = None;
+        d2.allowance = base;
+    }
+    let mut tip = OutlinePoint::corner(apex[0].round(), apex[1].round());
+    tip.allowance = Some(0.0);
+    outline.insert(i2, tip);
+    let mut next = p.clone();
+    let idx = next.piece_index(id).unwrap();
+    next.pieces[idx].outline = outline;
+    // Nähte: spätere Kanten rücken um 3, Abschnitte auf der Kante werden um den Keil herum geteilt
+    let split = |s: &SeamSide| -> Vec<SeamSide> {
+        if s.piece_id != id || s.edge < edge {
+            return vec![s.clone()];
+        }
+        if s.edge > edge {
+            return vec![SeamSide {
+                edge: s.edge + 3,
+                ..s.clone()
+            }];
+        }
+        let rev = s.from > s.to;
+        let (lo, hi) = (s.from.min(s.to), s.from.max(s.to));
+        let mut parts = Vec::new();
+        if lo < f1 - 1e-6 {
+            parts.push((edge, lo / f1, hi.min(f1) / f1));
+        }
+        if hi > f2 + 1e-6 {
+            parts.push((
+                edge + 3,
+                (lo.max(f2) - f2) / (1.0 - f2),
+                (hi - f2) / (1.0 - f2),
+            ));
+        }
+        if rev {
+            parts.reverse();
+        }
+        parts
+            .into_iter()
+            .map(|(e, a, b)| {
+                let (from, to) = if rev { (b, a) } else { (a, b) };
+                SeamSide {
+                    piece_id: s.piece_id.clone(),
+                    edge: e,
+                    from,
+                    to,
+                }
+            })
+            .collect()
+    };
+    next.seams = next
+        .seams
+        .iter()
+        .filter_map(|s| {
+            let a: Vec<SeamSide> = s.a.iter().flat_map(split).collect();
+            let b: Vec<SeamSide> = s.b.iter().flat_map(split).collect();
+            (!a.is_empty() && !b.is_empty()).then(|| Seam { a, b, ..s.clone() })
+        })
+        .collect();
+    next.seams.push(Seam {
+        id: seam_id.to_string(),
+        a: vec![SeamSide::whole(id, i1)],
+        b: vec![SeamSide::whole(id, i1 + 1)],
+        direction: SeamDirection::Opposite,
+    });
+    Ok(next)
 }
 
 /// Länge einer Nahtseite (Summe ihrer Abschnitte) in mm.
