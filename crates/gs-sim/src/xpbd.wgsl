@@ -29,7 +29,7 @@ struct Step {
 @group(0) @binding(4) var<storage, read> contact: array<vec2f>;
 struct Con {
   ij: vec4u,   // Punkte i, j (z, w frei)
-  prm: vec4f,  // Ruhelänge, Nachgiebigkeit, Art, frei
+  prm: vec4f,  // Ruhelänge, Nachgiebigkeit, Art, Raffung (Anteil, um den sie schrumpft)
 };
 struct Hinge {
   idx: vec4u,  // Kante x0-x1, Gegenpunkte x2, x3
@@ -73,6 +73,7 @@ fn solve(@builtin(global_invocation_id) id: vec3u) {
   let prm = con.prm;
   var rest = prm.x;
   if (prm.z == KIND_SEAM) { rest = rest * S.seamScale; }
+  else { rest = rest * (1.0 - prm.w * (1.0 - S.seamScale)); }
   let alpha = prm.y / (S.dt * S.dt);
   let dl = -(len - rest) / (wsum + alpha) / len;
   X[ij.x] = vec4f(a.xyz + a.w * dl * d, a.w);

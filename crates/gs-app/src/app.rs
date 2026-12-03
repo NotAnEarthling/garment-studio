@@ -6,7 +6,8 @@ use gs_avatar::props::{Prop, scene_sdf};
 use gs_avatar::{AvatarData, Sdf, build_mannequin, load_avatar_glb};
 use gs_export::{ExportOptions, export_garment_glb};
 use gs_model::presets::{
-    empty_project, rectangle_piece, skirt_project, tshirt_graded, tshirt_project,
+    elastic_skirt_project, empty_project, gathered_skirt_project, rectangle_piece, skirt_project,
+    tshirt_graded, tshirt_project,
 };
 use gs_model::{
     AvatarSource, Command, Fabric, History, PieceState, PlacementSlot, Project, SeamDirection,
@@ -492,6 +493,16 @@ impl GarmentApp {
                     self.reset_sim();
                     self.file_path = None;
                 }
+                if ui.button("Gummizugrock").clicked() {
+                    self.history.replace(elastic_skirt_project());
+                    self.reset_sim();
+                    self.file_path = None;
+                }
+                if ui.button("Kräuselrock mit Bund").clicked() {
+                    self.history.replace(gathered_skirt_project());
+                    self.reset_sim();
+                    self.file_path = None;
+                }
                 ui.separator();
                 if ui.button("Öffnen …   Strg+O").clicked() {
                     self.open_project();
@@ -816,6 +827,7 @@ impl GarmentApp {
                 });
             }
             self.construction_panel(ui, &project, &pc);
+            self.finishing_panel(ui, &project, &pc);
             if !pc.internal_lines.is_empty() {
                 ui.label("Innenlinien");
             }

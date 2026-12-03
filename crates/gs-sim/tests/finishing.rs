@@ -1,0 +1,217 @@
+//! Gummizug, Kräuseln und Einlagen in der Simulation.
+
+use glam::Vec3;
+use gs_model::presets::{self, fabrics, rectangle_piece, tshirt_project};
+use gs_model::*;
+use gs_sim::drape::{drape_initial, drape_project, drape_sdf, drape_stand, evaluate_drape};
+use gs_sim::finishing::apply_finishing;
+use gs_sim::{CpuSolver, Solver, build_sim_setup};
+
+fn jersey() -> Fabric {
+    fabrics().into_iter().find(|f| f.id == "jersey").unwrap()
+}
+
+/// Fallversuch mit einer Probe, die vorher bearbeitet wird.
+fn drape_with(edit: impl Fn(&mut Piece), seconds: f32) -> (Project, Vec<[f32; 4]>) {
+    let mut project = drape_project(&jersey(), 12.0);
+    edit(&mut project.pieces[0]);
+    project.sim.sew_time = 0.5;
+    let (mesh, initial) = drape_initial(&project);
+    let setup = build_sim_setup(&project, &mesh, &initial);
+    let mut solver = CpuSolver::new(setup, drape_sdf(&drape_stand()));
+    solver.step((seconds * 60.0) as usize, 1.0 / 60.0);
+    (project, solver.positions())
+}
+
+#[test]
+fn projekte_ohne_verarbeitung_bleiben_unveraendert() {
+    let p = tshirt_project();
+    let mesh = gs_mesh::build_garment_mesh(&p);
+    let initial = vec![Vec3::ZERO; mesh.vertex_count()];
+    let mut setup = build_sim_setup(&p, &mesh, &initial);
+    assert!(setup.params.iter().all(|q| q[3] == 0.0));
+    let before = setup.params.clone();
+    let report = apply_finishing(&p, &mesh, &mut setup);
+    assert_eq!(report, Default::default());
+    assert_eq!(setup.params, before);
+}
+
+#[test]
+fn kraeuselfaden_zieht_die_linie_auf_die_eingestellte_laenge() {
+    let line = |pc: &mut Piece| {
+        pc.internal_lines.push(InternalLine {
+            id: "linie".into(),
+            points: vec![[-120.0, 0.0], [120.0, 0.0]],
+            fold_angle: 180.0,
+        });
+    };
+    let gathered = |pc: &mut Piece| {
+        line(pc);
+        pc.elastics.push(Elastic {
+            id: "k".into(),
+            along: Along::Line {
+                line_id: "linie".into(),
+            },
+            kind: ElasticKind::Gather,
+            ratio: 0.5,
+            force: ELASTIC_FORCE,
+        });
+    };
+    let (project, x) = drape_with(gathered, 2.0);
+    let mesh = gs_mesh::build_garment_mesh(&project);
+    let (_, chain) = &mesh.pieces[0].lines[0];
+    let p = |v: u32| Vec3::from_slice(&x[v as usize]);
+    let along: f32 = chain.windows(2).map(|w| p(w[0]).distance(p(w[1]))).sum();
+    // 240 mm Linie auf die Hälfte gerafft
+    assert!((along - 0.12).abs() < 0.012, "Linienlänge {along}");
+    // Der Stoff daneben behält seine Länge und wirft Falten: Höhenunterschiede
+    // der Punkte nahe der Linie (über dem Teller) im Zentimeterbereich.
+    let near: Vec<f32> = (0..mesh.vertex_count())
+        .filter(|&v| {
+            let r = mesh.rest2d[v];
+            r[1].abs() < 40.0 && r[0].abs() < 100.0
+        })
+        .map(|v| x[v][1])
+        .collect();
+    let (lo, hi) = near
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(a, b), &y| (a.min(y), b.max(y)));
+    assert!(hi - lo > 0.008, "Faltenhöhe {}", hi - lo);
+    // Ohne Kräuselfaden bleibt die Linie lang
+    let (_, y) = drape_with(line, 2.0);
+    let q = |v: u32| Vec3::from_slice(&y[v as usize]);
+    let flat: f32 = chain.windows(2).map(|w| q(w[0]).distance(q(w[1]))).sum();
+    assert!(flat > 0.22, "ohne Kräuseln {flat}");
+}
+
+#[test]
+fn gummizug_an_der_kante_rafft_den_rand() {
+    // Probe ist ein 64-Eck; Kanten 0 bis 15 sind ein Viertel des Umfangs
+    let elastic = |pc: &mut Piece| {
+        for e in 0..16 {
+            pc.elastics.push(Elastic {
+                id: format!("g{e}"),
+                along: Along::Edge {
+                    edge: e,
+                    from: 0.0,
+                    to: 1.0,
+                },
+                kind: ElasticKind::Elastic,
+                ratio: 0.6,
+                force: ELASTIC_FORCE,
+            });
+        }
+    };
+    let (project, x) = drape_with(elastic, 2.0);
+    let mesh = gs_mesh::build_garment_mesh(&project);
+    let info = &mesh.pieces[0];
+    let p = |v: u32| Vec3::from_slice(&x[v as usize]);
+    let rim = |range: std::ops::Range<usize>| -> (f32, f32) {
+        let mut chain: Vec<u32> = info
+            .boundary_at
+            .iter()
+            .zip(&info.boundary)
+            .filter(|((e, _), _)| range.contains(e))
+            .map(|(_, &v)| v)
+            .collect();
+        let after = info
+            .boundary_at
+            .iter()
+            .position(|(e, f)| *e == range.end % 64 && *f == 0.0)
+            .unwrap();
+        chain.push(info.boundary[after]);
+        let now: f32 = chain.windows(2).map(|w| p(w[0]).distance(p(w[1]))).sum();
+        let rest: f64 = chain
+            .windows(2)
+            .map(|w| {
+                let (a, b) = (mesh.rest2d[w[0] as usize], mesh.rest2d[w[1] as usize]);
+                (a[0] - b[0]).hypot(a[1] - b[1]) / 1000.0
+            })
+            .sum();
+        (now, rest as f32)
+    };
+    let (now, rest) = rim(0..16);
+    assert!(
+        now / rest < 0.72 && now / rest > 0.5,
+        "Gummizug {now} von {rest}"
+    );
+    // die übrigen Viertel bleiben ungerafft
+    let (now2, rest2) = rim(32..48);
+    assert!(now2 / rest2 > 0.9, "ohne Gummizug {now2} von {rest2}");
+}
+
+#[test]
+fn einlage_versteift_den_stoff_im_fallversuch() {
+    let (_, plain) = drape_with(|_| {}, 3.0);
+    let (project, stiff) = drape_with(
+        |pc| {
+            pc.interfacings
+                .push(Interfacing::preset("e", InterfacingArea::Piece, 2))
+        },
+        3.0,
+    );
+    let (a, b) = (
+        evaluate_drape(&plain).coefficient,
+        evaluate_drape(&stiff).coefficient,
+    );
+    assert!(b > a + 0.1, "ohne {a}, mit Einlage {b}");
+    // Einlage macht schwerer
+    let mesh = gs_mesh::build_garment_mesh(&project);
+    let s = build_sim_setup(&project, &mesh, &vec![Vec3::ZERO; mesh.vertex_count()]);
+    let mut q = project.clone();
+    q.pieces[0].interfacings.clear();
+    let t = build_sim_setup(&q, &mesh, &vec![Vec3::ZERO; mesh.vertex_count()]);
+    let mass = |s: &gs_sim::SimSetup| -> f32 { s.free_inv_mass.iter().map(|w| 1.0 / w).sum() };
+    let (ms, mt) = (mass(&s), mass(&t));
+    let jersey_gsm = jersey().density as f32;
+    assert!(
+        ((ms / mt) - (jersey_gsm + 80.0) / jersey_gsm).abs() < 0.01,
+        "Masse {ms} statt {mt}"
+    );
+}
+
+#[test]
+fn einlage_als_kantenstreifen_trifft_nur_den_rand() {
+    let mut p = drape_project(&jersey(), 12.0);
+    p.pieces[0].interfacings.push(Interfacing::preset(
+        "e",
+        InterfacingArea::Edge {
+            edge: 0,
+            width: 30.0,
+        },
+        1,
+    ));
+    let mesh = gs_mesh::build_garment_mesh(&p);
+    let mut setup = build_sim_setup(&p, &mesh, &vec![Vec3::ZERO; mesh.vertex_count()]);
+    let report = apply_finishing(&p, &mesh, &mut setup);
+    assert!(
+        report.interfaced_vertices > 3 && report.interfaced_vertices < 40,
+        "{report:?}"
+    );
+}
+
+#[test]
+fn ungleich_lange_naht_wird_gekraeuselt() {
+    // 600 mm Kante gegen 300 mm Kante
+    let mut p = presets::empty_project();
+    p.pieces
+        .push(rectangle_piece("rock", "Rock", 600.0, 300.0, 0.0, 0.0));
+    p.pieces
+        .push(rectangle_piece("bund", "Bund", 300.0, 60.0, 0.0, 400.0));
+    p.seams.push(Seam::simple(
+        "n",
+        SeamSide::whole("rock", 2),
+        SeamSide::whole("bund", 0),
+        SeamDirection::Opposite,
+    ));
+    let mesh = gs_mesh::build_garment_mesh(&p);
+    let setup = build_sim_setup(&p, &mesh, &vec![Vec3::ZERO; mesh.vertex_count()]);
+    let shrunk: Vec<f32> = setup
+        .params
+        .iter()
+        .map(|q| q[3])
+        .filter(|&s| s > 0.0)
+        .collect();
+    assert!(shrunk.len() >= 20, "{}", shrunk.len());
+    assert!(shrunk.iter().all(|s| (s - 0.5).abs() < 0.03), "{shrunk:?}");
+}

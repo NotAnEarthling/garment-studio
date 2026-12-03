@@ -1,6 +1,6 @@
 //! Rendert Vorher/Nachher-Bilder einer Vorlage ohne Fenster nach `docs/bilder`.
 //!
-//! Aufruf: `cargo run --release -p gs-render --bin gs-shots [-- Zielordner [tshirt|rock|fall|figur|requisit|stoff-requisit|groessen|durch] [Bilder] [frau|mann|puppe]]`
+//! Aufruf: `cargo run --release -p gs-render --bin gs-shots [-- Zielordner [tshirt|rock|fall|figur|requisit|stoff-requisit|groessen|durch|verarbeitung] [Bilder] [frau|mann|puppe]]`
 //! Beim Rock beginnen die Dateinamen mit `rock-`.
 
 use glam::Vec3;
@@ -631,6 +631,160 @@ fn poke_shots(dir: &str, frames: usize) {
     }
 }
 
+/// Stoffverarbeitung: Gummizugrock, Kräuselrock mit Bund (auf der Frau) und
+/// Fallversuch ohne/mit Einlage (`verarbeitung-*.png`).
+fn finishing_shots(dir: &str, frames: usize) {
+    use gs_model::presets::{elastic_skirt_project, gathered_skirt_project};
+    let ctx = GpuContext::new_headless().expect("GPU oder Software-Vulkan nötig");
+    println!("Adapter: {}", ctx.adapter_name);
+    let renderer = Renderer::new(&ctx.device);
+    let avatar = build_human(&HumanParams::preset(Figure::Woman)).avatar;
+    let sdf = Sdf::for_avatar(&avatar);
+    let avatar_gpu = AvatarGpu::new(&ctx.device, &avatar);
+    let cams = [
+        OrbitCamera {
+            target: Vec3::new(0.0, 0.82, 0.0),
+            distance: 2.2,
+            ..OrbitCamera::default()
+        },
+        OrbitCamera {
+            target: Vec3::new(0.0, 0.82, 0.0),
+            yaw: 0.65,
+            pitch: 0.12,
+            distance: 2.2,
+            ..OrbitCamera::default()
+        },
+        OrbitCamera {
+            target: Vec3::new(0.0, 0.98, 0.0),
+            yaw: 0.35,
+            pitch: 0.35,
+            distance: 0.9,
+            ..OrbitCamera::default()
+        },
+    ];
+    for (name, project) in [
+        ("gummizug", elastic_skirt_project()),
+        ("kraeuseln", gathered_skirt_project()),
+    ] {
+        let prep = prepare_simulation(&project, &avatar);
+        let colors: Vec<[u8; 4]> = prep
+            .mesh
+            .piece_of
+            .iter()
+            .map(|&p| piece_color(p as usize))
+            .collect();
+        let n = prep.setup.count;
+        let mut solver = GpuSolver::new(&ctx, prep.setup.clone(), &sdf).expect("GPU-Solver");
+        solver.step(frames, 1.0 / 60.0);
+        let m = metrics(&prep.setup, &solver.positions(), &sdf);
+        println!(
+            "{name}: Naht max {:.2} mm, Dehnung mittel {:.2} %, in der Figur {}",
+            m.seam_max * 1000.0,
+            m.strain_mean * 100.0,
+            m.inside
+        );
+        let cloth = ClothGpu::new(
+            &renderer,
+            &ctx.device,
+            Some(solver.particles_buffer()),
+            n,
+            &prep.mesh.triangles,
+            &prep.mesh.seam_pairs,
+            &colors,
+        );
+        let mut row: Option<RgbaImage> = None;
+        for cam in &cams {
+            let img = renderer.capture(
+                &ctx,
+                [640, 800],
+                cam,
+                &Scene {
+                    avatar: Some(&avatar_gpu),
+                    prop: None,
+                    cloth: Some(&cloth),
+                    show_avatar: true,
+                },
+            );
+            row = Some(match row {
+                None => img,
+                Some(prev) => side_by_side(&prev, &img),
+            });
+        }
+        let path = format!("{dir}/verarbeitung-{name}.png");
+        row.unwrap().save(&path).unwrap();
+        println!("{path}");
+    }
+
+    // Fallversuch Baumwolljersey ohne und mit fester Einlage
+    use gs_sim::drape::*;
+    let stand = drape_stand();
+    let dsdf = drape_sdf(&stand);
+    let stand_gpu = AvatarGpu::new(&ctx.device, &stand);
+    let cam = OrbitCamera {
+        target: Vec3::new(0.0, DISC_HEIGHT - 0.04, 0.0),
+        yaw: 0.3,
+        pitch: 0.6,
+        distance: 0.75,
+        ..OrbitCamera::default()
+    };
+    let jersey = gs_model::presets::fabrics()
+        .into_iter()
+        .find(|f| f.id == "jersey")
+        .unwrap();
+    let mut row: Option<RgbaImage> = None;
+    for preset in [None, Some(0), Some(2)] {
+        let mut project = drape_project(&jersey, 6.0);
+        if let Some(k) = preset {
+            project.pieces[0]
+                .interfacings
+                .push(gs_model::Interfacing::preset(
+                    "einlage",
+                    gs_model::InterfacingArea::Piece,
+                    k,
+                ));
+        }
+        let (mesh, initial) = drape_initial(&project);
+        let setup = gs_sim::build_sim_setup(&project, &mesh, &initial);
+        let mut solver = GpuSolver::new(&ctx, setup, &dsdf).expect("GPU-Solver");
+        solver.step(180, 1.0 / 60.0);
+        let r = evaluate_drape(&solver.positions());
+        println!(
+            "Einlage {:?}: Fallkoeffizient {:.2}, {} Falten",
+            preset.map(|k| gs_model::INTERFACING_PRESETS[k].0),
+            r.coefficient,
+            r.nodes
+        );
+        let colors = vec![piece_color(1); mesh.vertex_count()];
+        let cloth = ClothGpu::new(
+            &renderer,
+            &ctx.device,
+            Some(solver.particles_buffer()),
+            mesh.vertex_count(),
+            &mesh.triangles,
+            &mesh.seam_pairs,
+            &colors,
+        );
+        let img = renderer.capture(
+            &ctx,
+            [600, 600],
+            &cam,
+            &Scene {
+                avatar: Some(&stand_gpu),
+                prop: None,
+                cloth: Some(&cloth),
+                show_avatar: true,
+            },
+        );
+        row = Some(match row {
+            None => img,
+            Some(prev) => side_by_side(&prev, &img),
+        });
+    }
+    let path = format!("{dir}/verarbeitung-einlage.png");
+    row.unwrap().save(&path).unwrap();
+    println!("{path}");
+}
+
 fn main() {
     let dir = std::env::args()
         .nth(1)
@@ -647,6 +801,14 @@ fn main() {
             .and_then(|s| s.parse().ok())
             .unwrap_or(120);
         refit_shots(&dir, frames);
+        return;
+    }
+    if which == "verarbeitung" {
+        let frames = std::env::args()
+            .nth(3)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(240);
+        finishing_shots(&dir, frames);
         return;
     }
     if which == "requisit" {

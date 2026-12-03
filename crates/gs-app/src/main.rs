@@ -5,6 +5,7 @@
 mod app;
 mod avatar_panel;
 mod export_panel;
+mod finishing_panel;
 mod grading_panel;
 mod pattern_panel;
 mod pattern_view;

@@ -37,7 +37,8 @@ pub struct SimSetup {
     pub contact: Vec<[f32; 2]>,
     /// Punktpaare je Bedingung
     pub pairs: Vec<[u32; 2]>,
-    /// Ruhelänge, Nachgiebigkeit, Art, frei
+    /// Ruhelänge, Nachgiebigkeit, Art, Raffung (Anteil, um den die Ruhelänge
+    /// während der Nähzeit schrumpft; Gummizug und Kräuseln)
     pub params: Vec<[f32; 4]>,
     /// Beginn jeder Farbe in der Bedingungsliste, letzter Eintrag = Gesamtzahl
     pub color_offsets: Vec<u32>,
@@ -431,7 +432,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
     } else {
         SelfSetup::default()
     };
-    SimSetup {
+    let mut setup = SimSetup {
         count: n,
         particles,
         free_inv_mass,
@@ -452,7 +453,10 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         weld_members,
         weld_offsets,
         settings: project.sim.clone(),
-    }
+    };
+    // Gummizug, Kräuseln, Einlagen
+    crate::finishing::apply_finishing(project, mesh, &mut setup);
+    setup
 }
 
 /// Fasst über Nahtpaare verbundene Punkte zu Gruppen zusammen (Union-Find).

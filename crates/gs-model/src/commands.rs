@@ -159,6 +159,34 @@ pub enum Command {
         depth: f64,
         seam_id: String,
     },
+    /// Fügt einen Gummizug oder eine Kräuselung hinzu.
+    AddElastic {
+        piece_id: String,
+        elastic: Elastic,
+    },
+    /// Ersetzt den Gummizug mit derselben Kennung.
+    SetElastic {
+        piece_id: String,
+        elastic: Elastic,
+    },
+    RemoveElastic {
+        piece_id: String,
+        id: String,
+    },
+    /// Fügt eine Einlage hinzu.
+    AddInterfacing {
+        piece_id: String,
+        interfacing: Interfacing,
+    },
+    /// Ersetzt die Einlage mit derselben Kennung.
+    SetInterfacing {
+        piece_id: String,
+        interfacing: Interfacing,
+    },
+    RemoveInterfacing {
+        piece_id: String,
+        id: String,
+    },
     /// Setzt oder entfernt den Größensatz.
     SetGrading(Option<crate::grading::Grading>),
     /// Wählt die Größe, die simuliert und angezeigt wird.
@@ -228,6 +256,36 @@ fn map_seam_sides(p: &mut Project, piece_id: &str, f: impl Fn(&SeamSide) -> Opti
             (!a.is_empty() && !b.is_empty()).then(|| Seam { a, b, ..s.clone() })
         })
         .collect();
+    // Gummizüge und Einlagen an Kanten wandern genauso mit.
+    let Some(pc) = p.pieces.iter_mut().find(|x| x.id == piece_id) else {
+        return;
+    };
+    let side = |edge: usize, from: f64, to: f64| SeamSide {
+        piece_id: piece_id.to_string(),
+        edge,
+        from,
+        to,
+    };
+    pc.elastics.retain_mut(|el| match &mut el.along {
+        Along::Edge { edge, from, to } => match f(&side(*edge, *from, *to)) {
+            Some(s) => {
+                (*edge, *from, *to) = (s.edge, s.from, s.to);
+                true
+            }
+            None => false,
+        },
+        Along::Line { .. } => true,
+    });
+    pc.interfacings.retain_mut(|it| match &mut it.area {
+        InterfacingArea::Edge { edge, .. } => match f(&side(*edge, 0.0, 1.0)) {
+            Some(s) => {
+                *edge = s.edge;
+                true
+            }
+            None => false,
+        },
+        _ => true,
+    });
 }
 
 impl Command {
@@ -483,6 +541,8 @@ impl Command {
             }
             Command::RemoveInternalLine { piece_id, id } => map_piece(p, piece_id, |pc| {
                 pc.internal_lines.retain(|l| &l.id != id);
+                pc.elastics
+                    .retain(|e| !matches!(&e.along, Along::Line { line_id } if line_id == id));
                 Ok(())
             }),
             Command::SetFoldAngle {
@@ -512,6 +572,9 @@ impl Command {
             }
             Command::RemoveInternalShape { piece_id, id } => map_piece(p, piece_id, |pc| {
                 pc.internal_shapes.retain(|l| &l.id != id);
+                pc.interfacings.retain(
+                    |e| !matches!(&e.area, InterfacingArea::Shape { shape_id } if shape_id == id),
+                );
                 Ok(())
             }),
             Command::SetShapeHole { piece_id, id, hole } => map_piece(p, piece_id, |pc| {
@@ -596,6 +659,56 @@ impl Command {
                 *pc = crate::grading::proportional_rules(pc, *width, *length);
                 Ok(())
             }),
+            Command::AddElastic { piece_id, elastic } => map_piece(p, piece_id, |pc| {
+                check_elastic(pc, elastic)?;
+                if pc.elastics.iter().any(|e| e.id == elastic.id) {
+                    return Err(format!("Gummizug {} gibt es schon", elastic.id));
+                }
+                pc.elastics.push(elastic.clone());
+                Ok(())
+            }),
+            Command::SetElastic { piece_id, elastic } => map_piece(p, piece_id, |pc| {
+                check_elastic(pc, elastic)?;
+                let e = pc
+                    .elastics
+                    .iter_mut()
+                    .find(|e| e.id == elastic.id)
+                    .ok_or("Gummizug gibt es nicht")?;
+                *e = elastic.clone();
+                Ok(())
+            }),
+            Command::RemoveElastic { piece_id, id } => map_piece(p, piece_id, |pc| {
+                pc.elastics.retain(|e| &e.id != id);
+                Ok(())
+            }),
+            Command::AddInterfacing {
+                piece_id,
+                interfacing,
+            } => map_piece(p, piece_id, |pc| {
+                check_interfacing(pc, interfacing)?;
+                if pc.interfacings.iter().any(|e| e.id == interfacing.id) {
+                    return Err(format!("Einlage {} gibt es schon", interfacing.id));
+                }
+                pc.interfacings.push(interfacing.clone());
+                Ok(())
+            }),
+            Command::SetInterfacing {
+                piece_id,
+                interfacing,
+            } => map_piece(p, piece_id, |pc| {
+                check_interfacing(pc, interfacing)?;
+                let e = pc
+                    .interfacings
+                    .iter_mut()
+                    .find(|e| e.id == interfacing.id)
+                    .ok_or("Einlage gibt es nicht")?;
+                *e = interfacing.clone();
+                Ok(())
+            }),
+            Command::RemoveInterfacing { piece_id, id } => map_piece(p, piece_id, |pc| {
+                pc.interfacings.retain(|e| &e.id != id);
+                Ok(())
+            }),
             Command::MirrorPiece { id, axis } => mirror_command(p, id, *axis),
             Command::DuplicateMirrored { id, new_id } => duplicate_mirrored(p, id, new_id),
             Command::Unfold { id, edge } => unfold(p, id, *edge),
@@ -609,6 +722,56 @@ impl Command {
             } => add_dart(p, id, *edge, *fraction, *width, *depth, seam_id),
         }
     }
+}
+
+fn check_elastic(pc: &Piece, e: &Elastic) -> Result<(), String> {
+    match &e.along {
+        Along::Edge { edge, from, to } => {
+            if *edge >= pc.outline.len() {
+                return Err(format!("Kante {edge} gibt es nicht"));
+            }
+            if !(0.0..=1.0).contains(from) || !(0.0..=1.0).contains(to) || (to - from).abs() < 1e-3
+            {
+                return Err("Der Abschnitt muss zwischen 0 und 1 liegen".into());
+            }
+        }
+        Along::Line { line_id } => {
+            if !pc.internal_lines.iter().any(|l| &l.id == line_id) {
+                return Err(format!("Innenlinie {line_id} gibt es nicht"));
+            }
+        }
+    }
+    if !(e.ratio.is_finite() && (0.2..=1.0).contains(&e.ratio)) {
+        return Err("Die Raffung muss zwischen 20 % und 100 % liegen".into());
+    }
+    if !(e.force.is_finite() && e.force > 0.0) {
+        return Err("Die Zugkraft muss größer als 0 sein".into());
+    }
+    Ok(())
+}
+
+fn check_interfacing(pc: &Piece, it: &Interfacing) -> Result<(), String> {
+    match &it.area {
+        InterfacingArea::Piece => {}
+        InterfacingArea::Shape { shape_id } => {
+            if !pc.internal_shapes.iter().any(|s| &s.id == shape_id) {
+                return Err(format!("Innenform {shape_id} gibt es nicht"));
+            }
+        }
+        InterfacingArea::Edge { edge, width } => {
+            if *edge >= pc.outline.len() {
+                return Err(format!("Kante {edge} gibt es nicht"));
+            }
+            if !(width.is_finite() && *width > 0.0) {
+                return Err("Die Breite muss größer als 0 sein".into());
+            }
+        }
+    }
+    let ok = |v: f64| v.is_finite() && v >= 1.0;
+    if !ok(it.stretch) || !ok(it.bend) || !(it.weight.is_finite() && it.weight >= 0.0) {
+        return Err("Einlagen versteifen nur (Faktoren ab 1, Gewicht ab 0)".into());
+    }
+    Ok(())
 }
 
 fn clean_width(w: f64) -> f64 {
@@ -807,11 +970,40 @@ fn duplicate_mirrored(p: &Project, id: &str, new_id: &str) -> Result<Project, St
     copy.placement.offset[0] = -pc.placement.offset[0];
     let b = bounds(&outline_polygon(&pc.outline, 16));
     copy.sheet = pc.sheet.map(|s| [s[0] + (b.max_x - b.min_x) + 60.0, s[1]]);
+    let mut renamed: std::collections::HashMap<String, String> = Default::default();
     for (k, l) in copy.internal_lines.iter_mut().enumerate() {
-        l.id = format!("{new_id}-linie{}", k + 1);
+        let id = format!("{new_id}-linie{}", k + 1);
+        renamed.insert(std::mem::replace(&mut l.id, id.clone()), id);
     }
     for (k, sh) in copy.internal_shapes.iter_mut().enumerate() {
-        sh.id = format!("{new_id}-form{}", k + 1);
+        let id = format!("{new_id}-form{}", k + 1);
+        renamed.insert(std::mem::replace(&mut sh.id, id.clone()), id);
+    }
+    let n = copy.outline.len();
+    for (k, el) in copy.elastics.iter_mut().enumerate() {
+        el.id = format!("{new_id}-gummi{}", k + 1);
+        match &mut el.along {
+            Along::Edge { edge, from, to } => {
+                (*edge, *from, *to) = (n - 1 - *edge, 1.0 - *from, 1.0 - *to);
+            }
+            Along::Line { line_id } => {
+                if let Some(r) = renamed.get(line_id) {
+                    *line_id = r.clone();
+                }
+            }
+        }
+    }
+    for (k, it) in copy.interfacings.iter_mut().enumerate() {
+        it.id = format!("{new_id}-einlage{}", k + 1);
+        match &mut it.area {
+            InterfacingArea::Edge { edge, .. } => *edge = n - 1 - *edge,
+            InterfacingArea::Shape { shape_id } => {
+                if let Some(r) = renamed.get(shape_id) {
+                    *shape_id = r.clone();
+                }
+            }
+            InterfacingArea::Piece => {}
+        }
     }
     let mut next = p.clone();
     next.pieces.push(copy);
@@ -1026,6 +1218,44 @@ fn add_dart(
             (!a.is_empty() && !b.is_empty()).then(|| Seam { a, b, ..s.clone() })
         })
         .collect();
+    // Gummizüge und Einlagen an Kanten: genauso teilen bzw. weiterrücken
+    let pc = &mut next.pieces[idx];
+    let mut elastics = Vec::new();
+    for el in &pc.elastics {
+        let Along::Edge { edge: e, from, to } = el.along else {
+            elastics.push(el.clone());
+            continue;
+        };
+        let parts = split(&SeamSide {
+            piece_id: id.to_string(),
+            edge: e,
+            from,
+            to,
+        });
+        for (k, s) in parts.into_iter().enumerate() {
+            elastics.push(Elastic {
+                id: if k == 0 {
+                    el.id.clone()
+                } else {
+                    format!("{}-{}", el.id, k + 1)
+                },
+                along: Along::Edge {
+                    edge: s.edge,
+                    from: s.from,
+                    to: s.to,
+                },
+                ..el.clone()
+            });
+        }
+    }
+    pc.elastics = elastics;
+    for it in &mut pc.interfacings {
+        if let InterfacingArea::Edge { edge: e, .. } = &mut it.area
+            && *e > edge
+        {
+            *e += 3;
+        }
+    }
     next.seams.push(Seam {
         id: seam_id.to_string(),
         a: vec![SeamSide::whole(id, i1)],
