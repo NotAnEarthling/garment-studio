@@ -140,7 +140,9 @@ impl CpuSolver {
             let rest = if ConstraintKind::from_f32(prm[2]) == ConstraintKind::Seam {
                 prm[0] * scale
             } else {
-                prm[0]
+                // Gummizug/Kräuseln: zieht sich in der ersten Hälfte der Nähzeit
+                // zusammen, damit weite Teile nicht vorher abrutschen
+                prm[0] * (1.0 - prm[3] * (2.0 * (1.0 - scale)).min(1.0))
             };
             let alpha = prm[1] * inv;
             let dl = -(len - rest) / (wsum + alpha) / len;

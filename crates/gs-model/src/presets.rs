@@ -108,6 +108,8 @@ fn piece(
         internal_shapes: vec![],
         state: PieceState::Active,
         seam_allowance: 10.0,
+        elastics: vec![],
+        interfacings: vec![],
     }
 }
 
@@ -309,6 +311,113 @@ pub fn skirt_project() -> Project {
     }
 }
 
+/// Rechteckrock aus zwei Bahnen (Kanten: 0 Saum, 1 rechts, 2 Bund, 3 links).
+fn rect_skirt(width: f64) -> (Vec<Piece>, Vec<Seam>) {
+    let panel = |id: &str, name: &str, slot: PlacementSlot, sheet: Vec2| {
+        let mut p = piece(
+            id,
+            name,
+            vec![
+                Op::corner(-width / 2.0, 0.0),
+                Op::corner(width / 2.0, 0.0),
+                Op::corner(width / 2.0, 600.0),
+                Op::corner(-width / 2.0, 600.0),
+            ],
+            slot,
+            [0.0, -1005.0],
+            sheet,
+        );
+        p.fabric_id = "poplin".into();
+        p
+    };
+    let off = width / 2.0 + 30.0;
+    (
+        vec![
+            panel("front", "Rock vorne", PlacementSlot::Front, [-off, 0.0]),
+            panel("back", "Rock hinten", PlacementSlot::Back, [off, 0.0]),
+        ],
+        vec![
+            seam("side-l", ("front", 1), ("back", 3)),
+            seam("side-r", ("front", 3), ("back", 1)),
+        ],
+    )
+}
+
+/// Rechteckrock mit Gummizug im Bund: beide Bahnen sind oben auf 50 % gerafft.
+pub fn elastic_skirt_project() -> Project {
+    let (mut pieces, seams) = rect_skirt(640.0);
+    for (k, p) in pieces.iter_mut().enumerate() {
+        p.elastics.push(Elastic {
+            id: format!("gummi{}", k + 1),
+            along: Along::Edge {
+                edge: 2,
+                from: 0.0,
+                to: 1.0,
+            },
+            kind: ElasticKind::Elastic,
+            ratio: 0.5,
+            force: 20.0,
+        });
+    }
+    Project {
+        name: "Gummizugrock".into(),
+        pieces,
+        seams,
+        grading: None,
+        ..tshirt_project()
+    }
+}
+
+/// Gekräuselter Rock: zwei weite Bahnen an einen kurzen Bund genäht (die längere
+/// Nahtseite wird automatisch gekräuselt), der Bund hat eine Einlage.
+pub fn gathered_skirt_project() -> Project {
+    let (mut pieces, mut seams) = rect_skirt(640.0);
+    let mut band = Piece {
+        outline: vec![
+            Op::corner(-360.0, 0.0),
+            Op::corner(360.0, 0.0),
+            Op::corner(360.0, 50.0),
+            Op::corner(-360.0, 50.0),
+        ],
+        ..piece(
+            "band",
+            "Bund",
+            vec![],
+            PlacementSlot::Front,
+            [0.0, -405.0],
+            [0.0, 680.0],
+        )
+    };
+    band.fabric_id = "poplin".into();
+    band.interfacings
+        .push(Interfacing::preset("einlage1", InterfacingArea::Piece, 1));
+    pieces.push(band);
+    let part = |id: &str, edge: usize, from: f64, to: f64| SeamSide {
+        piece_id: id.into(),
+        edge,
+        from,
+        to,
+    };
+    seams.push(Seam {
+        id: "bund".into(),
+        a: vec![SeamSide::whole("band", 0)],
+        b: vec![
+            part("back", 2, 0.5, 0.0),
+            part("front", 2, 1.0, 0.0),
+            part("back", 2, 1.0, 0.5),
+        ],
+        direction: SeamDirection::Same,
+    });
+    seams.push(seam("bund-hinten", ("band", 1), ("band", 3)));
+    Project {
+        name: "Kräuselrock".into(),
+        pieces,
+        seams,
+        grading: None,
+        ..tshirt_project()
+    }
+}
+
 pub fn empty_project() -> Project {
     Project {
         name: "Neues Projekt".into(),
@@ -342,5 +451,7 @@ pub fn rectangle_piece(id: &str, name: &str, w: f64, h: f64, x: f64, y: f64) -> 
         internal_shapes: vec![],
         state: PieceState::Active,
         seam_allowance: 0.0,
+        elastics: vec![],
+        interfacings: vec![],
     }
 }
