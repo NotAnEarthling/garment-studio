@@ -6,6 +6,7 @@
 
 mod cpu;
 pub mod drape;
+pub mod finishing;
 mod gpu;
 mod placement;
 pub mod refit;

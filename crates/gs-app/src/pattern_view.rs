@@ -319,7 +319,7 @@ impl PatternView {
         }
     }
 
-    fn to_screen(&self, rect: Rect, w: P2) -> Pos2 {
+    pub(crate) fn to_screen(&self, rect: Rect, w: P2) -> Pos2 {
         rect.center() + self.pan + Vec2::new(w[0] as f32 * self.scale, -w[1] as f32 * self.scale)
     }
 
@@ -1051,6 +1051,7 @@ impl PatternView {
                 painter.add(Shape::line(pts, Stroke::new(1.4, ink)));
             }
         }
+        self.draw_finishing(painter, rect, pc, off);
         for (i, p) in pc.outline.iter().enumerate() {
             let s = self.to_screen(rect, add(p.pos(), off));
             let active = sel_point == Some(i);

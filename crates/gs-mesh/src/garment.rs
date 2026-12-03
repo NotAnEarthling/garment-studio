@@ -14,6 +14,10 @@ pub struct PieceMeshInfo {
     pub tri_count: usize,
     /// globale Indizes der Randpunkte in Konturreihenfolge
     pub boundary: Vec<u32>,
+    /// Kante und Anteil der Kantenlänge je Randpunkt (parallel zu `boundary`)
+    pub boundary_at: Vec<(usize, f64)>,
+    /// Innenlinien: Kennung und globale Punktfolge
+    pub lines: Vec<(String, Vec<u32>)>,
 }
 
 /// Kante einer Innenlinie mit ihrem Faltwinkel (Grad, 180 = flach).
@@ -122,8 +126,9 @@ fn sample_boundary(
     piece: &Piece,
     tables: &[EdgeTable],
     sides: &[SideRef],
-) -> (Vec<P2>, HashMap<SegKey, Vec<u32>>) {
+) -> (Vec<P2>, Vec<(usize, f64)>, HashMap<SegKey, Vec<u32>>) {
     let mut points: Vec<P2> = Vec::new();
+    let mut at: Vec<(usize, f64)> = Vec::new();
     let mut pending: Vec<(SegKey, usize, usize, bool)> = Vec::new();
     for (e, t) in tables.iter().enumerate().take(piece.outline.len()) {
         let mut on_edge: Vec<Interval> = sides
@@ -176,10 +181,9 @@ fn sample_boundary(
                 pending.push((key, points.len(), count, side.from > side.to));
             }
             for j in 0..count {
-                points.push(point_at_fraction(
-                    t,
-                    iv.lo + (iv.hi - iv.lo) * j as f64 / count as f64,
-                ));
+                let f = iv.lo + (iv.hi - iv.lo) * j as f64 / count as f64;
+                points.push(point_at_fraction(t, f));
+                at.push((e, f));
             }
         }
     }
@@ -193,7 +197,7 @@ fn sample_boundary(
         }
         side_indices.insert(key, idx);
     }
-    (points, side_indices)
+    (points, at, side_indices)
 }
 
 /// Teilt `n` Abschnitte nach Länge auf die Teilstücke auf (jedes mindestens 1).
@@ -328,10 +332,12 @@ pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
             }
         }
         let h = pc.resolution;
-        let (points, side_indices) = sample_boundary(pc, &tables[pc.id.as_str()], &sides);
+        let (points, boundary_at, side_indices) =
+            sample_boundary(pc, &tables[pc.id.as_str()], &sides);
         let mut holes = Vec::new();
         let mut lines = Vec::new();
         let mut angles = Vec::new();
+        let mut line_ids: Vec<Option<&str>> = Vec::new();
         for shape in &pc.internal_shapes {
             let poly = resample_closed(&outline_polygon(&shape.outline, 16), h);
             if poly.len() < 3 {
@@ -344,6 +350,7 @@ pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
                 closed.push(poly[0]);
                 lines.push(closed);
                 angles.push(None);
+                line_ids.push(None);
             }
         }
         for line in &pc.internal_lines {
@@ -352,6 +359,7 @@ pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
             }
             lines.push(resample_polyline(&line.points, h));
             angles.push(Some(line.fold_angle as f32));
+            line_ids.push(Some(&line.id));
         }
         let m = triangulate_with(&points, &holes, &lines, h);
         let v_start = mesh.rest2d.len() as u32;
@@ -366,6 +374,17 @@ pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
                 }
             }
         }
+        let piece_lines: Vec<(String, Vec<u32>)> = m
+            .line_vertices
+            .iter()
+            .zip(&line_ids)
+            .filter_map(|(idx, id)| {
+                Some((
+                    (*id)?.to_string(),
+                    idx.iter().map(|i| i + v_start).collect(),
+                ))
+            })
+            .collect();
         let m = m.mesh;
         mesh.rest2d.extend_from_slice(&m.points);
         mesh.piece_of
@@ -383,6 +402,8 @@ pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
             tri_start: t_start,
             tri_count: m.triangles.len(),
             boundary: (0..m.boundary_count as u32).map(|i| i + v_start).collect(),
+            boundary_at,
+            lines: piece_lines,
         });
     }
 

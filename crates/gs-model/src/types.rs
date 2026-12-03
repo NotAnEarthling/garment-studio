@@ -175,17 +175,23 @@ pub struct Piece {
     /// für Zeichnung und Ausgabe, die Simulation rechnet mit der Nählinie.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub seam_allowance: f64,
+    /// Gummizüge und Kräuselungen (Stoffverarbeitung).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub elastics: Vec<Elastic>,
+    /// Einlagen (aufgebügelte Verstärkungen).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interfacings: Vec<Interfacing>,
     /// Lage: Teile mit höherer Lage liegen außen (Knopfleiste, Tasche, Jacke über Hemd).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub layer: u32,
 }
 
-fn is_zero_u32(v: &u32) -> bool {
-    *v == 0
-}
-
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 impl Piece {
@@ -254,6 +260,132 @@ pub struct InternalShape {
     pub outline: Vec<OutlinePoint>,
     #[serde(default)]
     pub hole: bool,
+}
+
+/// Wo ein Gummizug oder eine Kräuselung im Teil liegt.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "on")]
+pub enum Along {
+    /// Abschnitt der Konturkante `edge` (Anteile 0 bis 1 der Kantenlänge).
+    Edge { edge: usize, from: f64, to: f64 },
+    /// Eine Innenlinie des Teils.
+    Line { line_id: String },
+}
+
+/// Art der Raffung.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ElasticKind {
+    /// Gummiband: zieht zusammen und gibt beim Dehnen nach.
+    Elastic,
+    /// Kräuselfaden: zieht fest auf die eingestellte Länge zusammen.
+    Gather,
+}
+
+impl ElasticKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Elastic => "Gummizug",
+            Self::Gather => "Kräuseln",
+        }
+    }
+}
+
+/// Gummizug oder Kräuselung: der Stoff entlang einer Kante oder Innenlinie wird
+/// auf einen Teil seiner Länge zusammengezogen und legt sich dabei in Falten.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Elastic {
+    pub id: String,
+    pub along: Along,
+    pub kind: ElasticKind,
+    /// Länge danach durch Länge davor (0,3 bis 1).
+    pub ratio: f64,
+    /// Zugkraft des Gummibands in N bei 100 % Dehnung (nur Gummizug).
+    #[serde(default = "default_elastic_force")]
+    pub force: f64,
+}
+
+fn default_elastic_force() -> f64 {
+    ELASTIC_FORCE
+}
+
+/// Zugkraft eines mittleren Wäschegummis (N bei 100 % Dehnung).
+pub const ELASTIC_FORCE: f64 = 12.0;
+
+impl Elastic {
+    pub fn sanitized_ratio(&self) -> f64 {
+        if self.ratio.is_finite() {
+            self.ratio.clamp(0.2, 1.0)
+        } else {
+            1.0
+        }
+    }
+}
+
+/// Bereich einer Einlage.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "on")]
+pub enum InterfacingArea {
+    /// Das ganze Teil.
+    Piece,
+    /// Eine Innenform des Teils.
+    Shape { shape_id: String },
+    /// Streifen der Breite `width` (mm) entlang der Konturkante `edge`.
+    Edge { edge: usize, width: f64 },
+}
+
+/// Einlage (Fixierung): versteift den Stoff in einem Bereich gegen Dehnen und
+/// Biegen und macht ihn etwas schwerer, wie aufgebügelte Vlies- oder Gewebeeinlage.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Interfacing {
+    pub id: String,
+    pub area: InterfacingArea,
+    /// Faktor auf die Zugsteifigkeit (1 = unverändert).
+    pub stretch: f64,
+    /// Faktor auf die Biegesteifigkeit.
+    pub bend: f64,
+    /// Zusätzliches Flächengewicht in g/m².
+    pub weight: f64,
+}
+
+/// Einlagen-Vorlagen: Name, Zugfaktor, Biegefaktor, Gewicht (g/m²).
+pub const INTERFACING_PRESETS: [(&str, f64, f64, f64); 3] = [
+    ("Leicht", 1.5, 3.0, 25.0),
+    ("Mittel", 2.5, 8.0, 45.0),
+    ("Fest", 4.0, 20.0, 80.0),
+];
+
+impl Interfacing {
+    /// Einlage nach Vorlage `preset` (Index in [`INTERFACING_PRESETS`]).
+    pub fn preset(id: &str, area: InterfacingArea, preset: usize) -> Self {
+        let (_, stretch, bend, weight) = INTERFACING_PRESETS[preset.min(2)];
+        Self {
+            id: id.into(),
+            area,
+            stretch,
+            bend,
+            weight,
+        }
+    }
+    /// Name der passenden Vorlage, falls die Werte einer entsprechen.
+    pub fn preset_name(&self) -> Option<&'static str> {
+        INTERFACING_PRESETS
+            .iter()
+            .find(|p| p.1 == self.stretch && p.2 == self.bend && p.3 == self.weight)
+            .map(|p| p.0)
+    }
+    /// Kennwerte in sinnvollen Grenzen.
+    pub fn factors(&self) -> (f64, f64, f64) {
+        let pos = |v: f64, hi: f64| if v.is_finite() { v.clamp(1.0, hi) } else { 1.0 };
+        let w = if self.weight.is_finite() {
+            self.weight.clamp(0.0, 500.0)
+        } else {
+            0.0
+        };
+        (pos(self.stretch, 50.0), pos(self.bend, 500.0), w)
+    }
 }
 
 /// Hält einen Stoffpunkt im Raum fest.
@@ -502,6 +634,8 @@ impl Project {
                     && !self.pieces.iter().any(|p| {
                         p.internal_lines.iter().any(|l| &l.id == id)
                             || p.internal_shapes.iter().any(|l| &l.id == id)
+                            || p.elastics.iter().any(|l| &l.id == id)
+                            || p.interfacings.iter().any(|l| &l.id == id)
                     })
             })
             .unwrap()
