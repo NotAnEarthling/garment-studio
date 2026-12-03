@@ -11,6 +11,7 @@ mod placement;
 pub mod refit;
 pub mod selfcol;
 mod setup;
+pub mod transfer;
 
 pub use cpu::CpuSolver;
 pub use gpu::{GpuContext, GpuSolver};

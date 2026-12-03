@@ -15,8 +15,10 @@ fn laedt_eine_datei_aus_der_web_fassung() {
     let p = parse_project(json).unwrap();
     // Die Web-Fassung rechnete gröber: 16 mm Netzweite, 20 Teilschritte.
     let mut expected = tshirt_project();
+    // Nahtzugaben kennt die Web-Fassung nicht.
     for pc in &mut expected.pieces {
         pc.resolution = 16.0;
+        pc.seam_allowance = 0.0;
     }
     expected.sim.substeps = 20;
     // Die Web-Datei hat drei Stoffe; sie bekommen die Kennwerte der Bibliothek,

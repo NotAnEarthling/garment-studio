@@ -1,5 +1,10 @@
 //! 2D-Schnittansicht: Teile zeigen, Punkte und Teile verschieben, zeichnen, nähen,
-//! Innenlinien und Innenformen anlegen.
+//! Innenlinien und Innenformen anlegen. Die Konstruktionswerkzeuge (Rechteck,
+//! Ellipse, Kurve, Abnäher, Maßband, Griffe, Fadenlauf) stehen in [`tools`].
+
+mod tools;
+
+pub use tools::fmt_len;
 
 use crate::app::{GarmentApp, Tool};
 use egui::{Color32, Pos2, Rect, Sense, Shape, Stroke, Vec2};
@@ -32,6 +37,17 @@ enum Drag {
         id: String,
         index: usize,
     },
+    /// Bézier-Griff des gewählten Punkts
+    Handle {
+        id: String,
+        index: usize,
+        out: bool,
+    },
+    /// Fadenlaufpfeil drehen (Mitte des Pfeils, Weltkoordinaten)
+    Grain {
+        id: String,
+        center: P2,
+    },
     Piece {
         id: String,
         start_sheet: P2,
@@ -58,6 +74,53 @@ pub struct PatternView {
     /// Teil und Punkte (im Teil, mm) einer Innenlinie oder Innenform im Aufbau
     inner_piece: Option<String>,
     inner_points: Vec<P2>,
+    /// Gewählte Kante des gewählten Teils (Kante i läuft von Punkt i nach i+1)
+    pub selected_edge: Option<usize>,
+    /// Konstruktionswerkzeuge: laufende Geste
+    construct: Option<tools::Gesture>,
+    /// Ergebnis des Maßbands (Weltkoordinaten)
+    measure: Option<(P2, P2)>,
+    /// Öffnung und Länge neuer Abnäher (mm); 0 = Vorgabe
+    pub dart_width: f64,
+    pub dart_depth: f64,
+    /// Schnittänderungen legen den Stoff neu um, statt die drapierte Lage zu übernehmen
+    pub reset_on_edit: bool,
+    /// Zeitpunkt der letzten Übernahme während einer Geste (s)
+    pub live_at: f64,
+    last_tool: Option<Tool>,
+}
+
+/// Legt ein neues Teil aus einer Kontur in Blattkoordinaten an. Der Ursprung des
+/// Teils liegt unten in der Mitte, das Teil bleibt auf dem Blatt, wo es gezeichnet wurde.
+fn add_drawn_piece(app: &mut GarmentApp, mut outline: Vec<OutlinePoint>) {
+    let b = bounds(&outline_polygon(&outline, 16));
+    let origin = [((b.min_x + b.max_x) / 2.0).round(), b.min_y.round()];
+    for p in &mut outline {
+        p.x -= origin[0];
+        p.y -= origin[1];
+    }
+    let project = app.history.present();
+    let id = project.fresh_id("teil");
+    let n = project.pieces.len() + 1;
+    let mut piece = rectangle_piece(
+        &id,
+        &format!("Teil {n}"),
+        b.max_x - b.min_x,
+        b.max_y - b.min_y,
+        0.0,
+        0.0,
+    );
+    piece.outline = outline;
+    piece.sheet = Some(origin);
+    if app.run(Command::AddPiece(piece)) {
+        app.selected_piece = Some(id);
+        app.selected_point = None;
+        app.status = format!(
+            "Neues Teil {} × {}. Platzierung rechts einstellen.",
+            tools::fmt_len(b.max_x - b.min_x),
+            tools::fmt_len(b.max_y - b.min_y)
+        );
+    }
 }
 
 /// Rundet einen Kantenanteil und rastet nahe den Enden ein.
@@ -121,6 +184,8 @@ fn with_alpha(c: [u8; 4], a: u8) -> Color32 {
 
 impl PatternView {
     pub fn cancel(&mut self) {
+        self.construct = None;
+        self.measure = None;
         self.draw_points.clear();
         self.seam_sides = Default::default();
         self.seam_on_b = false;
@@ -384,6 +449,17 @@ impl PatternView {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::from_gray(246));
         let hover = resp.hover_pos();
+        if self.last_tool != Some(app.tool) {
+            if self.last_tool.is_some() {
+                app.status = app.tool.hint().into();
+            }
+            self.last_tool = Some(app.tool);
+            self.construct = None;
+            self.measure = None;
+        }
+        if app.selected_piece.is_none() {
+            self.selected_edge = None;
+        }
 
         // Zoom um den Zeiger
         if let Some(h) = hover {
@@ -405,6 +481,9 @@ impl PatternView {
         let project = app.history.present().clone();
         let offsets = sheet_offsets(&project);
         self.draw_grid(&painter, rect);
+        for (i, (pc, off)) in project.pieces.iter().zip(&offsets).enumerate() {
+            self.draw_allowance(&painter, rect, pc, *off, piece_color(i));
+        }
         for (i, (pc, off)) in project.pieces.iter().zip(&offsets).enumerate() {
             let selected = app.selected_piece.as_deref() == Some(pc.id.as_str());
             self.draw_piece(
@@ -455,7 +534,9 @@ impl PatternView {
                 );
             }
         }
+        self.draw_construction(&painter, rect, app, &project, &offsets, hover);
         self.draw_tool_overlay(&painter, rect, app, &project, &offsets, hover);
+        self.tool_options(ui, rect, app);
     }
 
     fn handle_input(
@@ -474,7 +555,10 @@ impl PatternView {
                     && let Some(p) = resp.interact_pointer_pos()
                 {
                     let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
-                    if let Some((id, index)) = self.pick_point(
+                    if let Some(d) = self.pick_handle_or_grain(rect, app, project, offsets, press) {
+                        app.history.begin_gesture();
+                        self.drag = Some(d);
+                    } else if let Some((id, index)) = self.pick_point(
                         rect,
                         project,
                         offsets,
@@ -483,6 +567,7 @@ impl PatternView {
                     ) {
                         app.selected_piece = Some(id.clone());
                         app.selected_point = Some(index);
+                        self.selected_edge = None;
                         app.history.begin_gesture();
                         self.drag = Some(Drag::Point { id, index });
                     } else if let Some(id) = self.pick_piece(rect, project, offsets, press) {
@@ -528,11 +613,42 @@ impl PatternView {
                             });
                         }
                         Some(Drag::Pan) => self.pan += resp.drag_delta(),
+                        Some(Drag::Handle { id, index, out }) => {
+                            let (id, index, out) = (id.clone(), *index, *out);
+                            let shift = ui.input(|i| i.modifiers.shift);
+                            self.drag_handle(app, project, offsets, &id, index, out, w, shift);
+                        }
+                        Some(Drag::Grain { id, center }) => {
+                            // Knopf sitzt am unteren Ende des Pfeils
+                            let d = sub(*center, w);
+                            let mut g = d[0].atan2(d[1]).to_degrees();
+                            let step = if ui.input(|i| i.modifiers.shift) {
+                                45.0
+                            } else {
+                                1.0
+                            };
+                            g = (g / step).round() * step;
+                            let g = g.rem_euclid(180.0);
+                            app.run(Command::SetGrain {
+                                id: id.clone(),
+                                grain: g,
+                            });
+                            app.status =
+                                format!("Fadenlauf {g:.0}° (Umschalt rastet in 45°-Schritten)");
+                        }
                         None => {}
                     }
                 }
                 if resp.drag_stopped() {
-                    if matches!(self.drag, Some(Drag::Point { .. } | Drag::Piece { .. })) {
+                    if matches!(
+                        self.drag,
+                        Some(
+                            Drag::Point { .. }
+                                | Drag::Piece { .. }
+                                | Drag::Handle { .. }
+                                | Drag::Grain { .. }
+                        )
+                    ) {
                         app.history.end_gesture();
                     }
                     self.drag = None;
@@ -564,12 +680,24 @@ impl PatternView {
                     {
                         app.selected_piece = Some(id);
                         app.selected_point = Some(index);
+                        self.selected_edge = None;
+                    } else if let Some((id, edge, _)) = self.pick_edge(rect, project, offsets, p) {
+                        let len = project
+                            .piece(&id)
+                            .map(|pc| edge_table_default(&pc.outline, edge).length)
+                            .unwrap_or(0.0);
+                        app.status = format!("Kante {edge}: {}", tools::fmt_len(len));
+                        app.selected_piece = Some(id);
+                        app.selected_point = None;
+                        self.selected_edge = Some(edge);
                     } else if let Some(id) = self.pick_piece(rect, project, offsets, p) {
                         app.selected_piece = Some(id);
                         app.selected_point = None;
+                        self.selected_edge = None;
                     } else {
                         app.selected_piece = None;
                         app.selected_point = None;
+                        self.selected_edge = None;
                     }
                 }
                 if resp.secondary_clicked()
@@ -717,6 +845,9 @@ impl PatternView {
                     self.pan += resp.drag_delta();
                 }
             }
+            Tool::Rect | Tool::Ellipse | Tool::Curve | Tool::Dart | Tool::Measure => {
+                self.construction_input(ui, rect, resp, app, project, offsets);
+            }
         }
         if app.tool != Tool::Draw {
             self.draw_points.clear();
@@ -737,29 +868,11 @@ impl PatternView {
         if signed_area(&pts) < 0.0 {
             pts.reverse();
         }
-        let b = bounds(&pts);
-        let origin = [((b.min_x + b.max_x) / 2.0).round(), b.min_y.round()];
-        let project = app.history.present();
-        let id = project.fresh_id("teil");
-        let n = project.pieces.len() + 1;
-        let mut piece = rectangle_piece(
-            &id,
-            &format!("Teil {n}"),
-            b.max_x - b.min_x,
-            b.max_y - b.min_y,
-            0.0,
-            0.0,
-        );
-        piece.outline = pts
+        let outline = pts
             .iter()
-            .map(|p| OutlinePoint::corner(p[0] - origin[0], p[1] - origin[1]))
+            .map(|p| OutlinePoint::corner(p[0], p[1]))
             .collect();
-        piece.sheet = Some(origin);
-        if app.run(Command::AddPiece(piece)) {
-            app.selected_piece = Some(id);
-            app.selected_point = None;
-            app.status = "Neues Teil angelegt. Platzierung rechts einstellen.".into();
-        }
+        add_drawn_piece(app, outline);
     }
 
     fn draw_grid(&self, painter: &egui::Painter, rect: Rect) {

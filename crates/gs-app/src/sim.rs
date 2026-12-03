@@ -5,6 +5,7 @@ use gs_avatar::{AvatarData, Sdf};
 use gs_model::{PieceState, Project, serialize_project};
 use gs_render::{ClothGpu, Renderer, piece_color};
 use gs_sim::refit::{RefitPlan, RefitRun, RefitStep};
+use gs_sim::transfer::prepare_simulation_from;
 use gs_sim::{
     CpuSolver, GpuContext, GpuSolver, Metrics, Prepared, Solver, metrics, pinned_vertices,
     prepare_simulation_at,
@@ -64,6 +65,10 @@ fn fixed_map(project: &Project, prep: &Prepared) -> HashMap<u32, Option<Vec3>> {
 pub struct Simulation {
     pub prep: Prepared,
     pub structure: String,
+    /// Projektstand, aus dem diese Simulation gebaut wurde
+    pub built_from: Project,
+    /// Lage aus einer drapierten Simulation übernommen (Zeit beginnt wieder bei 0)
+    pub followed: bool,
     fixed: HashMap<u32, Option<Vec3>>,
     pub solver: AnySolver,
     pub cloth: ClothGpu,
@@ -102,7 +107,46 @@ impl Simulation {
         renderer: &Renderer,
         backend: Backend,
     ) -> Result<Self, String> {
-        let prep = prepare_simulation_at(project, avatar, start);
+        Self::from_prepared(
+            prepare_simulation_at(project, avatar, start),
+            project,
+            sdf,
+            ctx,
+            renderer,
+            backend,
+        )
+    }
+
+    /// Neue Simulation für einen geänderten Schnitt, die die Lage des schon
+    /// drapierten Stoffs aus `old` übernimmt.
+    pub fn following(
+        old: &mut Simulation,
+        project: &Project,
+        avatar: &AvatarData,
+        sdf: &Sdf,
+        ctx: &GpuContext,
+        renderer: &Renderer,
+        backend: Backend,
+    ) -> Result<Self, String> {
+        let x: Vec<Vec3> = old
+            .positions()
+            .iter()
+            .map(|p| Vec3::from_slice(p))
+            .collect();
+        let prep = prepare_simulation_from(project, avatar, &old.built_from, &old.prep.mesh, &x);
+        let mut s = Self::from_prepared(prep, project, sdf, ctx, renderer, backend)?;
+        s.followed = true;
+        Ok(s)
+    }
+
+    fn from_prepared(
+        prep: Prepared,
+        project: &Project,
+        sdf: &Sdf,
+        ctx: &GpuContext,
+        renderer: &Renderer,
+        backend: Backend,
+    ) -> Result<Self, String> {
         let colors: Vec<[u8; 4]> = prep
             .mesh
             .piece_of
@@ -141,6 +185,8 @@ impl Simulation {
         };
         Ok(Self {
             structure: structure_key(project),
+            built_from: project.clone(),
+            followed: false,
             fixed: fixed_map(project, &prep),
             prep,
             solver,
@@ -157,7 +203,7 @@ impl Simulation {
     /// Ist der Stoff schon simuliert (dann folgt er einer neuen Figur, statt neu angelegt
     /// zu werden)?
     pub fn draped(&mut self) -> bool {
-        self.refit.is_some() || self.solver.as_dyn().time() > 0.0
+        self.refit.is_some() || self.followed || self.solver.as_dyn().time() > 0.0
     }
 
     /// Startet den Übergang; die Simulation muss auf dem Gitter des Plans aufgebaut sein.

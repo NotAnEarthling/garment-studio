@@ -10,6 +10,6 @@ pub mod presets;
 pub mod serialize;
 mod types;
 
-pub use commands::{Command, History};
+pub use commands::{Command, History, MirrorAxis};
 pub use serialize::{ProjectError, parse_project, serialize_project};
 pub use types::*;

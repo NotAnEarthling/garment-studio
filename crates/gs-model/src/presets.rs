@@ -107,6 +107,7 @@ fn piece(
         internal_lines: vec![],
         internal_shapes: vec![],
         state: PieceState::Active,
+        seam_allowance: 10.0,
     }
 }
 
@@ -320,5 +321,6 @@ pub fn rectangle_piece(id: &str, name: &str, w: f64, h: f64, x: f64, y: f64) -> 
         internal_lines: vec![],
         internal_shapes: vec![],
         state: PieceState::Active,
+        seam_allowance: 0.0,
     }
 }

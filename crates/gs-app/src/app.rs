@@ -19,6 +19,11 @@ use std::sync::Arc;
 pub enum Tool {
     Select,
     Draw,
+    Rect,
+    Ellipse,
+    Curve,
+    Dart,
+    Measure,
     Seam,
     Line,
     Shape,
@@ -27,15 +32,46 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 7] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 12] = [
         (Tool::Select, "Auswählen", "V"),
-        (Tool::Draw, "Zeichnen", "P"),
+        (Tool::Draw, "Polygon", "P"),
+        (Tool::Rect, "Rechteck", "R"),
+        (Tool::Ellipse, "Ellipse", "E"),
+        (Tool::Curve, "Kurve", "C"),
+        (Tool::Dart, "Abnäher", "D"),
+        (Tool::Measure, "Maßband", "M"),
         (Tool::Seam, "Naht", "N"),
         (Tool::Line, "Innenlinie", "I"),
         (Tool::Shape, "Innenform", "O"),
         (Tool::Grab, "Stoff ziehen", "G"),
         (Tool::Pin, "Pin", "K"),
     ];
+
+    /// Kurzhilfe für die Statuszeile beim Wechsel auf das Werkzeug.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Tool::Select => {
+                "Ziehen verschiebt; Doppelklick auf Kante: Punkt einfügen; Rechtsklick: rund/eckig"
+            }
+            Tool::Draw => "Punkte klicken; ersten Punkt anklicken oder Eingabe schließt das Teil.",
+            Tool::Rect => "Rechteck aufziehen.",
+            Tool::Ellipse => "Ellipse aufziehen, mit Umschalt als Kreis.",
+            Tool::Curve => {
+                "Kante anfassen und ziehen, um sie zu biegen. Doppelklick macht sie wieder gerade."
+            }
+            Tool::Dart => {
+                "An der Kante ansetzen und zur Spitze ziehen. Breite links oben einstellen."
+            }
+            Tool::Measure => {
+                "Zwischen zwei Stellen ziehen, um den Abstand zu messen. Punkte rasten ein."
+            }
+            Tool::Seam => "Kante anklicken (oder Abschnitt ziehen), dann die Gegenseite.",
+            Tool::Line => "In ein Teil klicken und die Linie Punkt für Punkt setzen.",
+            Tool::Shape => "In ein Teil klicken und die Form Punkt für Punkt setzen.",
+            Tool::Grab => "Stoff im 3D-Fenster ziehen.",
+            Tool::Pin => "Im 3D-Fenster auf den Stoff klicken, um ihn festzustecken.",
+        }
+    }
 }
 
 pub struct GarmentApp {
@@ -177,6 +213,39 @@ impl GarmentApp {
         }
     }
 
+    /// Schnitt geändert, Stoff schon drapiert: neue Simulation übernimmt dessen Lage.
+    fn follow_pattern(&mut self) -> bool {
+        if self.pattern.reset_on_edit || self.built_revision.is_none() {
+            return false;
+        }
+        let Some(old) = self.sim.as_mut() else {
+            return false;
+        };
+        // während die Figur wechselt, baut der gewohnte Weg neu auf
+        if old.refit.is_some() || !old.draped() {
+            return false;
+        }
+        let running = old.running;
+        let project = self.history.present().clone();
+        match Simulation::following(
+            old,
+            &project,
+            &self.avatar,
+            &self.sdf,
+            &self.ctx,
+            &self.renderer,
+            self.backend,
+        ) {
+            Ok(mut s) => {
+                s.running = running;
+                self.sim = Some(s);
+                self.built_revision = Some(self.history.revision());
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
     fn reset_sim(&mut self) {
         self.built_revision = None;
     }
@@ -255,6 +324,7 @@ impl GarmentApp {
         {
             Ok(p) => {
                 self.history.replace(p);
+                self.reset_sim();
                 self.selected_piece = None;
                 self.selected_point = None;
                 self.status = format!("Geöffnet: {}", path.display());
@@ -374,6 +444,8 @@ impl GarmentApp {
                 if self.run(Command::DeletePoint { id, index: pt }) {
                     self.selected_point = None;
                 }
+            } else if self.pattern.selected_edge.is_some() {
+                self.status = "Kante gewählt: zum Löschen des Teils erst das Teil anklicken".into();
             } else if let Some(id) = self.selected_piece.clone() {
                 self.run(Command::RemovePiece(id));
                 self.selected_piece = None;
@@ -389,14 +461,17 @@ impl GarmentApp {
             ui.menu_button("Datei", |ui| {
                 if ui.button("Neues Projekt").clicked() {
                     self.history.replace(empty_project());
+                    self.reset_sim();
                     self.file_path = None;
                 }
                 if ui.button("T-Shirt-Vorlage").clicked() {
                     self.history.replace(tshirt_project());
+                    self.reset_sim();
                     self.file_path = None;
                 }
                 if ui.button("Rock-Vorlage").clicked() {
                     self.history.replace(skirt_project());
+                    self.reset_sim();
                     self.file_path = None;
                 }
                 ui.separator();
@@ -718,6 +793,7 @@ impl GarmentApp {
                     placement,
                 });
             }
+            self.construction_panel(ui, &project, &pc);
             if !pc.internal_lines.is_empty() {
                 ui.label("Innenlinien");
             }
@@ -802,7 +878,23 @@ impl GarmentApp {
                                 .collect::<Vec<_>>()
                                 .join(" + ")
                         };
+                        let (la, lb) = (
+                            gs_model::commands::seam_length(&project, &s.a),
+                            gs_model::commands::seam_length(&project, &s.b),
+                        );
                         ui.label(format!("{} – {}", label(&s.a), label(&s.b)));
+                        let diff = (la - lb).abs();
+                        let text = format!("Δ {diff:.0} mm");
+                        if diff > 3.0 {
+                            ui.colored_label(egui::Color32::from_rgb(220, 120, 0), text)
+                        } else {
+                            ui.weak(text)
+                        }
+                        .on_hover_text(format!(
+                            "Seite A {} · Seite B {}",
+                            crate::pattern_view::fmt_len(la),
+                            crate::pattern_view::fmt_len(lb)
+                        ));
                         let mut dir = s.direction;
                         if ui
                             .small_button(if dir == SeamDirection::Opposite {
@@ -837,6 +929,13 @@ impl GarmentApp {
         ui.add(egui::Slider::new(&mut sim.substeps, 5..=120).text("Teilschritte je Bild"));
         ui.add(egui::Slider::new(&mut sim.sew_time, 0.0..=3.0).text("Nähzeit (s)"));
         ui.add(egui::Slider::new(&mut sim.damping, 0.0..=3.0).text("Dämpfung"));
+        let mut follow = !self.pattern.reset_on_edit;
+        ui.checkbox(&mut follow, "Stoff folgt Schnittänderungen")
+            .on_hover_text(
+                "An: Der drapierte Stoff passt sich an, während der Schnitt bearbeitet wird. \
+                 Aus: Jede Änderung legt die Teile neu um die Figur.",
+            );
+        self.pattern.reset_on_edit = !follow;
         if sim != project.sim && !ui.ctx().egui_is_using_pointer() {
             self.run(Command::SetSim(sim));
         }
@@ -885,7 +984,14 @@ impl eframe::App for GarmentApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.shortcuts(ctx);
         let dragging = ctx.egui_is_using_pointer();
-        if self.built_revision != Some(self.history.revision()) && !dragging {
+        let stale = self.built_revision != Some(self.history.revision());
+        if stale && dragging {
+            // während einer Geste höchstens fünfmal je Sekunde nachführen
+            let now = ctx.input(|i| i.time);
+            if now - self.pattern.live_at > 0.2 && self.follow_pattern() {
+                self.pattern.live_at = now;
+            }
+        } else if stale {
             // Nur Pins oder Einfrieren geändert: Simulation läuft weiter
             let project = self.history.present().clone();
             match &mut self.sim {
@@ -896,7 +1002,11 @@ impl eframe::App for GarmentApp {
                     sim.sync_fixed(&project, &self.ctx);
                     self.built_revision = Some(self.history.revision());
                 }
-                _ => self.rebuild_sim(),
+                _ => {
+                    if !self.follow_pattern() {
+                        self.rebuild_sim();
+                    }
+                }
             }
         }
         if let Some(s) = &mut self.sim

@@ -4,6 +4,7 @@
 
 mod app;
 mod avatar_panel;
+mod pattern_panel;
 mod pattern_view;
 mod sim;
 mod view3d;
