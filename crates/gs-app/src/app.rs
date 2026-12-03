@@ -77,6 +77,12 @@ impl Tool {
     }
 }
 
+/// Längere Nahtnamen stehen in einer eigenen Zeile über ihren Knöpfen.
+const SEAM_LABEL_CHARS: usize = 40;
+
+/// So lange fällt der Stoff nach dem Nähen in der A-Pose, bevor die Figur die Haltung wechselt.
+const DRESS_SETTLE_S: f32 = 1.0;
+
 pub struct GarmentApp {
     pub history: History,
     pub tool: Tool,
@@ -103,6 +109,9 @@ pub struct GarmentApp {
     pub export: crate::export_panel::PatternExport,
     /// Beim Größenwechsel wechselt die Menschenfigur mit
     pub size_moves_figure: bool,
+    /// Gewählte Figur in Sitz- oder Fahrradhaltung, während der Stoff noch in der A-Pose
+    /// angezogen wird; danach folgt er ihr in Stufen.
+    pose_after_dressing: Option<(AvatarData, Option<Prop>)>,
 }
 
 impl GarmentApp {
@@ -149,6 +158,7 @@ impl GarmentApp {
             avatar_panel,
             export: Default::default(),
             size_moves_figure: true,
+            pose_after_dressing: None,
         };
         app.rebuild_sim();
         Ok(app)
@@ -172,6 +182,21 @@ impl GarmentApp {
     /// Baut Netz und Solver neu, wenn sich das Dokument geändert hat.
     fn rebuild_sim(&mut self) {
         let running = self.sim.as_ref().is_some_and(|s| s.resume_after_refit());
+        // Sitzen und Radfahren: Teile lassen sich um die gebeugte Figur nicht sauber anlegen.
+        // Erst in der A-Pose anziehen, dann folgt der Stoff der gewählten Haltung.
+        if let Some((avatar, prop)) = self.pose_after_dressing.take() {
+            self.sdf = scene_sdf(&avatar, prop.as_ref());
+            self.avatar = avatar;
+            self.prop = prop;
+        }
+        if let Some(dress) = self.avatar_panel.dressing_for(&self.avatar) {
+            let target = std::mem::replace(&mut self.avatar, dress);
+            self.pose_after_dressing = Some((target, self.prop.take()));
+            self.sdf = Sdf::for_avatar(&self.avatar);
+            self.status =
+                "Stoff wird in der A-Pose angezogen, danach folgt er der gewählten Haltung"
+                    .to_string();
+        }
         let sdf = self.sdf.clone();
         let avatar = self.avatar.clone();
         self.sim = self.build_sim(&avatar, &sdf, None);
@@ -260,6 +285,24 @@ impl GarmentApp {
         }
     }
 
+    /// Ist der Stoff in der A-Pose vernäht und gefallen, wechselt die Figur in die gewählte
+    /// Haltung (der Stoff folgt in Stufen).
+    fn pose_when_dressed(&mut self) {
+        if self.pose_after_dressing.is_none()
+            || self.built_revision != Some(self.history.revision())
+        {
+            return;
+        }
+        let sew_time = self.history.present().sim.sew_time as f32;
+        let dressed = self
+            .sim
+            .as_mut()
+            .is_some_and(|s| s.refit.is_none() && s.time() >= sew_time + DRESS_SETTLE_S);
+        if dressed && let Some((avatar, prop)) = self.pose_after_dressing.take() {
+            self.set_avatar(avatar, prop);
+        }
+    }
+
     fn reset_sim(&mut self) {
         self.built_revision = None;
     }
@@ -267,6 +310,7 @@ impl GarmentApp {
     /// Neue Figur. Liegt schon simulierter Stoff auf der alten und haben beide dasselbe Netz
     /// (alle Menschenfiguren), wird der Stoff in Stufen mitgeführt; sonst neu angelegt.
     pub fn set_avatar(&mut self, avatar: AvatarData, prop: Option<Prop>) {
+        self.pose_after_dressing = None;
         let followed = self.follow_avatar(&avatar, prop.clone());
         self.sdf = scene_sdf(&avatar, prop.as_ref());
         self.avatar = avatar;
@@ -905,18 +949,26 @@ impl GarmentApp {
             .max_height(180.0)
             .show(ui, |ui| {
                 for s in &project.seams {
+                    let label = |v: &[gs_model::SeamSide]| {
+                        v.iter()
+                            .map(|x| side_label(&project, x))
+                            .collect::<Vec<_>>()
+                            .join(" + ")
+                    };
+                    let name = format!("{} – {}", label(&s.a), label(&s.b));
+                    // lange Nähte (M:N) in eigener, umbrechender Zeile statt einer breiten Spalte
+                    let long = name.chars().count() > SEAM_LABEL_CHARS;
+                    if long {
+                        ui.add(egui::Label::new(&name).wrap());
+                    }
                     ui.horizontal(|ui| {
-                        let label = |v: &[gs_model::SeamSide]| {
-                            v.iter()
-                                .map(|x| side_label(&project, x))
-                                .collect::<Vec<_>>()
-                                .join(" + ")
-                        };
                         let (la, lb) = (
                             gs_model::commands::seam_length(&project, &s.a),
                             gs_model::commands::seam_length(&project, &s.b),
                         );
-                        ui.label(format!("{} – {}", label(&s.a), label(&s.b)));
+                        if !long {
+                            ui.label(&name);
+                        }
                         let diff = (la - lb).abs();
                         let text = format!("Δ {diff:.0} mm");
                         if diff > 3.0 {
@@ -1043,6 +1095,7 @@ impl eframe::App for GarmentApp {
                 }
             }
         }
+        self.pose_when_dressed();
         if let Some(s) = &mut self.sim
             && s.running
         {
@@ -1083,7 +1136,8 @@ impl eframe::App for GarmentApp {
         }
         self.pattern_export_window(ui.ctx());
         egui::Panel::right("eigenschaften")
-            .default_size(300.0)
+            .default_size(340.0)
+            .size_range(240.0..=420.0)
             .resizable(true)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| self.properties(ui));
