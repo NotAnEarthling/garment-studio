@@ -51,6 +51,19 @@ pub struct SimSetup {
     /// Nachgiebigkeit, Knickschwelle (m), Restanteil nach dem Knicken, frei
     pub hinge_params: Vec<[f32; 4]>,
     pub hinge_color_offsets: Vec<u32>,
+    /// Membran je Dreieck (Kette, Schuss, Schub getrennt): Punkte a, b, c, frei;
+    /// nach Farben sortiert
+    pub membranes: Vec<[u32; 4]>,
+    /// Inverse der Ruhelage im Fadenlauf-System (Zeilen d00, d01, d10, d11, 1/m)
+    pub membrane_inv: Vec<[f32; 4]>,
+    /// Nachgiebigkeit Kette, Schuss, Schub (m/N) und Dämpfungszeit (s)
+    pub membrane_params: Vec<[f32; 4]>,
+    /// Dehngrenze, Versteifung darüber, frei, frei
+    pub membrane_limits: Vec<[f32; 4]>,
+    pub membrane_color_offsets: Vec<u32>,
+    /// Netzkanten mit Ruhelänge (m), zum Messen der Dehnung
+    pub edges: Vec<[u32; 2]>,
+    pub edge_rest: Vec<f32>,
     /// Nahtgruppen (Punkte, die nach dem Nähen verschweißt werden): Mitglieder und Beginn je Gruppe
     pub weld_members: Vec<u32>,
     pub weld_offsets: Vec<u32>,
@@ -64,7 +77,10 @@ pub struct SimSetup {
 impl SimSetup {
     /// Farben der Paare und der Scharniere zusammen.
     pub fn colors(&self) -> usize {
-        self.color_offsets.len() - 1 + self.hinge_colors()
+        self.color_offsets.len() - 1 + self.hinge_colors() + self.membrane_colors()
+    }
+    pub fn membrane_colors(&self) -> usize {
+        self.membrane_color_offsets.len().saturating_sub(1)
     }
     pub fn hinge_colors(&self) -> usize {
         self.hinge_color_offsets.len().saturating_sub(1)
@@ -250,6 +266,38 @@ pub fn folded_distance(a: [f64; 2], b: [f64; 2], c: [f64; 2], d: [f64; 2], angle
         .sqrt()
 }
 
+/// Zeitkonstante der inneren Dämpfung bei Dämpfung 1 (s). Im Solver wird daraus
+/// γ = τ / Δt (XPBD-Dämpfung nach Macklin u. a. 2016).
+pub const DAMPING_TAU: f64 = 3e-4;
+
+/// Winkel der Strecke `d` zur Kette `warp`, gegen den Uhrzeigersinn, 0 bis π.
+pub fn grain_angle_of(warp: [f64; 2], d: [f64; 2]) -> f64 {
+    let cross = warp[0] * d[1] - warp[1] * d[0];
+    let dot = warp[0] * d[0] + warp[1] * d[1];
+    cross.atan2(dot).rem_euclid(std::f64::consts::PI)
+}
+
+/// Inverse der Ruhelage eines Dreiecks in Fadenlauf-Koordinaten (Kette, Schuss) und
+/// seine Fläche. `None` bei entartetem Dreieck.
+pub fn membrane_rest(p: [[f64; 2]; 3], warp: [f64; 2]) -> Option<([f64; 4], f64)> {
+    let weft = [-warp[1], warp[0]];
+    let m = |q: [f64; 2]| {
+        [
+            q[0] * warp[0] + q[1] * warp[1],
+            q[0] * weft[0] + q[1] * weft[1],
+        ]
+    };
+    let (a, b, c) = (m(p[0]), m(p[1]), m(p[2]));
+    let e1 = [b[0] - a[0], b[1] - a[1]];
+    let e2 = [c[0] - a[0], c[1] - a[1]];
+    let det = e1[0] * e2[1] - e2[0] * e1[1];
+    let area = det.abs() / 2.0;
+    if area < 1e-12 {
+        return None;
+    }
+    Some(([e2[1] / det, -e2[0] / det, -e1[1] / det, e1[0] / det], area))
+}
+
 /// Gewicht von Knöpfen und Reißverschlüssen auf die Stoffpunkte darunter (kg).
 fn add_trim_mass(project: &Project, mesh: &GarmentMesh, mass: &mut [f64]) {
     let r = &mesh.rest2d;
@@ -382,25 +430,55 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             edge_area[edges[&(a.min(b), a.max(b))]] += ar;
         }
     }
-    // Winkel einer Kante zur Kette des Teils (Fadenlauf: 0° = senkrecht im Schnitt)
-    let grain_angle = |i: u32, j: u32| {
+    // Kette des Teils im Schnitt (Fadenlauf: 0° = senkrecht)
+    let warp_of = |i: u32| {
         let g = project.pieces[mesh.piece_of[i as usize] as usize]
             .grain
             .to_radians();
-        let warp = [g.sin(), g.cos()];
-        let (a, b) = (r[i as usize], r[j as usize]);
-        let d = [b[0] - a[0], b[1] - a[1]];
-        let len = d[0].hypot(d[1]).max(1e-12);
-        ((d[0] * warp[0] + d[1] * warp[1]) / len)
-            .clamp(-1.0, 1.0)
-            .acos()
+        [g.sin(), g.cos()]
     };
+    // Winkel einer Kante zur Kette, gegen den Uhrzeigersinn (0 bis π)
+    let grain_angle = |i: u32, j: u32| {
+        let (a, b) = (r[i as usize], r[j as usize]);
+        grain_angle_of(warp_of(i), [b[0] - a[0], b[1] - a[1]])
+    };
+    // Membran: Kette, Schuss und Schub je Dreieck getrennt
+    let mut membrane_list: Vec<([u32; 4], [f32; 4], [f32; 4], [f32; 4])> = Vec::new();
+    for (ti, t) in mesh.triangles.iter().enumerate() {
+        let f = &fabric_of[mesh.piece_of[t[0] as usize] as usize];
+        let m = |v: u32| [r[v as usize][0] / 1000.0, r[v as usize][1] / 1000.0];
+        let Some((inv, area)) = membrane_rest([m(t[0]), m(t[1]), m(t[2])], warp_of(t[0])) else {
+            continue;
+        };
+        let comp = |e: f64| (1.0 / (e.max(1e-3) * area)) as f32;
+        membrane_list.push((
+            [t[0], t[1], t[2], ti as u32],
+            inv.map(|x| x as f32),
+            [
+                comp(f.stretch_warp),
+                comp(f.stretch_weft),
+                comp(f.shear),
+                (f.damping.clamp(0.0, 1.0) * DAMPING_TAU) as f32,
+            ],
+            [
+                f.stretch_limit.max(1e-3) as f32,
+                f.stretch_stiffening.max(1.0) as f32,
+                0.0,
+                0.0,
+            ],
+        ));
+    }
     let mut list: Vec<Raw> = Vec::new();
     let mut hinge_list: Vec<([u32; 4], [f32; 4], [f32; 4])> = Vec::new();
+    let mut edges = Vec::with_capacity(edge_list.len());
+    let mut edge_rest = Vec::with_capacity(edge_list.len());
     for (k, ((i, j), opp)) in edge_list.iter().enumerate() {
         let f = &fabric_of[mesh.piece_of[*i as usize] as usize];
-        let len_m = rest(*i, *j) as f64;
         let theta = grain_angle(*i, *j);
+        let len_m = rest(*i, *j) as f64;
+        edges.push([*i, *j]);
+        edge_rest.push(len_m as f32);
+        // Kantenfeder, nur noch für Gummizug und Kräuseln (siehe `finish_membranes`);
         // Federsteifigkeit der Kante aus der Flächensteifigkeit: k = E·A/L²
         let k_edge = f.stretch_at(theta) * edge_area[k] / (len_m * len_m).max(1e-12);
         list.push(Raw {
@@ -448,8 +526,8 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             [
                 compliance as f32,
                 threshold as f32,
-                f.buckling.clamp(0.01, 1.0) as f32,
-                0.0,
+                f.buckling_at(theta) as f32,
+                (f.damping.clamp(0.0, 1.0) * DAMPING_TAU) as f32,
             ],
         ));
     }
@@ -502,6 +580,13 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         hinge_k: hinges_sorted.iter().map(|h| h.1).collect(),
         hinge_params: hinges_sorted.iter().map(|h| h.2).collect(),
         hinge_color_offsets,
+        membranes: membrane_list.iter().map(|m| m.0).collect(),
+        membrane_inv: membrane_list.iter().map(|m| m.1).collect(),
+        membrane_params: membrane_list.iter().map(|m| m.2).collect(),
+        membrane_limits: membrane_list.iter().map(|m| m.3).collect(),
+        membrane_color_offsets: vec![0],
+        edges,
+        edge_rest,
         self_col,
         self_thickness_max,
         weld_members,
@@ -509,8 +594,70 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         settings: project.sim.clone(),
     };
     // Gummizug, Kräuseln, Einlagen
+    let before: Vec<[f32; 4]> = setup.params.clone();
     crate::finishing::apply_finishing(project, mesh, &mut setup);
+    finish_membranes(&mut setup, &before);
     setup
+}
+
+/// Verteilt die Dehnung auf Membran und Kantenfedern, nachdem die Stoffverarbeitung
+/// ihre Kanten verändert hat. Dreiecke mit einer gerafften Kante (Gummizug, Kräuseln)
+/// rechnen weiter mit Kantenfedern, weil sich deren Ruhelänge in eine Richtung
+/// verkürzt; alle anderen nur mit der Membran (Einlagen versteifen sie). Danach
+/// werden Kanten und Dreiecke neu gefärbt.
+fn finish_membranes(setup: &mut SimSetup, before: &[[f32; 4]]) {
+    let n = setup.count;
+    let mut pair_of: HashMap<(u32, u32), usize> = HashMap::new();
+    for (k, [a, b]) in setup.pairs.iter().enumerate() {
+        if ConstraintKind::from_f32(setup.params[k][2]) == ConstraintKind::Stretch {
+            pair_of.insert(((*a).min(*b), (*a).max(*b)), k);
+        }
+    }
+    let mut keep = vec![false; setup.pairs.len()];
+    let mut list = Vec::with_capacity(setup.membranes.len());
+    for m in 0..setup.membranes.len() {
+        let t = setup.membranes[m];
+        let ks: Vec<usize> = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]
+            .iter()
+            .filter_map(|&(a, b)| pair_of.get(&(a.min(b), a.max(b))).copied())
+            .collect();
+        if ks.iter().any(|&k| setup.params[k][3] > 0.0) {
+            // gerafft: Kantenfedern statt Membran
+            for &k in &ks {
+                keep[k] = true;
+            }
+            continue;
+        }
+        // Einlage: Kanten wurden um denselben Faktor steifer
+        let stiffer = ks
+            .iter()
+            .map(|&k| before[k][1] / setup.params[k][1].max(1e-30))
+            .fold(1.0f32, f32::max);
+        let mut prm = setup.membrane_params[m];
+        for c in &mut prm[..3] {
+            *c /= stiffer;
+        }
+        list.push((t, setup.membrane_inv[m], prm, setup.membrane_limits[m]));
+    }
+    let (sorted, offsets) = color_hinges(&list, |m| [m.0[0], m.0[1], m.0[2], m.0[2]], n);
+    setup.membranes = sorted.iter().map(|m| m.0).collect();
+    setup.membrane_inv = sorted.iter().map(|m| m.1).collect();
+    setup.membrane_params = sorted.iter().map(|m| m.2).collect();
+    setup.membrane_limits = sorted.iter().map(|m| m.3).collect();
+    setup.membrane_color_offsets = offsets;
+    // übrige Bedingungen ohne die Kantenfedern der Membrandreiecke neu färben
+    let pairs: Vec<([u32; 2], [f32; 4])> = setup
+        .pairs
+        .iter()
+        .zip(&setup.params)
+        .enumerate()
+        .filter(|(k, (_, p))| keep[*k] || ConstraintKind::from_f32(p[2]) != ConstraintKind::Stretch)
+        .map(|(_, (ij, p))| (*ij, *p))
+        .collect();
+    let (sorted, offsets) = color_constraints(&pairs, |c| (c.0[0], c.0[1]), n);
+    setup.pairs = sorted.iter().map(|c| c.0).collect();
+    setup.params = sorted.iter().map(|c| c.1).collect();
+    setup.color_offsets = offsets;
 }
 
 /// Fasst über Nahtpaare verbundene Punkte zu Gruppen zusammen (Union-Find).

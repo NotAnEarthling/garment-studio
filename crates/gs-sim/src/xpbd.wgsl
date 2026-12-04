@@ -31,10 +31,16 @@ struct Con {
   ij: vec4u,   // Punkte i, j (z, w frei)
   prm: vec4f,  // Ruhelänge, Nachgiebigkeit, Art, Naht: Mindestlänge / sonst Raffung (Anteil, um den sie schrumpft)
 };
+// Elemente mit drei oder vier Punkten: zuerst die Biegescharniere, dahinter die Membrandreiecke.
+// Scharnier: idx = Kante x0-x1, Gegenpunkte x2, x3; a = Gewichte des Biegemodells;
+//            b = Nachgiebigkeit, Knickschwelle, Restanteil, Dämpfungszeit.
+// Membran:   idx = Punkte a, b, c; a = Inverse der Ruhelage (d00, d01, d10, d11);
+//            b = Nachgiebigkeit Kette, Schuss, Schub, Dämpfungszeit; c = Dehngrenze, Versteifung.
 struct Hinge {
-  idx: vec4u,  // Kante x0-x1, Gegenpunkte x2, x3
-  k: vec4f,    // Gewichte des Biegemodells
-  prm: vec4f,  // Nachgiebigkeit, Knickschwelle, Restanteil, frei
+  idx: vec4u,
+  k: vec4f,
+  prm: vec4f,
+  lim: vec4f,
 };
 @group(0) @binding(5) var<storage, read> cons: array<Con>;
 @group(0) @binding(6) var<storage, read> hinges: array<Hinge>;
@@ -90,15 +96,78 @@ fn bend(@builtin(global_invocation_id) id: vec3u) {
   let p2 = X[h.idx.z];
   let p3 = X[h.idx.w];
   let c = h.k.x * p0.xyz + h.k.y * p1.xyz + h.k.z * p2.xyz + h.k.w * p3.xyz;
+  let dc = h.k.x * (p0.xyz - P[h.idx.x].xyz) + h.k.y * (p1.xyz - P[h.idx.y].xyz)
+         + h.k.z * (p2.xyz - P[h.idx.z].xyz) + h.k.w * (p3.xyz - P[h.idx.w].xyz);
   let wsum = p0.w * h.k.x * h.k.x + p1.w * h.k.y * h.k.y + p2.w * h.k.z * h.k.z + p3.w * h.k.w * h.k.w;
   if (wsum == 0.0) { return; }
   let t = clamp((length(c) - h.prm.y) / (0.5 * h.prm.y), 0.0, 1.0);
   let compliance = h.prm.x * (1.0 + t * (1.0 / h.prm.z - 1.0));
-  let dl = -c / (wsum + compliance / (S.dt * S.dt));
+  let gamma = h.prm.w / S.dt;
+  let dl = -(c + gamma * dc) / ((1.0 + gamma) * wsum + compliance / (S.dt * S.dt));
   X[h.idx.x] = vec4f(p0.xyz + p0.w * h.k.x * dl, p0.w);
   X[h.idx.y] = vec4f(p1.xyz + p1.w * h.k.y * dl, p1.w);
   X[h.idx.z] = vec4f(p2.xyz + p2.w * h.k.z * dl, p2.w);
   X[h.idx.w] = vec4f(p3.xyz + p3.w * h.k.w * dl, p3.w);
+}
+
+// Membran: Dehnung in Kette, in Schuss und Schub je Dreieck (wie solve_membrane in cpu.rs).
+@compute @workgroup_size(64)
+fn membrane(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= S.colorCount) { return; }
+  let m = hinges[S.colorStart + id.x];
+  let ia = m.idx.x; let ib = m.idx.y; let ic = m.idx.z;
+  let wa = X[ia].w; let wb = X[ib].w; let wc = X[ic].w;
+  if (wa + wb + wc == 0.0) { return; }
+  let qa = P[ia].xyz; let qb = P[ib].xyz; let qc = P[ic].xyz;
+  var xa = X[ia].xyz; var xb = X[ib].xyz; var xc = X[ic].xyz;
+  let d = m.k;
+  let inv = 1.0 / (S.dt * S.dt);
+  let gamma = m.prm.w / S.dt;
+  for (var part = 0u; part < 3u; part++) {
+    let e1 = xb - xa;
+    let e2 = xc - xa;
+    let f0 = e1 * d.x + e2 * d.z;
+    let f1 = e1 * d.y + e2 * d.w;
+    let l0 = length(f0);
+    let l1 = length(f1);
+    if (l0 < 1e-9 || l1 < 1e-9) { return; }
+    let n0 = f0 / l0;
+    let n1 = f1 / l1;
+    var c = 0.0;
+    var g0 = vec3f(0.0);
+    var g1 = vec3f(0.0);
+    var alpha = 0.0;
+    if (part == 0u) {
+      c = l0 - 1.0; g0 = n0; alpha = m.prm.x;
+    } else if (part == 1u) {
+      c = l1 - 1.0; g1 = n1; alpha = m.prm.y;
+    } else {
+      c = dot(n0, n1);
+      g0 = (n1 - n0 * c) / l0;
+      g1 = (n0 - n1 * c) / l1;
+      alpha = m.prm.z;
+    }
+    if (part < 2u && c > m.lim.x) {
+      let t = clamp((c - m.lim.x) / (0.5 * m.lim.x), 0.0, 1.0);
+      alpha = alpha / (1.0 + t * (m.lim.y - 1.0));
+    }
+    let gb = g0 * d.x + g1 * d.y;
+    let gc = g0 * d.z + g1 * d.w;
+    let ga = -(gb + gc);
+    let wsum = wa * dot(ga, ga) + wb * dot(gb, gb) + wc * dot(gc, gc);
+    if (wsum < 1e-20) { continue; }
+    // Dämpfung nur auf den Schub (wie solve_membrane)
+    var g = 0.0;
+    if (part == 2u) { g = gamma; }
+    let dc = dot(ga, xa - qa) + dot(gb, xb - qb) + dot(gc, xc - qc);
+    let dl = -(c + g * dc) / ((1.0 + g) * wsum + alpha * inv);
+    xa = xa + ga * (wa * dl);
+    xb = xb + gb * (wb * dl);
+    xc = xc + gc * (wc * dl);
+  }
+  X[ia] = vec4f(xa, wa);
+  X[ib] = vec4f(xb, wb);
+  X[ic] = vec4f(xc, wc);
 }
 
 // Verschweißt die Punkte einer Nahtgruppe (eine Gruppe je Thread, Gruppen sind disjunkt).

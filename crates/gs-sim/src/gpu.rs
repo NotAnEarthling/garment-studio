@@ -104,6 +104,7 @@ enum Kernel {
     Weld,
     Finish,
     Bend,
+    Membrane,
     SelfClear,
     SelfInsert,
     SelfCollide,
@@ -128,7 +129,7 @@ pub struct GpuSolver {
     vel: wgpu::Buffer,
     sdf_buf: wgpu::Buffer,
     grid: SdfGrid,
-    pipes: [wgpu::ComputePipeline; 9],
+    pipes: [wgpu::ComputePipeline; 10],
     main_group: wgpu::BindGroup,
     self_group: wgpu::BindGroup,
     /// dieselbe Selbstkollision, nur zwischen verschiedenen Lagen (während des Nähens)
@@ -173,8 +174,8 @@ impl GpuSolver {
             storage | wgpu::BufferUsages::COPY_DST,
         );
         let contact = init("Kontakt", bytemuck::cast_slice(&setup.contact), storage);
-        // Paare und Parameter in einem Puffer (je 32 Byte), Scharniere in einem (je 48 Byte),
-        // damit acht Speicherpuffer je Shader reichen.
+        // Paare und Parameter in einem Puffer (je 32 Byte), Scharniere und Membrandreiecke
+        // in einem (je 64 Byte), damit acht Speicherpuffer je Shader reichen.
         let cons_data: Vec<u32> = setup
             .pairs
             .iter()
@@ -186,13 +187,28 @@ impl GpuSolver {
             })
             .collect();
         let pairs = init("Bedingungen", bytemuck::cast_slice(&cons_data), storage);
+        let bits = |v: &[f32; 4]| v.map(f32::to_bits);
         let hinge_data: Vec<u32> = (0..setup.hinges.len())
             .flat_map(|k| {
-                setup.hinges[k]
-                    .into_iter()
-                    .chain(setup.hinge_k[k].iter().map(|v| v.to_bits()))
-                    .chain(setup.hinge_params[k].iter().map(|v| v.to_bits()))
+                [
+                    setup.hinges[k],
+                    bits(&setup.hinge_k[k]),
+                    bits(&setup.hinge_params[k]),
+                    [0; 4],
+                ]
+                .into_iter()
+                .flatten()
             })
+            .chain((0..setup.membranes.len()).flat_map(|k| {
+                [
+                    setup.membranes[k],
+                    bits(&setup.membrane_inv[k]),
+                    bits(&setup.membrane_params[k]),
+                    bits(&setup.membrane_limits[k]),
+                ]
+                .into_iter()
+                .flatten()
+            }))
             .collect();
         let params = init("Scharniere", bytemuck::cast_slice(&hinge_data), storage);
         let sdf_buf = init(
@@ -331,7 +347,7 @@ impl GpuSolver {
             entries: &[
                 entry(0, wgpu::BufferBindingType::Uniform, false),
                 entry(1, rw, false),
-                entry(2, ro, false),
+                entry(2, rw, false),
                 entry(3, ro, false),
                 entry(4, ro, false),
                 entry(5, ro, false),
@@ -361,6 +377,7 @@ impl GpuSolver {
             pipe("weld"),
             pipe("finish"),
             pipe("bend"),
+            pipe("membrane"),
             self_pipe("sc_clear"),
             self_pipe("sc_insert"),
             self_pipe("sc_collide"),
@@ -527,6 +544,19 @@ impl GpuSolver {
                 ..Default::default()
             };
             plan.push((Kernel::Predict, put(base), count.div_ceil(WG)));
+            let membrane_base = self.setup.hinges.len() as u32;
+            for c in self.setup.membrane_color_offsets.windows(2) {
+                let cnt = c[1] - c[0];
+                plan.push((
+                    Kernel::Membrane,
+                    put(Step {
+                        color_start: membrane_base + c[0],
+                        color_count: cnt,
+                        ..base
+                    }),
+                    cnt.div_ceil(WG),
+                ));
+            }
             for c in self.setup.color_offsets.windows(2) {
                 let cnt = c[1] - c[0];
                 plan.push((

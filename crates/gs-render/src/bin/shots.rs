@@ -1,6 +1,6 @@
 //! Rendert Vorher/Nachher-Bilder einer Vorlage ohne Fenster nach `docs/bilder`.
 //!
-//! Aufruf: `cargo run --release -p gs-render --bin gs-shots [-- Zielordner [tshirt|rock|fall|figur|requisit|stoff-requisit|groessen|durch|verarbeitung] [Bilder] [frau|mann|puppe]]`
+//! Aufruf: `cargo run --release -p gs-render --bin gs-shots [-- Zielordner [tshirt|rock|fall|figur|requisit|stoff-requisit|groessen|durch|verarbeitung|stoffmodell] [Bilder] [frau|mann|puppe]]`
 //! Beim Rock beginnen die Dateinamen mit `rock-`.
 
 use glam::Vec3;
@@ -132,6 +132,222 @@ fn drape_shots(dir: &str, frames: usize) {
     let path = format!("{dir}/fall-vergleich.png");
     row.unwrap().save(&path).unwrap();
     println!("{path}");
+}
+
+/// Zwei Kleidungsstücke übereinander: das T-Shirt innen (Lage 0) und ein weiteres,
+/// um `scale` größeres aus `fabric` außen (Lage `outer_layer`).
+fn layered_project(fabric: &str, scale: f64, outer_layer: u32) -> gs_model::Project {
+    let mut p = tshirt_project();
+    let lib = gs_model::presets::fabrics();
+    let f = lib.iter().find(|f| f.id == fabric).unwrap().clone();
+    if p.fabric(fabric).is_none() {
+        p.fabrics.push(f);
+    }
+    let mut outer: Vec<_> = p.pieces.clone();
+    for pc in &mut outer {
+        pc.id = format!("{}-2", pc.id);
+        pc.name = format!("{} außen", pc.name);
+        pc.fabric_id = fabric.into();
+        pc.layer = outer_layer;
+        for pt in &mut pc.outline {
+            pt.x *= scale;
+            pt.y *= scale;
+            for h in [&mut pt.handle_in, &mut pt.handle_out]
+                .into_iter()
+                .flatten()
+            {
+                h[0] *= scale;
+                h[1] *= scale;
+            }
+        }
+    }
+    let mut seams: Vec<_> = p.seams.clone();
+    for s in &mut seams {
+        s.id = format!("{}-2", s.id);
+        for side in s.a.iter_mut().chain(s.b.iter_mut()) {
+            side.piece_id = format!("{}-2", side.piece_id);
+        }
+    }
+    p.pieces.extend(outer);
+    p.seams.extend(seams);
+    p
+}
+
+/// Rechnet ein Projekt auf der CPU und nimmt es von schräg vorn auf.
+fn cpu_shot(
+    ctx: &GpuContext,
+    renderer: &Renderer,
+    project: &gs_model::Project,
+    avatar: &gs_avatar::AvatarData,
+    frames: usize,
+    cam: &OrbitCamera,
+    label: &str,
+) -> RgbaImage {
+    let sdf = Sdf::for_avatar(avatar);
+    let prep = prepare_simulation(project, avatar);
+    let colors: Vec<[u8; 4]> = prep
+        .mesh
+        .piece_of
+        .iter()
+        .map(|&p| piece_color(project.pieces[p as usize].layer as usize * 3 + 1))
+        .collect();
+    let t0 = Instant::now();
+    let mut solver = CpuSolver::new(prep.setup.clone(), sdf.clone());
+    solver.step(frames, 1.0 / 60.0);
+    let m = metrics(&prep.setup, solver.x(), &sdf);
+    println!(
+        "{label}: {} Punkte, {:.0} s; Naht max {:.2} mm; Dehnung mittel {:.2} %, max {:.0} %; in der Figur {}",
+        prep.setup.count,
+        t0.elapsed().as_secs_f64(),
+        m.seam_max * 1000.0,
+        m.strain_mean * 100.0,
+        m.strain_max * 100.0,
+        m.inside
+    );
+    let cloth = ClothGpu::new(
+        renderer,
+        &ctx.device,
+        None,
+        prep.setup.count,
+        &prep.mesh.triangles,
+        &prep.mesh.seam_pairs,
+        &colors,
+    );
+    cloth.upload(&ctx.queue, solver.x());
+    let a = AvatarGpu::new(&ctx.device, avatar);
+    renderer.capture(
+        ctx,
+        [640, 900],
+        cam,
+        &Scene {
+            avatar: Some(&a),
+            prop: None,
+            cloth: Some(&cloth),
+            show_avatar: true,
+            trims: None,
+        },
+    )
+}
+
+/// Stoffmodell (`stoffmodell-*.png`): Fallversuch über die Bibliothek, T-Shirt in
+/// Standard- und feiner Qualität, zwei Lagen übereinander mit und ohne Lagenregel.
+fn fabric_model_shots(dir: &str, frames: usize) {
+    use gs_sim::drape::*;
+    let ctx = GpuContext::new_headless().expect("GPU oder Software-Vulkan nötig");
+    let renderer = Renderer::new(&ctx.device);
+    // 1. Fallversuch, acht Stoffe in zwei Reihen
+    let stand = drape_stand();
+    let stand_gpu = AvatarGpu::new(&ctx.device, &stand);
+    let dcam = OrbitCamera {
+        target: Vec3::new(0.0, DISC_HEIGHT - 0.04, 0.0),
+        yaw: 0.3,
+        pitch: 0.6,
+        distance: 0.75,
+        ..OrbitCamera::default()
+    };
+    let ids = [
+        "chiffon",
+        "viscose-jersey",
+        "satin",
+        "wool-crepe",
+        "poplin",
+        "denim",
+        "canvas",
+        "leather",
+    ];
+    let lib = gs_model::presets::fabrics();
+    let tiles: Vec<RgbaImage> = ids
+        .iter()
+        .map(|id| {
+            let fabric = lib.iter().find(|f| &f.id == id).unwrap();
+            let project = drape_project(fabric, 6.0);
+            let (mesh, initial) = drape_initial(&project);
+            let setup = gs_sim::build_sim_setup(&project, &mesh, &initial);
+            let mut solver = CpuSolver::new(setup, drape_sdf(&stand));
+            solver.step(240, 1.0 / 60.0);
+            let r = evaluate_drape(solver.x());
+            println!(
+                "{}: Fallkoeffizient {:.2}, {} Falten",
+                fabric.name, r.coefficient, r.nodes
+            );
+            let cloth = ClothGpu::new(
+                &renderer,
+                &ctx.device,
+                None,
+                mesh.vertex_count(),
+                &mesh.triangles,
+                &mesh.seam_pairs,
+                &vec![piece_color(1); mesh.vertex_count()],
+            );
+            cloth.upload(&ctx.queue, solver.x());
+            renderer.capture(
+                &ctx,
+                [420, 420],
+                &dcam,
+                &Scene {
+                    avatar: Some(&stand_gpu),
+                    prop: None,
+                    cloth: Some(&cloth),
+                    show_avatar: true,
+                    trims: None,
+                },
+            )
+        })
+        .collect();
+    let row = |t: &[RgbaImage]| t[1..].iter().fold(t[0].clone(), |a, b| side_by_side(&a, b));
+    let (top, bottom) = (row(&tiles[..4]), row(&tiles[4..]));
+    let mut grid = RgbaImage::from_pixel(
+        top.width(),
+        top.height() + bottom.height() + 16,
+        image::Rgba([255, 255, 255, 255]),
+    );
+    imageops::overlay(&mut grid, &top, 0, 0);
+    imageops::overlay(&mut grid, &bottom, 0, (top.height() + 16) as i64);
+    grid.save(format!("{dir}/stoffmodell-fall.png")).unwrap();
+
+    // 2. Qualitätsstufen
+    let woman = build_human(&HumanParams::preset(Figure::Woman)).avatar;
+    let cam = OrbitCamera {
+        target: Vec3::new(0.0, 1.15, 0.0),
+        yaw: 0.55,
+        pitch: 0.12,
+        distance: 2.0,
+        ..OrbitCamera::default()
+    };
+    let mut shots = Vec::new();
+    for (name, res, steps) in [
+        gs_model::presets::QUALITY_LEVELS[1],
+        gs_model::presets::QUALITY_LEVELS[2],
+    ] {
+        let mut p = tshirt_project();
+        for pc in &mut p.pieces {
+            pc.resolution = res;
+        }
+        p.sim.substeps = steps;
+        shots.push(cpu_shot(&ctx, &renderer, &p, &woman, frames, &cam, name));
+    }
+    side_by_side(&shots[0], &shots[1])
+        .save(format!("{dir}/stoffmodell-qualitaet.png"))
+        .unwrap();
+
+    // 3. Zwei Lagen: ohne Lagenregel (beide Lage 0) und mit
+    let mut shots = Vec::new();
+    for layer in [0, 1] {
+        let p = layered_project("denim-light", 1.1, layer);
+        shots.push(cpu_shot(
+            &ctx,
+            &renderer,
+            &p,
+            &woman,
+            frames,
+            &cam,
+            &format!("zwei Lagen, äußere Lage {layer}"),
+        ));
+    }
+    side_by_side(&shots[0], &shots[1])
+        .save(format!("{dir}/stoffmodell-lagen.png"))
+        .unwrap();
+    println!("{dir}/stoffmodell-*.png");
 }
 
 /// Kleidung folgt der Figur: Stoff auf Frau Gr. 38 simulieren, dann auf andere Figuren
@@ -965,6 +1181,14 @@ fn main() {
             .and_then(|s| s.parse().ok())
             .unwrap_or(120);
         prop_cloth_shots(&dir, frames);
+        return;
+    }
+    if which == "stoffmodell" {
+        let frames = std::env::args()
+            .nth(3)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(150);
+        fabric_model_shots(&dir, frames);
         return;
     }
     if which == "fall" {

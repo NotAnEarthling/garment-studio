@@ -18,9 +18,9 @@ pub use cpu::CpuSolver;
 pub use gpu::{GpuContext, GpuSolver};
 pub use placement::{SlotFrame, place_garment, slot_frame, wrap_point};
 pub use setup::{
-    BUCKLE_ANGLE_DEG, ConstraintKind, SimSetup, build_sim_setup, color_constraints, color_hinges,
-    fixed_vertices, folded_distance, gravity_scale, hinge_measure_at, hinge_weights,
-    pinned_vertices, seam_scale, weld_groups, weld_strength,
+    BUCKLE_ANGLE_DEG, ConstraintKind, DAMPING_TAU, SimSetup, build_sim_setup, color_constraints,
+    color_hinges, fixed_vertices, folded_distance, grain_angle_of, gravity_scale, hinge_measure_at,
+    hinge_weights, membrane_rest, pinned_vertices, seam_scale, weld_groups, weld_strength,
 };
 
 use glam::Vec3;
@@ -98,7 +98,8 @@ pub struct Metrics {
     /// mittlerer und größter Abstand der Nahtpaare (m)
     pub seam_mean: f32,
     pub seam_max: f32,
-    /// mittlere und größte relative Dehnung der Netzkanten
+    /// mittlere und größte relative Dehnung entlang der Fäden (Kette, Schuss; bei
+    /// Kantenfedern entlang der Kante)
     pub strain_mean: f32,
     pub strain_max: f32,
     /// Punkte innerhalb der Figur und kleinster Abstand zur Figur (m)
@@ -128,12 +129,24 @@ pub fn metrics(setup: &SimSetup, x: &[[f32; 4]], sdf: &Sdf) -> Metrics {
                 n_seam += 1;
             }
             ConstraintKind::Stretch => {
+                // Kantenfedern (Gummizug, Kräuseln)
                 let s = (d - prm[0]).abs() / prm[0];
                 m.strain_max = m.strain_max.max(s);
                 m.strain_mean += s;
                 n_stretch += 1;
             }
             ConstraintKind::Bend => {}
+        }
+    }
+    // Membran: Dehnung entlang der Fäden (Kette und Schuss); Schub ist keine Dehnung
+    for (t, d) in setup.membranes.iter().zip(&setup.membrane_inv) {
+        let p = |v: u32| Vec3::from_slice(&x[v as usize]);
+        let (e1, e2) = (p(t[1]) - p(t[0]), p(t[2]) - p(t[0]));
+        for f in [e1 * d[0] + e2 * d[2], e1 * d[1] + e2 * d[3]] {
+            let s = (f.length() - 1.0).abs();
+            m.strain_max = m.strain_max.max(s);
+            m.strain_mean += s;
+            n_stretch += 1;
         }
     }
     m.seam_mean /= n_seam.max(1) as f32;

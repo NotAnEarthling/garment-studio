@@ -735,8 +735,43 @@ impl GarmentApp {
                     "Biegesteifigkeit beim Biegen in Kettrichtung");
                 row(ui, &mut e.bend_weft, 0.1..=2000.0, "Biegung Schuss", " µN·m", true,
                     "Biegesteifigkeit beim Biegen in Schussrichtung");
-                row(ui, &mut e.buckling, 0.01..=1.0, "Knicken", "", false,
+                let (br0, bl0) = f.bend_bias();
+                let (mut br, mut bl) = (br0, bl0);
+                row(ui, &mut br, 0.1..=2000.0, "Biegung schräg rechts", " µN·m", true,
+                    "Biegesteifigkeit beim Biegen 45° rechts der Kette (Köper ist hier oft anders als links)");
+                row(ui, &mut bl, 0.1..=2000.0, "Biegung schräg links", " µN·m", true,
+                    "Biegesteifigkeit beim Biegen 45° links der Kette");
+                if br != br0 {
+                    e.bend_bias_right = Some(br);
+                }
+                if bl != bl0 {
+                    e.bend_bias_left = Some(bl);
+                }
+                row(ui, &mut e.buckling, 0.01..=1.0, "Knicken Kette", "", false,
                     "Restbiegesteifigkeit nach dem Knicken: klein = scharfe, schmale Falten, 1 = kein Knicken");
+                let (kf0, kb0) = (
+                    f.buckling_weft.unwrap_or(f.buckling),
+                    f.buckling_bias.unwrap_or(f.buckling),
+                );
+                let (mut kf, mut kb) = (kf0, kb0);
+                row(ui, &mut kf, 0.01..=1.0, "Knicken Schuss", "", false,
+                    "Restbiegesteifigkeit nach dem Knicken beim Biegen in Schussrichtung");
+                row(ui, &mut kb, 0.01..=1.0, "Knicken schräg", "", false,
+                    "Restbiegesteifigkeit nach dem Knicken beim Biegen schräg zum Fadenlauf");
+                if kf != kf0 {
+                    e.buckling_weft = Some(kf);
+                }
+                if kb != kb0 {
+                    e.buckling_bias = Some(kb);
+                }
+                let mut limit = e.stretch_limit * 100.0;
+                row(ui, &mut limit, 0.5..=100.0, "Dehngrenze", " %", true,
+                    "Ab dieser Dehnung wird der Stoff deutlich steifer (Gewebe wenige %, Maschenware 30 bis 50 %)");
+                e.stretch_limit = limit / 100.0;
+                row(ui, &mut e.stretch_stiffening, 1.0..=30.0, "Versteifung", "×", true,
+                    "Wie viel steifer der Stoff über der Dehngrenze wird (1 = gleichbleibend)");
+                row(ui, &mut e.damping, 0.0..=1.0, "Innere Dämpfung", "", false,
+                    "Bremst Schwingungen im Stoff: hoch = ruhig und träge (Leder, Neopren), niedrig = lebhaft (Seide)");
                 row(ui, &mut e.friction, 0.0..=1.0, "Reibung", "", false, "Reibung am Körper");
                 row(ui, &mut e.thickness, 0.2..=10.0, "Dicke", " mm", false,
                     "Stoffdicke, zugleich Kollisionsabstand");
@@ -820,6 +855,21 @@ impl GarmentApp {
                     for f in &project.fabrics {
                         ui.selectable_value(&mut fabric, f.id.clone(), &f.name);
                     }
+                    // weitere Stoffe aus der Bibliothek, beim Wählen ins Projekt übernommen
+                    let more: Vec<_> = gs_model::presets::fabrics()
+                        .into_iter()
+                        .filter(|l| project.fabric(&l.id).is_none())
+                        .collect();
+                    if !more.is_empty() {
+                        ui.separator();
+                        ui.weak("Bibliothek");
+                        for l in more {
+                            if ui.selectable_label(false, &l.name).clicked() {
+                                fabric = l.id.clone();
+                                self.run(Command::AddFabric(l));
+                            }
+                        }
+                    }
                 });
             if fabric != pc.fabric_id {
                 self.run(Command::SetPieceFabric {
@@ -879,7 +929,7 @@ impl GarmentApp {
             let mut res = pc.resolution;
             if ui
                 .add(
-                    egui::Slider::new(&mut res, 6.0..=40.0)
+                    egui::Slider::new(&mut res, 4.0..=40.0)
                         .text("Netzweite (mm)")
                         .step_by(1.0),
                 )
@@ -1059,6 +1109,24 @@ impl GarmentApp {
         self.trims_panel(ui, &project);
         ui.separator();
         ui.heading("Simulation");
+        ui.horizontal(|ui| {
+            ui.label("Qualität");
+            for (name, res, steps) in gs_model::presets::QUALITY_LEVELS {
+                let active = project.sim.substeps == steps
+                    && project.pieces.iter().all(|pc| pc.resolution == res);
+                if ui
+                    .selectable_label(active, name)
+                    .on_hover_text(format!("Netzweite {res} mm, {steps} Teilschritte je Bild"))
+                    .clicked()
+                    && !active
+                {
+                    self.run(Command::SetQuality {
+                        resolution: res,
+                        substeps: steps,
+                    });
+                }
+            }
+        });
         let mut sim = project.sim.clone();
         ui.add(egui::Slider::new(&mut sim.substeps, 5..=120).text("Teilschritte je Bild"));
         ui.add(egui::Slider::new(&mut sim.sew_time, 0.0..=3.0).text("Nähzeit (s)"));

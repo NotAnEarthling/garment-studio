@@ -363,7 +363,7 @@ pub fn smooth_displacement(
 /// Nachbarn je Stoffpunkt aus allen Bedingungen (Kanten, Biegung, Nähte).
 pub fn cloth_neighbors(setup: &SimSetup) -> Vec<Vec<u32>> {
     let mut nb = vec![Vec::new(); setup.count];
-    for &[a, b] in &setup.pairs {
+    for &[a, b] in setup.pairs.iter().chain(&setup.edges) {
         nb[a as usize].push(b);
         nb[b as usize].push(a);
     }

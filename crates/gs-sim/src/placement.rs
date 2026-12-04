@@ -144,6 +144,9 @@ fn fit_lower_torso(
     frame.radius_side = side;
 }
 
+/// Zusätzlicher Abstand je Lage beim Anordnen (m).
+pub const LAYER_GAP: f32 = 0.012;
+
 /// Ausgangslage aller Netzpunkte in 3D (m).
 pub fn place_garment(project: &Project, mesh: &GarmentMesh, body: &BodyFrames) -> Vec<Vec3> {
     let mut out = vec![Vec3::ZERO; mesh.vertex_count()];
@@ -166,6 +169,10 @@ pub fn place_garment(project: &Project, mesh: &GarmentMesh, body: &BodyFrames) -
             top_world,
             piece.placement.distance as f32 / 1000.0,
         );
+        // höhere Lagen weiter außen anlegen
+        let lift = LAYER_GAP * piece.layer as f32;
+        frame.radius += lift;
+        frame.radius_side += lift;
         for v in range {
             let p = mesh.rest2d[v];
             out[v] = wrap_point(&frame, p[0] + ox, p[1] + oy);
