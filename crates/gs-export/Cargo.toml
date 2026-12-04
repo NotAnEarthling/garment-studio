@@ -1,6 +1,6 @@
 [package]
 name = "gs-export"
-description = "GLB-Export von Garment Studio: verschweißte Nähte, UV-Atlas, Skin-Gewichte"
+description = "Ein- und Ausgabe von Garment Studio: GLB, OBJ, Schnitt-DXF (ASTM/AAMA) mit Gradiertabelle, PDF, SVG"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,6 +14,7 @@ gs-avatar.workspace = true
 gs-sim.workspace = true
 glam.workspace = true
 serde_json.workspace = true
+miniz_oxide.workspace = true
 
 [dev-dependencies]
 gltf.workspace = true

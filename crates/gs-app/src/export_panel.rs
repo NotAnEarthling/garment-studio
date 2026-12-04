@@ -3,22 +3,34 @@
 
 use crate::app::GarmentApp;
 use gs_export::pattern::{
-    PatternOptions, PdfPaper, pattern_sheet, write_dxf, write_pdf, write_svg,
+    PatternOptions, PdfPaper, pattern_sheet, write_dxf, write_dxf_aama, write_hpgl, write_pdf,
+    write_svg,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PatternFormat {
     Dxf,
+    DxfAama,
+    Plt,
     PdfA4,
     PdfPlotter,
     Svg,
 }
 
 impl PatternFormat {
-    pub const ALL: [PatternFormat; 4] = [Self::PdfA4, Self::PdfPlotter, Self::Dxf, Self::Svg];
+    pub const ALL: [PatternFormat; 6] = [
+        Self::PdfA4,
+        Self::PdfPlotter,
+        Self::Dxf,
+        Self::DxfAama,
+        Self::Plt,
+        Self::Svg,
+    ];
     pub fn label(self) -> &'static str {
         match self {
-            Self::Dxf => "DXF (Schnitt-CAD, Ebenen nach ASTM/AAMA)",
+            Self::Dxf => "DXF-ASTM (alle Größen in der Zeichnung)",
+            Self::DxfAama => "DXF-AAMA mit Gradiertabelle (.rul)",
+            Self::Plt => "PLT (HP-GL für Schnittplotter)",
             Self::PdfA4 => "PDF auf A4 (zum Zusammenkleben)",
             Self::PdfPlotter => "PDF als ein Blatt (Plotter)",
             Self::Svg => "SVG (Vektorgrafik)",
@@ -26,13 +38,15 @@ impl PatternFormat {
     }
     pub fn extension(self) -> &'static str {
         match self {
-            Self::Dxf => "dxf",
+            Self::Dxf | Self::DxfAama => "dxf",
+            Self::Plt => "plt",
             Self::PdfA4 | Self::PdfPlotter => "pdf",
             Self::Svg => "svg",
         }
     }
 }
 
+#[derive(Clone)]
 pub struct PatternExport {
     pub open: bool,
     pub format: PatternFormat,
@@ -55,8 +69,13 @@ impl Default for PatternExport {
 }
 
 impl PatternExport {
-    /// Datei im gewählten Format.
-    pub fn render(&self, project: &gs_model::Project) -> (Vec<u8>, usize) {
+    /// Datei im gewählten Format, bei DXF-AAMA dazu die Gradiertabelle.
+    /// `table` ist der Name der Gradiertabelle (Dateiname ohne Endung).
+    pub fn render(
+        &self,
+        project: &gs_model::Project,
+        table: &str,
+    ) -> (Vec<u8>, usize, Option<String>) {
         let opts = PatternOptions {
             sizes: self
                 .sizes
@@ -70,13 +89,20 @@ impl PatternExport {
         };
         let sheet = pattern_sheet(project, &opts);
         let n = sheet.pieces.len();
+        let mut rul = None;
         let data = match self.format {
             PatternFormat::Dxf => write_dxf(&sheet),
+            PatternFormat::DxfAama => {
+                let (d, r) = write_dxf_aama(&sheet, table);
+                rul = Some(r);
+                d
+            }
+            PatternFormat::Plt => write_hpgl(&sheet).into_bytes(),
             PatternFormat::PdfA4 => write_pdf(&sheet, PdfPaper::A4Tiles),
             PatternFormat::PdfPlotter => write_pdf(&sheet, PdfPaper::Plotter),
             PatternFormat::Svg => write_svg(&sheet).into_bytes(),
         };
-        (data, n)
+        (data, n, rul)
     }
 }
 
@@ -118,7 +144,9 @@ impl GarmentApp {
                             }
                         }
                     });
-                    if e.sizes.iter().filter(|s| **s).count() > 1 {
+                    if e.format == PatternFormat::DxfAama {
+                        ui.weak("Gezeichnet wird die Grundgröße; die gewählten Größen stehen als Regeln in der .rul-Datei daneben.");
+                    } else if e.sizes.iter().filter(|s| **s).count() > 1 {
                         ui.weak("Mehrere Größen liegen als Größensatz übereinander, je Größe eine Farbe.");
                     }
                 } else {
@@ -145,8 +173,24 @@ impl GarmentApp {
             else {
                 return;
             };
-            let (data, n) = self.export.render(&project);
-            self.status = match std::fs::write(&path, &data) {
+            let table = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let mut export = self.export.clone();
+            if fmt == PatternFormat::DxfAama
+                && let Some(g) = &project.grading
+            {
+                // Die Grundgröße gehört immer in die Tabelle
+                export.sizes.resize(g.sizes.len(), false);
+                export.sizes[g.base] = true;
+            }
+            let (data, n, rul) = export.render(&project, &table);
+            let written = std::fs::write(&path, &data).and_then(|()| match &rul {
+                Some(r) => std::fs::write(path.with_extension("rul"), r),
+                None => Ok(()),
+            });
+            self.status = match written {
                 Ok(()) => format!(
                     "Schnitt ausgegeben: {} ({n} Teile, {} KB)",
                     path.display(),
