@@ -103,7 +103,10 @@ impl CpuSolver {
                 );
             }
             self.collide(1.0 - sew);
-            self.update_velocity(dt, damping, weld_strength(self.time, sew_time) >= 1.0);
+            // Umkehrbremse nur für genähte Kleidung, sobald verschweißt ist
+            let brake =
+                self.setup.weld_offsets.len() > 1 && weld_strength(self.time, sew_time) >= 1.0;
+            self.update_velocity(dt, damping, brake);
             self.time += dt;
         }
     }

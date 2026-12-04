@@ -253,9 +253,10 @@ fn finish(@builtin(global_invocation_id) id: vec3u) {
   }
   let keep = max(0.0, 1.0 - S.damping * S.dt);
   var v = (x - prev) / S.dt * keep;
-  // Bremse bei Richtungsumkehr langsamer Punkte, sobald fertig genäht ist (S.weld hier
+  // Bremse bei Richtungsumkehr langsamer Punkte, nur bei genähter Kleidung und sobald
+  // fertig genäht ist (S.weld hier
   // = Stärke des Verschweißens; REVERSAL_KEEP, REVERSAL_SPEED in lib.rs)
-  if (S.weld >= 1.0 && dot(v, V[i].xyz) < 0.0 && length(v) < REVERSAL_SPEED) { v = v * REVERSAL_KEEP; }
+  if (G.weldGroups > 0u && S.weld >= 1.0 && dot(v, V[i].xyz) < 0.0 && length(v) < REVERSAL_SPEED) { v = v * REVERSAL_KEEP; }
   let sp = length(v);
   if (sp > G.maxSpeed) { v = v * (G.maxSpeed / sp); }
   V[i] = vec4f(v, 0.0);

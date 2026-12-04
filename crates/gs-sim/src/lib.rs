@@ -33,9 +33,9 @@ pub const MAX_SPEED: f32 = 8.0;
 
 /// Anteil der Geschwindigkeit, der bleibt, wenn ein Punkt die Richtung umkehrt.
 /// Der Körperkontakt facht sonst ein dauerhaftes Zittern an, das sich über den
-/// Stoff bis zum Saum fortpflanzt. Die Bremse wirkt erst, wenn fertig genäht und
-/// verschweißt ist, damit Fallen und Anziehen unverändert bleiben (ruhend
-/// beginnender Stoff wie im Fallversuch käme sonst nicht in Gang).
+/// Stoff bis zum Saum fortpflanzt. Die Bremse wirkt nur bei genähter Kleidung und
+/// erst, wenn fertig genäht und verschweißt ist: Fallen und Anziehen bleiben
+/// unverändert, einzelne Stoffstücke (Fallversuch, Eichung) ebenso.
 pub const REVERSAL_KEEP: f32 = 0.2;
 
 /// Die Bremse wirkt nur unter dieser Geschwindigkeit (m/s): auf Zittern, nicht auf
