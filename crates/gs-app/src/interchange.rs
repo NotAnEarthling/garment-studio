@@ -7,7 +7,7 @@ use gs_export::collada::read_collada;
 use gs_export::dxf_read::read_dxf;
 use gs_export::fbx::{read_fbx, write_garment_fbx};
 use gs_export::obj::{ObjUnit, avatar_from_mesh, avatar_from_obj, write_garment_obj};
-use gs_export::pattern::hpgl_to_dxf;
+use gs_export::pattern::{hpgl_to_dxf, pdf_to_dxf};
 use gs_export::pattern_import::project_from_pattern;
 use gs_export::rul::read_rul;
 use gs_export::usd::{write_garment_usda, write_usdz};
@@ -18,8 +18,10 @@ impl GarmentApp {
     pub fn import_pattern_dxf(&mut self) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter(
-                "Schnitt (DXF-AAMA/ASTM, PLT)",
-                &["dxf", "DXF", "plt", "PLT", "hpgl", "HPGL"],
+                "Schnitt (DXF-AAMA/ASTM, PLT, PDF, AI)",
+                &[
+                    "dxf", "DXF", "plt", "PLT", "hpgl", "HPGL", "pdf", "PDF", "ai", "AI",
+                ],
             )
             .pick_file()
         else {
@@ -31,8 +33,13 @@ impl GarmentApp {
                 let plt = path.extension().is_some_and(|e| {
                     e.eq_ignore_ascii_case("plt") || e.eq_ignore_ascii_case("hpgl")
                 });
+                let pdf = path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("pdf") || e.eq_ignore_ascii_case("ai"));
                 if plt {
                     hpgl_to_dxf(&String::from_utf8_lossy(&b)).and_then(|d| read_dxf(&d))
+                } else if pdf {
+                    pdf_to_dxf(&b).and_then(|d| read_dxf(&d))
                 } else {
                     read_dxf(&b)
                 }
