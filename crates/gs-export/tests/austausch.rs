@@ -266,3 +266,42 @@ fn plotterdatei_hin_und_zurueck() {
         assert!(d < 0.6, "{}: {d:.2} mm", a.name);
     }
 }
+
+#[test]
+fn pdf_plotterblatt_hin_und_zurueck() {
+    use gs_export::pattern::{PdfPaper, pdf_to_dxf, write_pdf};
+    let src = skirt_project();
+    let pdf = write_pdf(
+        &pattern_sheet(&src, &PatternOptions::default()),
+        PdfPaper::Plotter,
+    );
+    let dxf = pdf_to_dxf(&pdf).unwrap();
+    let pat = read_dxf(&dxf).unwrap();
+    assert_eq!(pat.pieces.len(), src.pieces.len());
+    let (p, _) = project_from_pattern(&pat, None, "Rock");
+    // ohne Namen: Teile nach Fläche zuordnen
+    let area = |pc: &gs_model::Piece| gs_model::geometry::area(&pc.outline).abs();
+    for a in &src.pieces {
+        let b = p
+            .pieces
+            .iter()
+            .min_by(|x, y| {
+                (area(x) - area(a))
+                    .abs()
+                    .total_cmp(&(area(y) - area(a)).abs())
+            })
+            .unwrap();
+        assert!(
+            (a.seam_allowance - b.seam_allowance).abs() < 0.6,
+            "{} {}",
+            a.seam_allowance,
+            b.seam_allowance
+        );
+        let one = |pc: &gs_model::Piece| Project {
+            pieces: vec![pc.clone()],
+            ..src.clone()
+        };
+        let d = compare(&one(a), &one(b));
+        assert!(d < 0.6, "{}: {d:.2} mm", a.name);
+    }
+}

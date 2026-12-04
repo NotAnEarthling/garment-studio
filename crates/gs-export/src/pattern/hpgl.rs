@@ -163,6 +163,13 @@ fn parse(text: &str) -> (Vec<Vec<P2>>, Vec<(P2, String)>) {
 /// Schnitt-DXF eingelesen wird.
 pub fn hpgl_to_dxf(text: &str) -> Result<Vec<u8>, String> {
     let (lines, labels) = parse(text);
+    lines_to_dxf(&lines, &labels)
+}
+
+/// Linien (mm) zu einer DXF mit AAMA-Ebenen: äußerste geschlossene Linie =
+/// Schnittkante (1), eine knapp darin umlaufende = Nählinie (14), sonst
+/// Innenlinie (8). Texte werden Teilbezeichnungen.
+pub(crate) fn lines_to_dxf(lines: &[Vec<P2>], labels: &[(P2, String)]) -> Result<Vec<u8>, String> {
     let closed = |l: &Vec<P2>| l.len() > 3 && gs_model::geometry::dist(l[0], l[l.len() - 1]) < 0.5;
     let area = |l: &Vec<P2>| signed_area(l).abs();
     let mut loops: Vec<usize> = (0..lines.len()).filter(|&k| closed(&lines[k])).collect();
@@ -170,6 +177,25 @@ pub fn hpgl_to_dxf(text: &str) -> Result<Vec<u8>, String> {
         return Err("Keine geschlossenen Linien in der Plotterdatei".into());
     }
     loops.sort_by(|&a, &b| area(&lines[b]).total_cmp(&area(&lines[a])));
+    // doppelt gezeichnete Linien (Füllung und Kontur) nur einmal
+    let bb = |l: &Vec<P2>| {
+        let b = gs_model::geometry::bounds(l);
+        [b.min_x, b.min_y, b.max_x, b.max_y]
+    };
+    let mut dup = vec![false; lines.len()];
+    for (x, &a) in loops.iter().enumerate() {
+        for &b in &loops[..x] {
+            let (ba, bbx) = (bb(&lines[a]), bb(&lines[b]));
+            if !dup[b]
+                && (0..4).all(|i| (ba[i] - bbx[i]).abs() < 0.2)
+                && (area(&lines[a]) - area(&lines[b])).abs() < 1e-3 * area(&lines[b]).max(1.0)
+            {
+                dup[a] = true;
+                break;
+            }
+        }
+    }
+    loops.retain(|&k| !dup[k]);
     let mut layer = vec!["8"; lines.len()];
     let mut outer: Vec<usize> = Vec::new();
     let mut has_sew = vec![false; lines.len()];
@@ -202,6 +228,9 @@ pub fn hpgl_to_dxf(text: &str) -> Result<Vec<u8>, String> {
     let mut d = String::from("0\nSECTION\n2\nENTITIES\n");
     d.push_str("0\nTEXT\n8\n1\n10\n0\n20\n0\n1\nUnits: METRIC\n");
     for (k, l) in lines.iter().enumerate() {
+        if dup[k] {
+            continue;
+        }
         let is_closed = closed(l);
         let _ = write!(
             d,
@@ -218,7 +247,7 @@ pub fn hpgl_to_dxf(text: &str) -> Result<Vec<u8>, String> {
         }
         d.push_str("0\nSEQEND\n");
     }
-    for (p, t) in labels {
+    for (p, t) in labels.iter() {
         let t = t.trim();
         if t.is_empty() {
             continue;

@@ -14,11 +14,13 @@ use gs_model::{Piece, PieceState, Project, SeamSide};
 mod dxf;
 mod hpgl;
 mod pdf;
+mod pdf_read;
 mod svg;
 
 pub use dxf::{write_dxf, write_dxf_aama};
 pub use hpgl::{hpgl_to_dxf, write_hpgl};
 pub use pdf::{PdfPaper, write_pdf};
+pub use pdf_read::pdf_to_dxf;
 pub use svg::write_svg;
 
 /// Was ausgegeben wird.
