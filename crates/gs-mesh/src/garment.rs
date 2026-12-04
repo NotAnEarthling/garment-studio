@@ -45,9 +45,10 @@ pub struct GarmentMesh {
     pub seam_of_pair: Vec<usize>,
     /// Netzkanten auf Innenlinien
     pub fold_edges: Vec<FoldEdge>,
-    /// Punkte auf dem offenen Teil eines Reißverschlusses: freie Kanten, die
-    /// einander schon beim Nähen nicht durchdringen dürfen (Punkt, auf Seite b)
-    pub open_edges: Vec<(u32, bool)>,
+    /// Gegenüberliegende Punkte auf dem offenen Teil eines Reißverschlusses mit
+    /// ihrem Mindestabstand (mm): die freien Kanten dürfen sich nicht näher kommen,
+    /// also auch nicht übereinanderschieben.
+    pub open_pairs: Vec<([u32; 2], f64)>,
 }
 
 impl GarmentMesh {
@@ -107,9 +108,10 @@ fn with_zipper_seams(project: &Project) -> std::borrow::Cow<'_, Project> {
     std::borrow::Cow::Owned(p)
 }
 
-/// Abstand vom Schieber (Anteil der Reißverschlusslänge), ab dem die offenen
-/// Kanten als frei gelten.
-const OPEN_GAP: f64 = 0.06;
+/// Öffnungswinkel eines offenen Reißverschlusses über dem Schieber: zusätzlicher
+/// Mindestabstand der Kanten je mm Abstand zum Schieber, und seine Obergrenze (mm).
+const OPEN_SPREAD: f64 = 0.25;
+const OPEN_SPREAD_MAX: f64 = 120.0;
 
 /// Schlüssel eines Nahtabschnitts: (Naht, Seite b?, Abschnitt)
 type SegKey = (usize, bool, usize);
@@ -313,7 +315,7 @@ pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
         pieces: vec![],
         seam_pairs: vec![],
         seam_of_pair: vec![],
-        open_edges: vec![],
+        open_pairs: vec![],
         fold_edges: vec![],
     };
     let mut global_side: HashMap<SegKey, Vec<u32>> = HashMap::new();
@@ -432,6 +434,14 @@ pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
         if a.is_empty() || b.is_empty() {
             continue;
         }
+        // Länge der Seite a in der Ruhelage (mm)
+        let side_len: f64 = a
+            .windows(2)
+            .map(|w| {
+                let (p, q) = (mesh.rest2d[w[0].1 as usize], mesh.rest2d[w[1].1 as usize]);
+                (p[0] - q[0]).hypot(p[1] - q[1])
+            })
+            .sum();
         let mut pairs: Vec<([u32; 2], f64)> = Vec::new();
         for &(t, v) in &a {
             if let Some(w) = nearest(&b, t) {
@@ -444,15 +454,19 @@ pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
             }
         }
         // Reißverschluss: nur der geschlossene Teil verbindet
-        let closed = (si >= zipper_base).then(|| original.trims.zippers[si - zipper_base].closed);
+        let zipper = (si >= zipper_base).then(|| &original.trims.zippers[si - zipper_base]);
+        let closed = zipper.map(|z| z.closed);
         let mut seen = std::collections::HashSet::new();
         for (p, t) in pairs {
-            if let Some(c) = closed
-                && (c <= 0.0 || t > c + 1e-9)
-            {
-                // am Schieber noch nicht: dort ziehen die geschlossenen Paare zusammen
-                if t > c + OPEN_GAP {
-                    mesh.open_edges.extend([(p[0], false), (p[1], true)]);
+            if closed.is_some_and(|c| c <= 0.0 || t > c + 1e-9) {
+                if let Some(z) = zipper
+                    && p[0] != p[1]
+                    && seen.insert(p)
+                {
+                    // über dem Schieber laufen die Kanten im V auseinander
+                    let above = (t - z.closed.max(0.0)) * side_len;
+                    let gap = z.width + 2.0 + (OPEN_SPREAD * above).min(OPEN_SPREAD_MAX);
+                    mesh.open_pairs.push((p, gap));
                 }
                 continue;
             }
@@ -462,8 +476,6 @@ pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
             }
         }
     }
-    mesh.open_edges.sort_unstable();
-    mesh.open_edges.dedup();
     // Zugeknöpft: Knopf und Mitte des Knopflochs werden verbunden
     for h in &original.trims.buttonholes {
         let Some(b) = h.button.as_ref().and_then(|b| original.trims.button(b)) else {

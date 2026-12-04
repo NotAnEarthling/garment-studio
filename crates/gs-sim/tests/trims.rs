@@ -126,7 +126,7 @@ fn crossings(prep: &Prepared, x: &[[f32; 4]], a: &str, b: &str, y_min: f64) -> u
 }
 
 /// Halb offener Reißverschluss: die freien Vorderkanten oben schieben sich beim
-/// Anziehen nicht ineinander.
+/// Anziehen nicht ineinander, sondern laufen über dem Schieber im V auseinander.
 #[test]
 fn offene_vorderkanten_durchdringen_sich_nicht() {
     let avatar = build_human(&HumanParams::preset(Figure::Woman)).avatar;
@@ -134,7 +134,7 @@ fn offene_vorderkanten_durchdringen_sich_nicht() {
     let mut project = jacket_project();
     project.trims.zippers[0].closed = 0.45;
     let prep = prepare_simulation(&project, &avatar);
-    assert!(!prep.mesh.open_edges.is_empty());
+    assert!(!prep.mesh.open_pairs.is_empty());
     let mut solver = CpuSolver::new(prep.setup.clone(), sdf);
     solver.step(150, 1.0 / 60.0);
     let x = solver.positions();
@@ -142,4 +142,17 @@ fn offene_vorderkanten_durchdringen_sich_nicht() {
         + crossings(&prep, &x, "frontL", "frontR", 300.0);
     println!("Durchdringungen oben: {n}");
     assert!(n < 5, "{n}");
+    // über dem Schieber im V auseinander: oben stehen die Kanten deutlich auseinander
+    let (top, gap) = prep
+        .mesh
+        .open_pairs
+        .iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap();
+    let d = Vec3::from_slice(&x[top[0] as usize]).distance(Vec3::from_slice(&x[top[1] as usize]));
+    println!(
+        "oben {:.0} mm auseinander (mindestens {gap:.0} mm)",
+        d * 1000.0
+    );
+    assert!(d * 1000.0 > 0.9 * *gap as f32, "{d}");
 }

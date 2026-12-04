@@ -11,6 +11,9 @@ pub enum ConstraintKind {
     Stretch = 0,
     Bend = 1,
     Seam = 2,
+    /// Mindestabstand: schiebt nur auseinander, wenn die Punkte näher sind
+    /// (offene Reißverschlusskanten)
+    Spread = 3,
 }
 
 impl ConstraintKind {
@@ -18,6 +21,7 @@ impl ConstraintKind {
         match v as u32 {
             0 => Self::Stretch,
             1 => Self::Bend,
+            3 => Self::Spread,
             _ => Self::Seam,
         }
     }
@@ -549,6 +553,17 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         });
     }
 
+    for ([i, j], gap) in &mesh.open_pairs {
+        list.push(Raw {
+            i: *i,
+            j: *j,
+            rest: (*gap / 1000.0) as f32,
+            compliance: 0.0,
+            kind: ConstraintKind::Spread,
+            min: 0.0,
+        });
+    }
+
     let (sorted, color_offsets) = color_constraints(&list, |c| (c.i, c.j), n);
     let (hinges_sorted, hinge_color_offsets) = color_hinges(&hinge_list, |h| h.0, n);
     let (weld_members, weld_offsets) = weld_groups(&mesh.weld_pairs(), n);
@@ -559,7 +574,6 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             &mesh.piece_of,
             &mesh.triangles,
             &weld_members,
-            &mesh.open_edges,
             self_thickness_max,
         )
     } else {
