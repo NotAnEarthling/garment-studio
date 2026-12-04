@@ -348,3 +348,21 @@ fn slip_schnuert_nicht_ein() {
         -worst * 1000.0
     );
 }
+
+/// Dieselben Maße ergeben bitgleich dieselbe Figur. Hash-Reihenfolge darf die Rundung nicht
+/// beeinflussen, sonst schwanken alle Simulationen auf der Figur von Lauf zu Lauf.
+#[test]
+fn figur_ist_bitgleich_wiederholbar() {
+    let p = HumanParams::preset(Figure::Woman);
+    let bits = |a: &AvatarData| -> Vec<u32> {
+        a.positions
+            .iter()
+            .flat_map(|v| v.to_array())
+            .map(f32::to_bits)
+            .collect()
+    };
+    let first = bits(&build_human(&p).avatar);
+    for _ in 0..3 {
+        assert!(bits(&build_human(&p).avatar) == first, "Figur weicht ab");
+    }
+}
