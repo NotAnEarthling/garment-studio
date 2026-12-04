@@ -45,6 +45,9 @@ pub struct GarmentMesh {
     pub seam_of_pair: Vec<usize>,
     /// Netzkanten auf Innenlinien
     pub fold_edges: Vec<FoldEdge>,
+    /// Punkte auf dem offenen Teil eines Reißverschlusses: freie Kanten, die
+    /// einander schon beim Nähen nicht durchdringen dürfen (Punkt, auf Seite b)
+    pub open_edges: Vec<(u32, bool)>,
 }
 
 impl GarmentMesh {
@@ -103,6 +106,10 @@ fn with_zipper_seams(project: &Project) -> std::borrow::Cow<'_, Project> {
     }
     std::borrow::Cow::Owned(p)
 }
+
+/// Abstand vom Schieber (Anteil der Reißverschlusslänge), ab dem die offenen
+/// Kanten als frei gelten.
+const OPEN_GAP: f64 = 0.06;
 
 /// Schlüssel eines Nahtabschnitts: (Naht, Seite b?, Abschnitt)
 type SegKey = (usize, bool, usize);
@@ -306,6 +313,7 @@ pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
         pieces: vec![],
         seam_pairs: vec![],
         seam_of_pair: vec![],
+        open_edges: vec![],
         fold_edges: vec![],
     };
     let mut global_side: HashMap<SegKey, Vec<u32>> = HashMap::new();
@@ -439,7 +447,13 @@ pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
         let closed = (si >= zipper_base).then(|| original.trims.zippers[si - zipper_base].closed);
         let mut seen = std::collections::HashSet::new();
         for (p, t) in pairs {
-            if closed.is_some_and(|c| c <= 0.0 || t > c + 1e-9) {
+            if let Some(c) = closed
+                && (c <= 0.0 || t > c + 1e-9)
+            {
+                // am Schieber noch nicht: dort ziehen die geschlossenen Paare zusammen
+                if t > c + OPEN_GAP {
+                    mesh.open_edges.extend([(p[0], false), (p[1], true)]);
+                }
                 continue;
             }
             if p[0] != p[1] && seen.insert(p) {
@@ -448,6 +462,8 @@ pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
             }
         }
     }
+    mesh.open_edges.sort_unstable();
+    mesh.open_edges.dedup();
     // Zugeknöpft: Knopf und Mitte des Knopflochs werden verbunden
     for h in &original.trims.buttonholes {
         let Some(b) = h.button.as_ref().and_then(|b| original.trims.button(b)) else {

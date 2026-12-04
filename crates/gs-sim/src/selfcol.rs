@@ -21,6 +21,12 @@
 //! Ausgenommen sind Paare, die im Schnitt nah beieinander liegen (gleiches
 //! Teil, Abstand in der Ruhelage klein), und Punkte an Nähten gegen Dreiecke
 //! an Nähten eines anderen Teils, weil sich dort die Teile berühren sollen.
+//!
+//! Offene Kanten (der offene Teil eines Reißverschlusses und ein Streifen daneben)
+//! stoßen schon während des Nähens aneinander, sonst schieben sich die freien
+//! Vorderkanten beim Zusammenziehen der Schultern übereinander und durchdringen
+//! sich. Sie werden wie zwei Lagen behandelt: Seite b des Reißverschlusses liegt
+//! außen, wenn sich die Kanten überlappen (wie die Leiste beim Hemd).
 
 use crate::setup::SimSetup;
 use glam::Vec3;
@@ -40,17 +46,30 @@ pub fn self_active(sew: f32) -> bool {
     sew <= 0.3
 }
 
-/// Hat das Projekt Teile in verschiedenen Lagen? Dann stoßen diese Lagen schon
-/// während des Nähens aneinander, damit die obere außen bleibt.
+/// Stößt schon während des Nähens etwas aneinander? Verschiedene Lagen (damit die
+/// obere außen bleibt) und offene Kanten (damit sie sich nicht übereinanderschieben).
 pub fn has_layers(setup: &SimSetup) -> bool {
     let first = setup.contact.first().map_or(0.0, |c| c[3]);
-    setup.contact.iter().any(|c| c[3] != first)
+    setup.contact.iter().any(|c| c[3] != first) || setup.self_col.info.iter().any(|i| is_open(i[3]))
 }
+
+/// Kennung in `info[3]`: Punkt an einer Naht.
+pub const NEAR_SEAM: f32 = 1.0;
+/// Kennung in `info[3]`: Punkt an einer offenen Kante (Reißverschluss offen), Seite a.
+pub const OPEN_A: f32 = 2.0;
+/// Wie [`OPEN_A`], Seite b (liegt beim Überlappen außen).
+pub const OPEN_B: f32 = 3.0;
+
+fn is_open(kind: f32) -> bool {
+    kind >= OPEN_A
+}
+/// Breite des Streifens an offenen Kanten in Dreiecksringen.
+const OPEN_RINGS: usize = 2;
 
 /// Raster und Ausnahmen für die Selbstkollision, aus der Ruhelage berechnet.
 #[derive(Clone, Debug, Default)]
 pub struct SelfSetup {
-    /// je Punkt: Ruhelage x, y (m), Teil, Naht + 2 · Lage (Naht: 1 = an einer Naht)
+    /// je Punkt: Ruhelage x, y (m), Teil, Art ([`NEAR_SEAM`], [`OPEN_A`], [`OPEN_B`] oder 0)
     pub info: Vec<[f32; 4]>,
     /// Kantenlänge einer Rasterzelle (m)
     pub cell: f32,
@@ -80,6 +99,7 @@ pub fn self_setup(
     piece_of: &[u16],
     triangles: &[[u32; 3]],
     seam_vertices: &[u32],
+    open_edges: &[(u32, bool)],
     thickness_max: f32,
 ) -> SelfSetup {
     let n = rest2d_mm.len();
@@ -112,13 +132,31 @@ pub fn self_setup(
             }
         }
     }
+    // offene Kanten und einige Dreiecksringe daneben
+    let mut open = vec![0.0f32; n];
+    for &(v, b) in open_edges {
+        open[v as usize] = if b { OPEN_B } else { OPEN_A };
+    }
+    for _ in 0..OPEN_RINGS {
+        let prev = open.clone();
+        for t in triangles {
+            // Dreiecke liegen in einem Teil, die Seite wandert mit
+            if let Some(&v) = t.iter().find(|&&v| prev[v as usize] > 0.0) {
+                for &w in t {
+                    if open[w as usize] == 0.0 {
+                        open[w as usize] = prev[v as usize];
+                    }
+                }
+            }
+        }
+    }
     let info = (0..n)
         .map(|i| {
             [
                 (rest2d_mm[i][0] / 1000.0) as f32,
                 (rest2d_mm[i][1] / 1000.0) as f32,
                 piece_of[i] as f32,
-                if near[i] { 1.0 } else { 0.0 },
+                if near[i] { NEAR_SEAM } else { open[i] },
             ]
         })
         .collect();
@@ -267,11 +305,24 @@ fn tri_push(
     layers_only: bool,
 ) -> Option<(Vec3, f32)> {
     let s = &setup.self_col;
-    let (my_layer, tri_layer) = (setup.contact[i][3], setup.contact[t[0] as usize][3]);
+    let (mut my_layer, mut tri_layer) = (setup.contact[i][3], setup.contact[t[0] as usize][3]);
+    let me = s.info[i];
+    // offene Kanten verschiedener Teile: wie zwei Lagen, Seite b außen
+    let tri_open = t
+        .iter()
+        .map(|&v| s.info[v as usize][3])
+        .find(|&k| is_open(k));
+    if is_open(me[3])
+        && s.info[t[0] as usize][2] != me[2]
+        && let Some(k) = tri_open
+        && k != me[3]
+    {
+        my_layer += if me[3] == OPEN_B { 0.5 } else { 0.0 };
+        tri_layer += if k == OPEN_B { 0.5 } else { 0.0 };
+    }
     if layers_only && my_layer == tri_layer {
         return None;
     }
-    let me = s.info[i];
     let wi = x[i][3];
     let thick = setup.contact[i][0];
     let mu = setup.contact[i][1];
@@ -279,7 +330,7 @@ fn tri_push(
         return None;
     }
     // Naht gegen Naht (auch innerhalb eines Teils, etwa die Ärmelnaht)
-    if me[3] > 0.0 && t.iter().any(|&v| s.info[v as usize][3] > 0.0) {
+    if me[3] == NEAR_SEAM && t.iter().any(|&v| s.info[v as usize][3] == NEAR_SEAM) {
         return None;
     }
     let (layer_i, layer_t) = (my_layer, tri_layer);

@@ -559,6 +559,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             &mesh.piece_of,
             &mesh.triangles,
             &weld_members,
+            &mesh.open_edges,
             self_thickness_max,
         )
     } else {
