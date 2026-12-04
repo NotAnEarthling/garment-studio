@@ -32,10 +32,16 @@ pub(crate) fn loop_subdivide(
             edges.entry((a.min(b), a.max(b))).or_default().push(c);
         }
     }
+    // Kanten in fester Reihenfolge: die Reihenfolge der Nachbarn bestimmt, in welcher
+    // Reihenfolge ihre Lagen summiert werden, und damit die Rundung. In Hash-Reihenfolge
+    // fiel jede Figur in jedem Programmlauf minimal anders aus.
+    let mut keys: Vec<(u32, u32)> = edges.keys().copied().collect();
+    keys.sort_unstable();
     // Nachbarn und Randnachbarn je alter Punkt
     let mut nb: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut boundary: HashMap<u32, Vec<u32>> = HashMap::new();
-    for (&(a, b), opp) in &edges {
+    for (a, b) in keys.iter().copied() {
+        let opp = &edges[&(a, b)];
         nb.entry(a).or_default().push(b);
         nb.entry(b).or_default().push(a);
         if opp.len() != 2 {
@@ -64,8 +70,6 @@ pub(crate) fn loop_subdivide(
         };
     }
     // neue Kantenpunkte (Reihenfolge fest, damit alle Figuren dasselbe Netz bekommen)
-    let mut keys: Vec<(u32, u32)> = edges.keys().copied().collect();
-    keys.sort_unstable();
     let mut mid: HashMap<(u32, u32), u32> = HashMap::with_capacity(keys.len());
     for key in keys {
         let (a, b) = key;
