@@ -257,11 +257,14 @@ impl GpuSolver {
             // Konstante aus lib.rs einsetzen, damit CPU und GPU gleich bremsen
             source: wgpu::ShaderSource::Wgsl(
                 include_str!("xpbd.wgsl")
+                    // zeilenweise, weil Windows-Checkouts CRLF haben können
                     .replace(
-                        "const REVERSAL_KEEP: f32 = 0.2;\nconst REVERSAL_SPEED: f32 = 0.1;",
-                        &format!(
-                            "const REVERSAL_KEEP: f32 = {REVERSAL_KEEP:?};\nconst REVERSAL_SPEED: f32 = {REVERSAL_SPEED:?};"
-                        ),
+                        "const REVERSAL_KEEP: f32 = 0.2;",
+                        &format!("const REVERSAL_KEEP: f32 = {REVERSAL_KEEP:?};"),
+                    )
+                    .replace(
+                        "const REVERSAL_SPEED: f32 = 0.1;",
+                        &format!("const REVERSAL_SPEED: f32 = {REVERSAL_SPEED:?};"),
                     )
                     .into(),
             ),
@@ -782,9 +785,8 @@ impl Solver for GpuSolver {
 mod shader_constants {
     #[test]
     fn umkehrbremse_steht_im_shader() {
-        assert!(
-            include_str!("xpbd.wgsl")
-                .contains("const REVERSAL_KEEP: f32 = 0.2;\nconst REVERSAL_SPEED: f32 = 0.1;")
-        );
+        let src = include_str!("xpbd.wgsl");
+        assert!(src.contains("const REVERSAL_KEEP: f32 = 0.2;"));
+        assert!(src.contains("const REVERSAL_SPEED: f32 = 0.1;"));
     }
 }
