@@ -1,7 +1,15 @@
 //! Export des Kleidungsstücks als GLB (glTF 2.0, binär).
 
+pub mod cache;
+pub mod collada;
+pub mod dxf_read;
+pub mod fbx;
 mod glb;
+pub mod obj;
 pub mod pattern;
+pub mod pattern_import;
+pub mod rul;
+pub mod usd;
 
 pub use glb::{GlbMesh, GlbTrims, write_glb};
 

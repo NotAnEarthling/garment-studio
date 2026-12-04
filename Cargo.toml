@@ -32,6 +32,7 @@ egui = "0.38"
 egui-wgpu = "0.38"
 rfd = "0.18"
 log = "0.4"
+miniz_oxide = "0.8"
 env_logger = "0.11"
 
 [profile.dev.package."*"]

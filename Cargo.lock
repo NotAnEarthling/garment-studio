@@ -1474,6 +1474,7 @@ dependencies = [
  "gs-mesh",
  "gs-model",
  "gs-sim",
+ "miniz_oxide 0.8.9",
  "serde_json",
 ]
 

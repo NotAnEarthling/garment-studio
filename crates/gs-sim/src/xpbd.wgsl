@@ -53,6 +53,7 @@ struct Hinge {
 @group(1) @binding(0) var<uniform> S: Step;
 
 const KIND_SEAM: f32 = 2.0;
+const KIND_SPREAD: f32 = 3.0;
 
 @compute @workgroup_size(64)
 fn predict(@builtin(global_invocation_id) id: vec3u) {
@@ -82,7 +83,10 @@ fn solve(@builtin(global_invocation_id) id: vec3u) {
   let prm = con.prm;
   var rest = prm.x;
   if (prm.z == KIND_SEAM) { rest = max(rest * S.seamScale, prm.w); }
-  else { rest = rest * (1.0 - prm.w * min(2.0 * (1.0 - S.seamScale), 1.0)); }
+  else if (prm.z == KIND_SPREAD) {
+    // Mindestabstand: nur auseinanderschieben
+    if (len >= rest) { return; }
+  } else { rest = rest * (1.0 - prm.w * min(2.0 * (1.0 - S.seamScale), 1.0)); }
   let alpha = prm.y / (S.dt * S.dt);
   let dl = -(len - rest) / (wsum + alpha) / len;
   X[ij.x] = vec4f(a.xyz + a.w * dl * d, a.w);

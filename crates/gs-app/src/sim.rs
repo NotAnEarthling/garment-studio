@@ -110,7 +110,12 @@ pub struct Simulation {
     pub refit: Option<RefitRun>,
     /// läuft die Simulation nach dem Übergang weiter?
     resume: bool,
+    /// Aufnahme für Animations-Caches: Punktlagen mit 30 Bildern je Sekunde
+    pub recording: Option<Vec<Vec<[f32; 4]>>>,
 }
+
+/// Höchstens so viele Bilder nimmt eine Aufnahme auf (60 s bei 30 Bildern/s).
+pub const MAX_RECORDED_FRAMES: usize = 1800;
 
 /// Bilder je Stufe und Nachlauf beim Übergang auf eine neue Figur.
 pub const REFIT_FRAMES_PER_STAGE: usize = 6;
@@ -234,6 +239,7 @@ impl Simulation {
             frames: 0,
             refit: None,
             resume: false,
+            recording: None,
         })
     }
 
@@ -288,6 +294,17 @@ impl Simulation {
         }
         self.step_ms = self.step_ms * 0.9 + t0.elapsed().as_secs_f32() * 1000.0 * 0.1;
         self.frames += 1;
+        if self.frames.is_multiple_of(2)
+            && self
+                .recording
+                .as_ref()
+                .is_some_and(|r| r.len() < MAX_RECORDED_FRAMES)
+        {
+            let x = self.solver.as_dyn().positions();
+            if let Some(r) = self.recording.as_mut() {
+                r.push(x);
+            }
+        }
         if self.frames.is_multiple_of(30) {
             self.update_metrics(sdf);
         }

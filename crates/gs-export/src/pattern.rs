@@ -12,10 +12,12 @@ use gs_model::grading::graded;
 use gs_model::{Piece, PieceState, Project, SeamSide};
 
 mod dxf;
+mod hpgl;
 mod pdf;
 mod svg;
 
-pub use dxf::write_dxf;
+pub use dxf::{write_dxf, write_dxf_aama};
+pub use hpgl::{hpgl_to_dxf, write_hpgl};
 pub use pdf::{PdfPaper, write_pdf};
 pub use svg::write_svg;
 
@@ -96,6 +98,8 @@ pub struct PatternSheet {
     pub height: f64,
     /// Namen der ausgegebenen Größen, in Farbreihenfolge.
     pub size_names: Vec<String>,
+    /// Grundgröße (gezeichnete Größe), falls sie ausgegeben wird.
+    pub sample: Option<usize>,
 }
 
 fn add(a: P2, b: P2) -> P2 {
@@ -272,6 +276,10 @@ pub fn pattern_sheet(project: &Project, opts: &PatternOptions) -> PatternSheet {
         .as_ref()
         .and_then(|g| sizes.iter().position(|&i| i == g.base))
         .unwrap_or(0);
+    let sample = project
+        .grading
+        .as_ref()
+        .and_then(|g| sizes.iter().position(|&i| i == g.base));
 
     let mut pieces = Vec::new();
     for (k, pc) in project.pieces.iter().enumerate() {
@@ -374,6 +382,7 @@ pub fn pattern_sheet(project: &Project, opts: &PatternOptions) -> PatternSheet {
         width,
         height,
         size_names: names,
+        sample,
     }
 }
 
