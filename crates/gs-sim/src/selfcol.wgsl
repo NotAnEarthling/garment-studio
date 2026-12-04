@@ -70,7 +70,8 @@ fn triPush(i: u32, xi: vec3f, pi: vec3f, wi: f32, t: u32) -> vec4f {
   let tri = tris[t];
   if (tri.x == i || tri.y == i || tri.z == i) { return vec4f(0.0); }
   let me = info[i];
-  if (me.w > 0.0 && (info[tri.x].w > 0.0 || info[tri.y].w > 0.0 || info[tri.z].w > 0.0)) {
+  // Naht gegen Naht (1 = an einer Naht, 2 = offene Kante, siehe selfcol.rs)
+  if (me.w == 1.0 && (info[tri.x].w == 1.0 || info[tri.y].w == 1.0 || info[tri.z].w == 1.0)) {
     return vec4f(0.0);
   }
   if (info[tri.x].z == me.z) {
@@ -81,11 +82,19 @@ fn triPush(i: u32, xi: vec3f, pi: vec3f, wi: f32, t: u32) -> vec4f {
     }
   }
   let ct = contact[i];
-  let triLayer = contact[tri.x].w;
-  if (SG.layersOnly != 0u && triLayer == ct.w) { return vec4f(0.0); }
+  var layerI = ct.w;
+  var layerT = contact[tri.x].w;
+  // offene Kanten verschiedener Teile: wie zwei Lagen, Seite b (3) außen
+  var triOpen = 0.0;
+  for (var k = 0u; k < 3u; k++) {
+    if (triOpen == 0.0 && info[tri[k]].w >= 2.0) { triOpen = info[tri[k]].w; }
+  }
+  if (me.w >= 2.0 && info[tri.x].z != me.z && triOpen != 0.0 && triOpen != me.w) {
+    if (me.w == 3.0) { layerI += 0.5; }
+    if (triOpen == 3.0) { layerT += 0.5; }
+  }
+  if (SG.layersOnly != 0u && layerT == layerI) { return vec4f(0.0); }
   let thick = ct.x;
-  let layerI = ct.w;
-  let layerT = triLayer;
   let A = X[tri.x]; let B = X[tri.y]; let C = X[tri.z];
   let a = A.xyz; let b = B.xyz; let c = C.xyz;
   var nrm = cross(b - a, c - a);

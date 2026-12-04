@@ -1052,7 +1052,8 @@ fn trim_shots(dir: &str, frames: usize, only: Option<&str>) {
             half_open,
             vec![
                 cam(Vec3::new(0.0, 1.0, 0.0), 0.35, 0.08, 2.2),
-                cam(Vec3::new(0.0, 1.05, 0.1), 0.3, 0.1, 0.55),
+                cam(Vec3::new(0.0, 1.25, 0.1), 0.0, 0.15, 0.7),
+                cam(Vec3::new(0.0, 1.25, 0.05), 0.9, 0.1, 0.7),
             ],
         ),
         (
