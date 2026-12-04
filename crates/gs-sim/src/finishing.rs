@@ -265,7 +265,7 @@ pub fn apply_finishing(
                 match ConstraintKind::from_f32(setup.params[k][2]) {
                     ConstraintKind::Stretch => setup.params[k][1] /= stretch as f32,
                     ConstraintKind::Bend => setup.params[k][1] /= bend as f32,
-                    ConstraintKind::Seam => {}
+                    ConstraintKind::Seam | ConstraintKind::Spread => {}
                 }
             }
             for (k, h) in setup.hinges.iter().enumerate() {

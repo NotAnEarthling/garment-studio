@@ -146,7 +146,7 @@ pub fn metrics(setup: &SimSetup, x: &[[f32; 4]], sdf: &Sdf) -> Metrics {
                 m.strain_mean += s;
                 n_stretch += 1;
             }
-            ConstraintKind::Bend => {}
+            ConstraintKind::Bend | ConstraintKind::Spread => {}
         }
     }
     // Membran: Dehnung entlang der Fäden (Kette und Schuss); Schub ist keine Dehnung
