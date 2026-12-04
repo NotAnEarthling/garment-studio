@@ -8,6 +8,7 @@ mod export_panel;
 mod finishing_panel;
 mod grading_panel;
 mod interchange;
+mod library_panel;
 mod pattern_panel;
 mod pattern_view;
 mod sim;

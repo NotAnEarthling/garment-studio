@@ -1442,6 +1442,7 @@ dependencies = [
  "glam",
  "gs-avatar",
  "gs-export",
+ "gs-library",
  "gs-mesh",
  "gs-model",
  "gs-render",
@@ -1474,6 +1475,16 @@ dependencies = [
  "gs-model",
  "gs-sim",
  "miniz_oxide 0.8.9",
+ "serde_json",
+]
+
+[[package]]
+name = "gs-library"
+version = "0.1.0"
+dependencies = [
+ "gs-avatar",
+ "gs-model",
+ "serde",
  "serde_json",
 ]
 
