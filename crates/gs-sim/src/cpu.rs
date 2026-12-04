@@ -5,7 +5,7 @@
 
 use crate::selfcol::{SelfGrid, self_active, self_collide};
 use crate::setup::{ConstraintKind, SimSetup, gravity_scale, seam_scale, weld_strength};
-use crate::{MAX_SPEED, Solver};
+use crate::{MAX_SPEED, REVERSAL_KEEP, REVERSAL_SPEED, Solver};
 use glam::Vec3;
 use gs_avatar::Sdf;
 use rayon::prelude::*;
@@ -103,7 +103,10 @@ impl CpuSolver {
                 );
             }
             self.collide(1.0 - sew);
-            self.update_velocity(dt, damping);
+            // Umkehrbremse nur für genähte Kleidung, sobald verschweißt ist
+            let brake =
+                self.setup.weld_offsets.len() > 1 && weld_strength(self.time, sew_time) >= 1.0;
+            self.update_velocity(dt, damping, brake);
             self.time += dt;
         }
     }
@@ -342,7 +345,7 @@ impl CpuSolver {
         }
     }
 
-    fn update_velocity(&mut self, dt: f32, damping: f32) {
+    fn update_velocity(&mut self, dt: f32, damping: f32, brake: bool) {
         let keep = (1.0 - damping * dt).max(0.0);
         let body = |(x, (prev, v)): (&[f32; 4], (&[f32; 4], &mut [f32; 4]))| {
             if x[3] == 0.0 {
@@ -350,6 +353,11 @@ impl CpuSolver {
                 return;
             }
             let mut vel = (Vec3::from_slice(x) - Vec3::from_slice(prev)) / dt * keep;
+            // Kehrt ein langsamer Punkt um, bremst ihn das zusätzlich: Hin- und Herzittern
+            // klingt so schnell ab, gleichgerichtete Bewegung bleibt ungebremst.
+            if brake && vel.dot(Vec3::from_slice(v)) < 0.0 && vel.length() < REVERSAL_SPEED {
+                vel *= REVERSAL_KEEP;
+            }
             let sp = vel.length();
             if sp > MAX_SPEED {
                 vel *= MAX_SPEED / sp;

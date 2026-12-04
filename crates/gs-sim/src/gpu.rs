@@ -7,7 +7,7 @@
 
 use crate::selfcol::{MARGIN, SLOTS, self_active};
 use crate::setup::{SimSetup, gravity_scale, seam_scale, weld_strength};
-use crate::{MAX_SPEED, Solver};
+use crate::{MAX_SPEED, REVERSAL_KEEP, REVERSAL_SPEED, Solver};
 use glam::Vec3;
 use gs_avatar::{Sdf, SdfGrid};
 use wgpu::util::DeviceExt;
@@ -254,7 +254,20 @@ impl GpuSolver {
 
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("xpbd.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("xpbd.wgsl").into()),
+            // Konstante aus lib.rs einsetzen, damit CPU und GPU gleich bremsen
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("xpbd.wgsl")
+                    // zeilenweise, weil Windows-Checkouts CRLF haben können
+                    .replace(
+                        "const REVERSAL_KEEP: f32 = 0.2;",
+                        &format!("const REVERSAL_KEEP: f32 = {REVERSAL_KEEP:?};"),
+                    )
+                    .replace(
+                        "const REVERSAL_SPEED: f32 = 0.1;",
+                        &format!("const REVERSAL_SPEED: f32 = {REVERSAL_SPEED:?};"),
+                    )
+                    .into(),
+            ),
         });
         let entry =
             |binding: u32, ty: wgpu::BufferBindingType, dynamic: bool| wgpu::BindGroupLayoutEntry {
@@ -604,6 +617,8 @@ impl GpuSolver {
                 Kernel::Finish,
                 put(Step {
                     friction: 1.0 - sew,
+                    // im Abschluss-Kern: ab 1 wirkt die Umkehrbremse
+                    weld: beta,
                     ..base
                 }),
                 count.div_ceil(WG),
@@ -763,5 +778,15 @@ impl Solver for GpuSolver {
                 bytemuck::bytes_of(&w),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod shader_constants {
+    #[test]
+    fn umkehrbremse_steht_im_shader() {
+        let src = include_str!("xpbd.wgsl");
+        assert!(src.contains("const REVERSAL_KEEP: f32 = 0.2;"));
+        assert!(src.contains("const REVERSAL_SPEED: f32 = 0.1;"));
     }
 }

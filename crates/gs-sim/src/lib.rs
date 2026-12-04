@@ -31,6 +31,17 @@ use gs_model::Project;
 /// Höchstgeschwindigkeit (m/s), verhindert Ausreißer bei groben Eingriffen.
 pub const MAX_SPEED: f32 = 8.0;
 
+/// Anteil der Geschwindigkeit, der bleibt, wenn ein Punkt die Richtung umkehrt.
+/// Der Körperkontakt facht sonst ein dauerhaftes Zittern an, das sich über den
+/// Stoff bis zum Saum fortpflanzt. Die Bremse wirkt nur bei genähter Kleidung und
+/// erst, wenn fertig genäht und verschweißt ist: Fallen und Anziehen bleiben
+/// unverändert, einzelne Stoffstücke (Fallversuch, Eichung) ebenso.
+pub const REVERSAL_KEEP: f32 = 0.2;
+
+/// Die Bremse wirkt nur unter dieser Geschwindigkeit (m/s): auf Zittern, nicht auf
+/// echte Bewegung wie Fallen, Gleiten oder das Mitführen beim Figurwechsel.
+pub const REVERSAL_SPEED: f32 = 0.1;
+
 /// Gemeinsame Schnittstelle von CPU- und GPU-Solver.
 pub trait Solver {
     fn kind(&self) -> &'static str;

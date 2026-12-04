@@ -86,7 +86,10 @@ mod tests {
     #[test]
     fn alle_zeichen_der_oberflaeche_sind_in_der_schrift() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        // Die Texturänderungen bewusst verwerfen: egui 0.38 meldet sonst im
+        // Debug-Build beim Wegwerfen unbearbeitete Änderungen.
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear();
         let font = egui::FontId::proportional(14.0);
         let sources = sources();
         assert!(sources.len() >= 8, "Quelltexte nicht gefunden");
