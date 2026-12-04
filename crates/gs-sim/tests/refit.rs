@@ -147,8 +147,10 @@ fn rock_folgt_beim_hinsetzen() {
     // Ohne Stuhl hängt das Rückenteil frei und zieht an den Seitennähten; je nach Plattform
     // (Rundung, Reihenfolge der Threads) klafft dort die größte Naht 4 bis 5 mm. Der enge
     // Rock liegt im Sitzen straff auf Hüfte und Oberschenkeln; mit 3 mm Hautzuschlag
-    // (`Sdf::AVATAR_SKIN`) dehnt er sich im Mittel gut 3 %.
-    check_with(&m, 0.006, 0.04);
+    // (`Sdf::AVATAR_SKIN`) dehnt er sich im Mittel gut 3 % (Kantenlänge). Gemessen wird die
+    // Fadendehnung der Membran; ohne die Kantenfedern, die Schub mit sperrten, gibt der Stoff
+    // im Sitzen etwas mehr nach (Linux 4,42 %).
+    check_with(&m, 0.006, 0.045);
 }
 
 /// Versuchsaufbau (nicht in CI): Stufen einzeln ausgeben.
