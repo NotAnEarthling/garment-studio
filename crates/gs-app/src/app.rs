@@ -123,6 +123,8 @@ pub struct GarmentApp {
     pub view3d: View3d,
     pub file_path: Option<std::path::PathBuf>,
     pub avatar_panel: AvatarPanel,
+    /// Fenster „Bibliothek“ (Stoffe, Figuren, Vorlagen aus eigenen Ordnern)
+    pub library: crate::library_panel::LibraryPanel,
     /// Fenster „Schnitt ausgeben“
     pub export: crate::export_panel::PatternExport,
     /// Beim Größenwechsel wechselt die Menschenfigur mit
@@ -175,6 +177,7 @@ impl GarmentApp {
             view3d,
             file_path: None,
             avatar_panel,
+            library: crate::library_panel::LibraryPanel::new(),
             export: Default::default(),
             size_moves_figure: true,
             pose_after_dressing: None,
@@ -400,15 +403,22 @@ impl GarmentApp {
             .and_then(|s| parse_project(&s).map_err(|e| e.to_string()))
         {
             Ok(p) => {
-                self.history.replace(p);
-                self.reset_sim();
-                self.selected_piece = None;
-                self.selected_point = None;
+                self.open_template(p);
                 self.status = format!("Geöffnet: {}", path.display());
                 self.file_path = Some(path);
             }
             Err(e) => self.status = e,
         }
+    }
+
+    /// Ersetzt das Projekt (Datei oder Bibliotheksvorlage); ohne Dateipfad.
+    pub fn open_template(&mut self, p: Project) {
+        self.history.replace(p);
+        self.reset_sim();
+        self.selected_piece = None;
+        self.selected_point = None;
+        self.selected_trim = None;
+        self.file_path = None;
     }
 
     fn save_project(&mut self, ask: bool) {
@@ -495,6 +505,9 @@ impl GarmentApp {
         }
         if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::S))) {
             self.save_project(false);
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::L))) {
+            self.library.open = !self.library.open;
         }
         if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::O))) {
             self.open_project();
@@ -592,6 +605,9 @@ impl GarmentApp {
                     self.save_project(true);
                 }
                 ui.separator();
+                if ui.button("Bibliothek …   Strg+L").clicked() {
+                    self.library.open = true;
+                }
                 if ui.button("Avatar laden (GLB) …").clicked() {
                     self.load_avatar();
                 }
@@ -1252,6 +1268,7 @@ impl eframe::App for GarmentApp {
             self.set_avatar(a, prop);
         }
         self.pattern_export_window(ui.ctx());
+        self.library_window(ui.ctx());
         egui::Panel::right("eigenschaften")
             .default_size(340.0)
             .size_range(240.0..=420.0)
