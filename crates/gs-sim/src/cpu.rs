@@ -38,6 +38,9 @@ pub struct CpuSolver {
     grid: SelfGrid,
     /// verschiedene Lagen stoßen schon beim Nähen aneinander
     layered: bool,
+    /// je Punkt: Bezugslage für die Körperreibung, solange verschweißt wird (bei
+    /// Nahtpunkten die mittlere vorige Lage ihrer Gruppe, w = 1), sonst w = 0
+    weld_ref: Vec<[f32; 4]>,
 }
 
 impl CpuSolver {
@@ -48,6 +51,7 @@ impl CpuSolver {
         let grid = SelfGrid::new(&setup.self_col, n);
         let layered = setup.self_col.cell > 0.0 && crate::selfcol::has_layers(&setup);
         let mut s = Self {
+            weld_ref: vec![[0.0; 4]; n],
             layered,
             setup,
             sdf,
@@ -60,7 +64,7 @@ impl CpuSolver {
             grid,
         };
         // Punkte, die anfangs in der Figur liegen, ohne Geschwindigkeit hinausschieben.
-        s.collide(0.0, 0.0);
+        s.collide(0.0, false);
         s
     }
 
@@ -102,7 +106,7 @@ impl CpuSolver {
                     true,
                 );
             }
-            self.collide(1.0 - sew, dt);
+            self.collide(1.0 - sew, weld_strength(self.time, sew_time) > 0.0);
             // Umkehrbremse nur für genähte Kleidung, sobald verschweißt ist
             let brake =
                 self.setup.weld_offsets.len() > 1 && weld_strength(self.time, sew_time) >= 1.0;
@@ -289,6 +293,7 @@ impl CpuSolver {
         for g in off.windows(2) {
             let members = &m[g[0] as usize..g[1] as usize];
             let mut c = Vec3::ZERO;
+            let mut cp = Vec3::ZERO;
             let mut pinned = None;
             for &i in members {
                 let p = x[i as usize];
@@ -296,6 +301,14 @@ impl CpuSolver {
                     pinned = Some(Vec3::from_slice(&p));
                 }
                 c += Vec3::from_slice(&p);
+                cp += Vec3::from_slice(&self.prev[i as usize]);
+            }
+            // Eine verschweißte Naht reibt am Körper wie ein Punkt: Bezug ist die mittlere
+            // vorige Lage der Gruppe. Mit der eigenen vorigen Lage zöge die Reibung jede
+            // Nahtseite an ihre alte Stelle zurück (Naht über dem Arm: Lücke bis 28 mm).
+            let cp = cp / members.len() as f32;
+            for &i in members {
+                self.weld_ref[i as usize] = [cp.x, cp.y, cp.z, 1.0];
             }
             let c = pinned.unwrap_or(c / members.len() as f32);
             for &i in members {
@@ -310,11 +323,10 @@ impl CpuSolver {
         }
     }
 
-    /// Körperkontakt über das Abstandsfeld, mit Reibung (Faktor 0 bis 1, beim Nähen kleiner;
-    /// `dt` = Teilschritt, begrenzt die Tiefe, aus der die Reibung rechnet).
-    fn collide(&mut self, friction_scale: f32, dt: f32) {
-        let (sdf, contact) = (&self.sdf, &self.setup.contact);
-        let max_step = MAX_SPEED * dt;
+    /// Körperkontakt über das Abstandsfeld, mit Reibung (Faktor 0 bis 1, beim Nähen kleiner).
+    /// `welding`: Nähte werden verschweißt, Nahtpunkte reiben gegen die Lage ihrer Gruppe.
+    fn collide(&mut self, friction_scale: f32, welding: bool) {
+        let (sdf, contact, weld_ref) = (&self.sdf, &self.setup.contact, &self.weld_ref);
         let body = |(i, (x, prev)): (usize, (&mut [f32; 4], &[f32; 4]))| {
             if x[3] == 0.0 {
                 return;
@@ -327,16 +339,16 @@ impl CpuSolver {
             let g = sdf.gradient(p);
             let mut np = p - g * d;
             if friction_scale > 0.0 {
-                let m = np - Vec3::from_slice(prev);
+                let r = if welding && weld_ref[i][3] > 0.0 {
+                    &weld_ref[i]
+                } else {
+                    prev
+                };
+                let m = np - Vec3::from_slice(r);
                 let t = m - g * m.dot(g);
                 let tl = t.length();
-                // Reibung aus der Eindringtiefe, höchstens so tief, wie ein Punkt in einem
-                // Teilschritt kommen kann: Springt ein Nahtpunkt beim Verschweißen in die
-                // Figur (Naht über dem Arm), hielte die volle Tiefe beide Nahtseiten an ihrer
-                // alten Stelle fest und risse die Naht jedes Mal wieder auf.
-                let depth = (-d).min(max_step);
                 if tl > 1e-12 {
-                    np -= t * (friction_scale * contact[i][1] * depth / tl).min(1.0);
+                    np -= t * (friction_scale * contact[i][1] * -d / tl).min(1.0);
                 }
             }
             x[0] = np.x;
@@ -429,7 +441,7 @@ impl Solver for CpuSolver {
         if let Some((i, t)) = self.grabbed {
             self.x[i] = [t.x, t.y, t.z, 0.0];
         }
-        self.collide(0.0, 0.0);
+        self.collide(0.0, false);
     }
     fn set_body(&mut self, sdf: &Sdf) -> bool {
         self.sdf = sdf.clone();

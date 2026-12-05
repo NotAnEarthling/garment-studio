@@ -11,7 +11,8 @@ struct Globals {
   origin: vec3f,
   _pad1: f32,
   dims: vec3u,
-  _pad2: u32,
+  // Anfang der Bezugslagen für die Reibung in weldData (je Punkt vier Werte)
+  weldRef: u32,
 };
 
 struct Step {
@@ -49,7 +50,7 @@ struct Hinge {
 @group(0) @binding(6) var<storage, read> hinges: array<Hinge>;
 @group(0) @binding(7) var<storage, read> sdf: array<f32>;
 // Nahtgruppen: zuerst (Gruppen + 1) Offsets, dann die Mitglieder; Offsets zählen ab Pufferanfang.
-@group(0) @binding(8) var<storage, read> weldData: array<u32>;
+@group(0) @binding(8) var<storage, read_write> weldData: array<u32>;
 @group(1) @binding(0) var<uniform> S: Step;
 
 const KIND_SEAM: f32 = 2.0;
@@ -185,14 +186,25 @@ fn weld(@builtin(global_invocation_id) id: vec3u) {
   let a = weldData[g];
   let b = weldData[g + 1u];
   var c = vec3f(0.0);
+  var cp = vec3f(0.0);
   var pinned = false;
   var pin = vec3f(0.0);
   for (var k = a; k < b; k++) {
     let p = X[weldData[k]];
     if (p.w == 0.0) { pinned = true; pin = p.xyz; }
     c += p.xyz;
+    cp += P[weldData[k]].xyz;
   }
   c = c / f32(b - a);
+  // Die Naht reibt am Körper wie ein Punkt: Bezug ist die mittlere vorige Lage (wie cpu.rs)
+  cp = cp / f32(b - a);
+  for (var k = a; k < b; k++) {
+    let r = G.weldRef + 4u * weldData[k];
+    weldData[r] = bitcast<u32>(cp.x);
+    weldData[r + 1u] = bitcast<u32>(cp.y);
+    weldData[r + 2u] = bitcast<u32>(cp.z);
+    weldData[r + 3u] = 1u;
+  }
   if (pinned) { c = pin; }
   for (var k = a; k < b; k++) {
     let i = weldData[k];
@@ -246,13 +258,16 @@ fn finish(@builtin(global_invocation_id) id: vec3u) {
     let g = sdfGrad(x);
     x = x - g * d;
     if (S.friction > 0.0) {
-      let m = x - prev;
+      var r = prev;
+      let wr = G.weldRef + 4u * i;
+      if (S.weld > 0.0 && weldData[wr + 3u] == 1u) {
+        r = vec3f(bitcast<f32>(weldData[wr]), bitcast<f32>(weldData[wr + 1u]), bitcast<f32>(weldData[wr + 2u]));
+      }
+      let m = x - r;
       let t = m - dot(m, g) * g;
       let tl = length(t);
-      // Reibungstiefe höchstens der Weg eines Teilschritts (wie cpu.rs collide)
-      let depth = min(-d, G.maxSpeed * S.dt);
       if (tl > 1e-12) {
-        x = x - t * min(1.0, S.friction * ct.y * depth / tl);
+        x = x - t * min(1.0, S.friction * ct.y * -d / tl);
       }
     }
     X[i] = vec4f(x, q.w);
