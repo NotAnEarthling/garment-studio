@@ -301,6 +301,46 @@ pub fn tshirt_graded() -> Project {
     p
 }
 
+/// Zwei T-Shirts übereinander für den Lagentest: innen die Grundgröße 38 aus dem
+/// Vorlagenstoff (Lage 0), außen dasselbe Shirt gradiert auf `outer_size` (etwa
+/// „42“) aus `outer_fabric` (Lage `outer_layer`). Das äußere Shirt wächst wie
+/// echte Konfektionsgrößen in Weite und Länge; Schulter und Armloch bleiben an
+/// ihrer Stelle, statt wie beim bloßen Hochskalieren mitzuwandern.
+pub fn layered_tshirts(outer_fabric: &str, outer_size: &str, outer_layer: u32) -> Project {
+    let graded = tshirt_graded();
+    let g = graded.grading.as_ref().expect("Größensatz");
+    let size = g
+        .index_of(outer_size)
+        .unwrap_or_else(|| panic!("Größe {outer_size} fehlt im Größensatz"));
+    let mut p = crate::grading::graded(&graded, g.base);
+    let outer_p = crate::grading::graded(&graded, size);
+    p.name = format!("Zwei T-Shirts (38 innen, {outer_size} außen)");
+    if p.fabric(outer_fabric).is_none() {
+        let f = fabrics()
+            .into_iter()
+            .find(|f| f.id == outer_fabric)
+            .unwrap_or_else(|| panic!("Stoff {outer_fabric} fehlt"));
+        p.fabrics.push(f);
+    }
+    let mut outer = outer_p.pieces;
+    for pc in &mut outer {
+        pc.id = format!("{}-2", pc.id);
+        pc.name = format!("{} außen", pc.name);
+        pc.fabric_id = outer_fabric.into();
+        pc.layer = outer_layer;
+    }
+    let mut seams = p.seams.clone();
+    for s in &mut seams {
+        s.id = format!("{}-2", s.id);
+        for side in s.a.iter_mut().chain(s.b.iter_mut()) {
+            side.piece_id = format!("{}-2", side.piece_id);
+        }
+    }
+    p.pieces.extend(outer);
+    p.seams.extend(seams);
+    p
+}
+
 /// Rock aus Vorder- und Rückenteil mit Bund. Der Bund ist eine M:N-Naht: seine
 /// Unterkante läuft über die halbe Rückenkante, die Vorderkante und die andere
 /// halbe Rückenkante. Das Vorderteil hat eine Falte (Innenlinie mit Faltwinkel),
