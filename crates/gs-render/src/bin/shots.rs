@@ -134,21 +134,17 @@ fn drape_shots(dir: &str, frames: usize) {
     println!("{path}");
 }
 
-/// Zwei Kleidungsstücke übereinander: das T-Shirt innen (Lage 0) und ein weiteres,
-/// um `scale` größeres aus `fabric` außen (Lage `outer_layer`).
-fn layered_project(fabric: &str, scale: f64, outer_layer: u32) -> gs_model::Project {
-    let mut p = tshirt_project();
-    let lib = gs_model::presets::fabrics();
-    let f = lib.iter().find(|f| f.id == fabric).unwrap().clone();
-    if p.fabric(fabric).is_none() {
-        p.fabrics.push(f);
-    }
-    let mut outer: Vec<_> = p.pieces.clone();
-    for pc in &mut outer {
-        pc.id = format!("{}-2", pc.id);
-        pc.name = format!("{} außen", pc.name);
-        pc.fabric_id = fabric.into();
-        pc.layer = outer_layer;
+/// Zwei T-Shirts übereinander: innen Gr. 38 (Lage 0), außen aus `fabric` in
+/// Lage `outer_layer`. `outer` ist eine Größe aus dem Größensatz („42“) oder
+/// `x1.1` für das früher benutzte, um 10 % hochskalierte innere Shirt.
+fn layered_project(fabric: &str, outer: &str, outer_layer: u32) -> gs_model::Project {
+    use gs_model::presets::layered_tshirts;
+    let Some(f) = outer.strip_prefix('x') else {
+        return layered_tshirts(fabric, outer, outer_layer);
+    };
+    let scale: f64 = f.parse().expect("Faktor");
+    let mut p = layered_tshirts(fabric, "38", outer_layer);
+    for pc in p.pieces.iter_mut().filter(|pc| pc.id.ends_with("-2")) {
         for pt in &mut pc.outline {
             pt.x *= scale;
             pt.y *= scale;
@@ -161,17 +157,91 @@ fn layered_project(fabric: &str, scale: f64, outer_layer: u32) -> gs_model::Proj
             }
         }
     }
-    let mut seams: Vec<_> = p.seams.clone();
-    for s in &mut seams {
-        s.id = format!("{}-2", s.id);
-        for side in s.a.iter_mut().chain(s.b.iter_mut()) {
-            side.piece_id = format!("{}-2", side.piece_id);
-        }
-    }
-    p.pieces.extend(outer);
-    p.seams.extend(seams);
     p
 }
+
+/// Lagentest (`lagen.png`): oben das äußere Shirt als hochskaliertes inneres
+/// (vorher), unten gradiert auf Gr. `LAYER_OUTER_SIZE` (nachher); links schräg
+/// vorn, rechts Schulter und Achsel.
+fn layer_shots(dir: &str, frames: usize) {
+    let ctx = GpuContext::new_headless().expect("GPU oder Software-Vulkan nötig");
+    let renderer = Renderer::new(&ctx.device);
+    let woman = build_human(&HumanParams::preset(Figure::Woman)).avatar;
+    let front = OrbitCamera {
+        target: Vec3::new(0.0, 1.15, 0.0),
+        yaw: 0.55,
+        pitch: 0.12,
+        distance: 2.0,
+        ..OrbitCamera::default()
+    };
+    let armpit = OrbitCamera {
+        target: Vec3::new(0.2, 1.2, 0.0),
+        yaw: 1.0,
+        pitch: -0.3,
+        distance: 0.8,
+        ..OrbitCamera::default()
+    };
+    let mut rows = Vec::new();
+    for (outer, name) in [("x1.1", "vorher"), (LAYER_OUTER_SIZE, "nachher")] {
+        let p = layered_project("denim-light", outer, 1);
+        let sdf = Sdf::for_avatar(&woman);
+        let prep = prepare_simulation(&p, &woman);
+        let colors: Vec<[u8; 4]> = prep
+            .mesh
+            .piece_of
+            .iter()
+            .map(|&i| piece_color(p.pieces[i as usize].layer as usize * 3 + 1))
+            .collect();
+        let mut solver = CpuSolver::new(prep.setup.clone(), sdf.clone());
+        solver.step(frames, 1.0 / 60.0);
+        let m = metrics(&prep.setup, solver.x(), &sdf);
+        println!(
+            "zwei Lagen, außen {outer}: Naht max {:.2} mm; Dehnung mittel {:.2} %, max {:.0} %; in der Figur {}",
+            m.seam_max * 1000.0,
+            m.strain_mean * 100.0,
+            m.strain_max * 100.0,
+            m.inside
+        );
+        let cloth = ClothGpu::new(
+            &renderer,
+            &ctx.device,
+            None,
+            prep.setup.count,
+            &prep.mesh.triangles,
+            &prep.mesh.seam_pairs,
+            &colors,
+        );
+        cloth.upload(&ctx.queue, solver.x());
+        let a = AvatarGpu::new(&ctx.device, &woman);
+        let scene = Scene {
+            avatar: Some(&a),
+            prop: None,
+            cloth: Some(&cloth),
+            show_avatar: true,
+            trims: None,
+        };
+        let shots: Vec<RgbaImage> = [&front, &armpit]
+            .iter()
+            .map(|cam| renderer.capture(&ctx, [640, 900], cam, &scene))
+            .collect();
+        let row = side_by_side(&shots[0], &shots[1]);
+        row.save(format!("{dir}/lagen-{name}.png")).unwrap();
+        rows.push(row);
+    }
+    let mut grid = RgbaImage::from_pixel(
+        rows[0].width(),
+        rows[0].height() * 2 + 16,
+        image::Rgba([255, 255, 255, 255]),
+    );
+    imageops::overlay(&mut grid, &rows[0], 0, 0);
+    imageops::overlay(&mut grid, &rows[1], 0, (rows[0].height() + 16) as i64);
+    grid.save(format!("{dir}/lagen-vorher-nachher.png"))
+        .unwrap();
+    println!("{dir}/lagen-*.png");
+}
+
+/// Größe des äußeren Shirts im Lagentest (innen Gr. 38).
+const LAYER_OUTER_SIZE: &str = "44";
 
 /// Rechnet ein Projekt auf der CPU und nimmt es von schräg vorn auf.
 fn cpu_shot(
@@ -333,7 +403,7 @@ fn fabric_model_shots(dir: &str, frames: usize) {
     // 3. Zwei Lagen: ohne Lagenregel (beide Lage 0) und mit
     let mut shots = Vec::new();
     for layer in [0, 1] {
-        let p = layered_project("denim-light", 1.1, layer);
+        let p = layered_project("denim-light", LAYER_OUTER_SIZE, layer);
         shots.push(cpu_shot(
             &ctx,
             &renderer,
@@ -1182,6 +1252,14 @@ fn main() {
             .and_then(|s| s.parse().ok())
             .unwrap_or(120);
         prop_cloth_shots(&dir, frames);
+        return;
+    }
+    if which == "lagen" {
+        let frames = std::env::args()
+            .nth(3)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(150);
+        layer_shots(&dir, frames);
         return;
     }
     if which == "stoffmodell" {
