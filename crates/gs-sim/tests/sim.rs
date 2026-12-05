@@ -733,3 +733,48 @@ fn bibliothek_trifft_die_fallkoeffizienten() {
         .collect();
     assert!(bad.is_empty(), "{bad:?}");
 }
+
+/// Nach dem Nähen pendelt der lose Saum nicht sekundenlang nach: Das T-Shirt auf der
+/// Männerfigur liegt nach gut 2 s ruhig (weniger als 0,5 mm Bewegung je Bild) und
+/// bleibt es auch, wenn die Beruhigung ausgelaufen ist.
+#[test]
+fn tshirt_kommt_nach_dem_naehen_schnell_zur_ruhe() {
+    use gs_avatar::human::{Figure, HumanParams, build_human};
+    let human = build_human(&HumanParams::preset(Figure::Man));
+    let sdf = Sdf::for_avatar(&human.avatar);
+    let prep = prepare_simulation(&tshirt_project(), &human.avatar);
+    let mut s = CpuSolver::new(prep.setup.clone(), sdf.clone());
+    let sew = prep.setup.settings.sew_time as f32;
+    s.step(126, 1.0 / 60.0);
+    let mut prev = s.positions();
+    let mut worst = 0.0f32;
+    let end = sew + SETTLE_HOLD + SETTLE_FADE + 0.2;
+    while s.time() < end {
+        s.step(1, 1.0 / 60.0);
+        let x = s.positions();
+        for (a, b) in x.iter().zip(&prev) {
+            worst = worst.max((Vec3::from_slice(a) - Vec3::from_slice(b)).length());
+        }
+        prev = x;
+    }
+    println!("größte Bewegung je Bild ab 2,1 s: {:.3} mm", worst * 1000.0);
+    assert!(worst < 0.0005, "Stoff ruht ab 2,1 s");
+    let m = metrics(&prep.setup, &prev, &sdf);
+    assert!(m.seam_max < 0.003, "Naht max");
+    assert_eq!(m.inside, 0, "Punkte in der Figur");
+}
+
+#[test]
+fn beruhigung_nur_nach_dem_naehen_genaehter_kleidung() {
+    let sew = 1.2;
+    assert_eq!(
+        settle_damping(5.0, sew, false),
+        0.0,
+        "ohne Nähte keine Beruhigung"
+    );
+    assert_eq!(settle_damping(1.0, sew, true), 0.0, "beim Nähen noch nicht");
+    assert_eq!(settle_damping(sew + 1.0, sew, true), SETTLE_DAMPING);
+    let after = sew + SETTLE_HOLD + SETTLE_FADE;
+    assert_eq!(settle_damping(after, sew, true), 0.0, "danach wieder aus");
+    assert!(settle_damping(after - 0.5 * SETTLE_FADE, sew, true) > 0.0);
+}

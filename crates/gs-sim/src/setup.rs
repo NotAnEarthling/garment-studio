@@ -11,6 +11,9 @@ pub enum ConstraintKind {
     Stretch = 0,
     Bend = 1,
     Seam = 2,
+    /// Mindestabstand: schiebt nur auseinander, wenn die Punkte näher sind
+    /// (offene Reißverschlusskanten)
+    Spread = 3,
 }
 
 impl ConstraintKind {
@@ -18,6 +21,7 @@ impl ConstraintKind {
         match v as u32 {
             0 => Self::Stretch,
             1 => Self::Bend,
+            3 => Self::Spread,
             _ => Self::Seam,
         }
     }
@@ -549,6 +553,17 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         });
     }
 
+    for ([i, j], gap) in &mesh.open_pairs {
+        list.push(Raw {
+            i: *i,
+            j: *j,
+            rest: (*gap / 1000.0) as f32,
+            compliance: 0.0,
+            kind: ConstraintKind::Spread,
+            min: 0.0,
+        });
+    }
+
     let (sorted, color_offsets) = color_constraints(&list, |c| (c.i, c.j), n);
     let (hinges_sorted, hinge_color_offsets) = color_hinges(&hinge_list, |h| h.0, n);
     let (weld_members, weld_offsets) = weld_groups(&mesh.weld_pairs(), n);
@@ -559,7 +574,6 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             &mesh.piece_of,
             &mesh.triangles,
             &weld_members,
-            &mesh.open_edges,
             self_thickness_max,
         )
     } else {
@@ -701,6 +715,28 @@ pub fn weld_groups(seam_pairs: &[[u32; 2]], n: usize) -> (Vec<u32>, Vec<u32>) {
 /// Stärke des Verschweißens: 0 während des Nähens, dann in 0,3 s auf 1.
 pub fn weld_strength(time: f32, sew_time: f32) -> f32 {
     ((time - sew_time) / 0.3).clamp(0.0, 1.0)
+}
+
+/// Zusätzliche Dämpfung (1/s) nach dem Nähen, siehe [`settle_damping`].
+pub const SETTLE_DAMPING: f32 = 8.0;
+/// Wie lange (s nach dem Ende der Nähzeit) die Beruhigung voll wirkt …
+pub const SETTLE_HOLD: f32 = 1.5;
+/// … und über wie viele Sekunden sie danach ausläuft.
+pub const SETTLE_FADE: f32 = 1.0;
+
+/// Beruhigung genähter Kleidung: Nach dem Zusammenziehen der Nähte pendeln lose
+/// Säume sonst sekundenlang vor und zurück, weil nur die schwache Luftdämpfung sie
+/// bremst. Die Zusatzdämpfung setzt mit dem Verschweißen ein, hält [`SETTLE_HOLD`]
+/// Sekunden und läuft dann aus; danach gilt wieder nur die Dämpfung des Projekts.
+/// Ohne Nähte (`sewn` falsch: Fallversuch, Eichung) bleibt sie null.
+pub fn settle_damping(time: f32, sew_time: f32, sewn: bool) -> f32 {
+    if !sewn {
+        return 0.0;
+    }
+    let t = time - sew_time;
+    let ramp_in = (t / 0.3).clamp(0.0, 1.0);
+    let ramp_out = (1.0 - (t - SETTLE_HOLD) / SETTLE_FADE).clamp(0.0, 1.0);
+    SETTLE_DAMPING * ramp_in * ramp_out
 }
 
 /// Faktor für die Ruhelänge der Nähte: läuft während der Nähzeit von 1 auf 0.

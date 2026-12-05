@@ -30,6 +30,13 @@ fn laedt_eine_datei_aus_der_web_fassung() {
         assert_eq!(f.bend_weft, lib.bend_weft);
     }
     expected.fabrics = p.fabrics.clone();
+    // Die Vorlage hat seither einen besseren Schnitt (Arm- und Halsloch rechtwinklig
+    // zur Schulter); die Datei behält ihren alten.
+    assert_eq!(p.pieces.len(), expected.pieces.len());
+    for (a, b) in p.pieces.iter().zip(&mut expected.pieces) {
+        assert_eq!(a.outline.len(), b.outline.len());
+        b.outline = a.outline.clone();
+    }
     assert_eq!(p, expected);
 }
 

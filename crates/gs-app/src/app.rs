@@ -123,8 +123,12 @@ pub struct GarmentApp {
     pub view3d: View3d,
     pub file_path: Option<std::path::PathBuf>,
     pub avatar_panel: AvatarPanel,
+    /// Fenster „Bibliothek“ (Stoffe, Figuren, Vorlagen aus eigenen Ordnern)
+    pub library: crate::library_panel::LibraryPanel,
     /// Fenster „Schnitt ausgeben“
     pub export: crate::export_panel::PatternExport,
+    /// zuletzt aufgenommene Animation (Punktlagen je Bild)
+    pub recorded: Option<Vec<Vec<[f32; 4]>>>,
     /// Beim Größenwechsel wechselt die Menschenfigur mit
     pub size_moves_figure: bool,
     /// Gewählte Figur in Sitz- oder Fahrradhaltung, während der Stoff noch in der A-Pose
@@ -175,7 +179,9 @@ impl GarmentApp {
             view3d,
             file_path: None,
             avatar_panel,
+            library: crate::library_panel::LibraryPanel::new(),
             export: Default::default(),
+            recorded: None,
             size_moves_figure: true,
             pose_after_dressing: None,
         };
@@ -322,7 +328,7 @@ impl GarmentApp {
         }
     }
 
-    fn reset_sim(&mut self) {
+    pub(crate) fn reset_sim(&mut self) {
         self.built_revision = None;
     }
 
@@ -400,15 +406,22 @@ impl GarmentApp {
             .and_then(|s| parse_project(&s).map_err(|e| e.to_string()))
         {
             Ok(p) => {
-                self.history.replace(p);
-                self.reset_sim();
-                self.selected_piece = None;
-                self.selected_point = None;
+                self.open_template(p);
                 self.status = format!("Geöffnet: {}", path.display());
                 self.file_path = Some(path);
             }
             Err(e) => self.status = e,
         }
+    }
+
+    /// Ersetzt das Projekt (Datei oder Bibliotheksvorlage); ohne Dateipfad.
+    pub fn open_template(&mut self, p: Project) {
+        self.history.replace(p);
+        self.reset_sim();
+        self.selected_piece = None;
+        self.selected_point = None;
+        self.selected_trim = None;
+        self.file_path = None;
     }
 
     fn save_project(&mut self, ask: bool) {
@@ -431,11 +444,28 @@ impl GarmentApp {
 
     fn load_avatar(&mut self) {
         let Some(path) = rfd::FileDialog::new()
-            .add_filter("glTF binär", &["glb"])
+            .add_filter(
+                "Figur (GLB, FBX, OBJ)",
+                &["glb", "fbx", "FBX", "obj", "OBJ"],
+            )
             .pick_file()
         else {
             return;
         };
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("obj"))
+        {
+            self.load_avatar_obj(&path);
+            return;
+        }
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("fbx") || e.eq_ignore_ascii_case("dae"))
+        {
+            self.load_avatar_scene(&path);
+            return;
+        }
         let name = path
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -495,6 +525,9 @@ impl GarmentApp {
         }
         if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::S))) {
             self.save_project(false);
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::L))) {
+            self.library.open = !self.library.open;
         }
         if ctx.input_mut(|i| i.consume_shortcut(&cmd(Key::O))) {
             self.open_project();
@@ -592,7 +625,20 @@ impl GarmentApp {
                     self.save_project(true);
                 }
                 ui.separator();
-                if ui.button("Avatar laden (GLB) …").clicked() {
+                if ui.button("Bibliothek …   Strg+L").clicked() {
+                    self.library.open = true;
+                }
+                if ui
+                    .button("Schnitt importieren (DXF, PLT, PDF, AI) …")
+                    .clicked()
+                {
+                    self.import_pattern_dxf();
+                }
+                ui.separator();
+                if ui
+                    .button("Avatar laden (GLB, VRM, FBX, OBJ, DAE) …")
+                    .clicked()
+                {
                     self.load_avatar();
                 }
                 if ui.button("Menschenfigur anpassen …").clicked() {
@@ -605,6 +651,33 @@ impl GarmentApp {
                 ui.separator();
                 if ui.button("Als GLB exportieren …").clicked() {
                     self.export_glb();
+                }
+                if ui.button("Als OBJ exportieren (mm) …").clicked() {
+                    self.export_obj();
+                }
+                if ui.button("Als FBX exportieren (mm) …").clicked() {
+                    self.export_fbx();
+                }
+                if ui.button("Als USD exportieren (usdz, usda) …").clicked() {
+                    self.export_usd();
+                }
+                let recording = self.sim.as_ref().is_some_and(|s| s.recording.is_some());
+                let label = if recording {
+                    "Aufnahme beenden"
+                } else {
+                    "Animation aufnehmen"
+                };
+                if ui.button(label).clicked() {
+                    self.toggle_recording();
+                }
+                if ui
+                    .add_enabled(
+                        self.recorded.is_some(),
+                        egui::Button::new("Aufnahme ausgeben (MDD, PC2, OBJ-Folge, USD) …"),
+                    )
+                    .clicked()
+                {
+                    self.export_recording();
                 }
                 if ui.button("Schnitt ausgeben (PDF, DXF, SVG) …").clicked() {
                     self.export.open = true;
@@ -1252,6 +1325,7 @@ impl eframe::App for GarmentApp {
             self.set_avatar(a, prop);
         }
         self.pattern_export_window(ui.ctx());
+        self.library_window(ui.ctx());
         egui::Panel::right("eigenschaften")
             .default_size(340.0)
             .size_range(240.0..=420.0)

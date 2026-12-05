@@ -7,6 +7,8 @@ mod avatar_panel;
 mod export_panel;
 mod finishing_panel;
 mod grading_panel;
+mod interchange;
+mod library_panel;
 mod pattern_panel;
 mod pattern_view;
 mod sim;
@@ -86,11 +88,10 @@ mod tests {
     #[test]
     fn alle_zeichen_der_oberflaeche_sind_in_der_schrift() {
         let ctx = egui::Context::default();
-        // Die Textur-Änderungen gehen hier an keinen Renderer: ausdrücklich
-        // verwerfen, sonst meldet epaint beim Fallenlassen einen Fehler.
-        ctx.run_ui(Default::default(), |_| {})
-            .textures_delta
-            .clear();
+        // Die Texturänderungen bewusst verwerfen: egui 0.38 meldet sonst im
+        // Debug-Build beim Wegwerfen unbearbeitete Änderungen.
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear();
         let font = egui::FontId::proportional(14.0);
         let sources = sources();
         assert!(sources.len() >= 8, "Quelltexte nicht gefunden");

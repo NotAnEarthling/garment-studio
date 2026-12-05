@@ -17,6 +17,7 @@ gs-mesh.workspace = true
 gs-avatar.workspace = true
 gs-sim.workspace = true
 gs-export.workspace = true
+gs-library.workspace = true
 gs-render.workspace = true
 glam.workspace = true
 wgpu.workspace = true

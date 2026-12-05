@@ -28,6 +28,19 @@ Schultern auf Spannung, ohne den Stoff im Normalbereich hart zu machen.
 bliebe sonst bei gleich vielen Teilschritten mehr Restdehnung. Die Ruhelage ändert sich
 nicht; Seide schwingt nach, Leder und Neopren kommen sofort zur Ruhe.
 
+## Beruhigung nach dem Nähen
+
+Genähte Kleidung bekommt nach dem Zusammenziehen der Nähte eine zeitlich begrenzte
+Zusatzdämpfung (`settle_damping`, 8 /s): Sie setzt mit dem Verschweißen ein, wirkt
+1,5 s voll und läuft in 1 s aus. Ohne sie pendelt ein loser Saum mit einer Periode von
+etwa einer halben Sekunde vor und zurück, denn die Luftdämpfung (0,6 /s) bremst ihn kaum
+und die Umkehrbremse greift nur bei langsamem Zittern. Das T-Shirt auf der Männerfigur
+liegt so nach 1,97 s statt 4,2 s ruhig (weniger als 0,5 mm je Bild,
+`cargo run --release -p gs-sim --example ruhezeit`), Dehnung und Nähte bleiben gleich.
+Einzelne Stoffstücke (Fallversuch, Eichung) sind nicht betroffen. Bekommt der Solver eine
+neue Figur (`set_body`, Figurwechsel), endet die Beruhigung, damit sie das Mitführen nicht
+ausbremst.
+
 ## Biegung
 
 Das quadratische Scharniermodell bleibt. Neu ist, dass die Biegesteifigkeit aus vier

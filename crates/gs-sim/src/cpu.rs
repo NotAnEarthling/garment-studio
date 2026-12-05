@@ -4,8 +4,10 @@
 //! teilen, ist das Ergebnis unabhängig von der Kernzahl.
 
 use crate::selfcol::{SelfGrid, self_active, self_collide};
-use crate::setup::{ConstraintKind, SimSetup, gravity_scale, seam_scale, weld_strength};
-use crate::{MAX_SPEED, Solver};
+use crate::setup::{
+    ConstraintKind, SimSetup, gravity_scale, seam_scale, settle_damping, weld_strength,
+};
+use crate::{MAX_SPEED, REVERSAL_KEEP, REVERSAL_SPEED, Solver};
 use glam::Vec3;
 use gs_avatar::Sdf;
 use rayon::prelude::*;
@@ -38,6 +40,11 @@ pub struct CpuSolver {
     grid: SelfGrid,
     /// verschiedene Lagen stoßen schon beim Nähen aneinander
     layered: bool,
+    /// je Punkt: Bezugslage für die Körperreibung, solange verschweißt wird (bei
+    /// Nahtpunkten die mittlere vorige Lage ihrer Gruppe, w = 1), sonst w = 0
+    weld_ref: Vec<[f32; 4]>,
+    /// Beruhigung nach dem Nähen möglich; endet, sobald die Figur wechselt
+    settling: bool,
 }
 
 impl CpuSolver {
@@ -48,6 +55,8 @@ impl CpuSolver {
         let grid = SelfGrid::new(&setup.self_col, n);
         let layered = setup.self_col.cell > 0.0 && crate::selfcol::has_layers(&setup);
         let mut s = Self {
+            weld_ref: vec![[0.0; 4]; n],
+            settling: true,
             layered,
             setup,
             sdf,
@@ -60,7 +69,7 @@ impl CpuSolver {
             grid,
         };
         // Punkte, die anfangs in der Figur liegen, ohne Geschwindigkeit hinausschieben.
-        s.collide(0.0);
+        s.collide(0.0, false);
         s
     }
 
@@ -102,8 +111,12 @@ impl CpuSolver {
                     true,
                 );
             }
-            self.collide(1.0 - sew);
-            self.update_velocity(dt, damping);
+            self.collide(1.0 - sew, weld_strength(self.time, sew_time) > 0.0);
+            // Umkehrbremse nur für genähte Kleidung, sobald verschweißt ist
+            let sewn = self.setup.weld_offsets.len() > 1;
+            let brake = sewn && weld_strength(self.time, sew_time) >= 1.0;
+            let damping = damping + settle_damping(self.time, sew_time, sewn && self.settling);
+            self.update_velocity(dt, damping, brake);
             self.time += dt;
         }
     }
@@ -190,8 +203,14 @@ impl CpuSolver {
                 return;
             }
             let prm = params[k];
-            let rest = if ConstraintKind::from_f32(prm[2]) == ConstraintKind::Seam {
+            let kind = ConstraintKind::from_f32(prm[2]);
+            let rest = if kind == ConstraintKind::Seam {
                 (prm[0] * scale).max(prm[3])
+            } else if kind == ConstraintKind::Spread {
+                if len >= prm[0] {
+                    return;
+                }
+                prm[0]
             } else {
                 // Gummizug/Kräuseln: zieht sich in der ersten Hälfte der Nähzeit
                 // zusammen, damit weite Teile nicht vorher abrutschen
@@ -280,6 +299,7 @@ impl CpuSolver {
         for g in off.windows(2) {
             let members = &m[g[0] as usize..g[1] as usize];
             let mut c = Vec3::ZERO;
+            let mut cp = Vec3::ZERO;
             let mut pinned = None;
             for &i in members {
                 let p = x[i as usize];
@@ -287,6 +307,14 @@ impl CpuSolver {
                     pinned = Some(Vec3::from_slice(&p));
                 }
                 c += Vec3::from_slice(&p);
+                cp += Vec3::from_slice(&self.prev[i as usize]);
+            }
+            // Eine verschweißte Naht reibt am Körper wie ein Punkt: Bezug ist die mittlere
+            // vorige Lage der Gruppe. Mit der eigenen vorigen Lage zöge die Reibung jede
+            // Nahtseite an ihre alte Stelle zurück (Naht über dem Arm: Lücke bis 28 mm).
+            let cp = cp / members.len() as f32;
+            for &i in members {
+                self.weld_ref[i as usize] = [cp.x, cp.y, cp.z, 1.0];
             }
             let c = pinned.unwrap_or(c / members.len() as f32);
             for &i in members {
@@ -302,8 +330,9 @@ impl CpuSolver {
     }
 
     /// Körperkontakt über das Abstandsfeld, mit Reibung (Faktor 0 bis 1, beim Nähen kleiner).
-    fn collide(&mut self, friction_scale: f32) {
-        let (sdf, contact) = (&self.sdf, &self.setup.contact);
+    /// `welding`: Nähte werden verschweißt, Nahtpunkte reiben gegen die Lage ihrer Gruppe.
+    fn collide(&mut self, friction_scale: f32, welding: bool) {
+        let (sdf, contact, weld_ref) = (&self.sdf, &self.setup.contact, &self.weld_ref);
         let body = |(i, (x, prev)): (usize, (&mut [f32; 4], &[f32; 4]))| {
             if x[3] == 0.0 {
                 return;
@@ -316,7 +345,12 @@ impl CpuSolver {
             let g = sdf.gradient(p);
             let mut np = p - g * d;
             if friction_scale > 0.0 {
-                let m = np - Vec3::from_slice(prev);
+                let r = if welding && weld_ref[i][3] > 0.0 {
+                    &weld_ref[i]
+                } else {
+                    prev
+                };
+                let m = np - Vec3::from_slice(r);
                 let t = m - g * m.dot(g);
                 let tl = t.length();
                 if tl > 1e-12 {
@@ -342,7 +376,7 @@ impl CpuSolver {
         }
     }
 
-    fn update_velocity(&mut self, dt: f32, damping: f32) {
+    fn update_velocity(&mut self, dt: f32, damping: f32, brake: bool) {
         let keep = (1.0 - damping * dt).max(0.0);
         let body = |(x, (prev, v)): (&[f32; 4], (&[f32; 4], &mut [f32; 4]))| {
             if x[3] == 0.0 {
@@ -350,6 +384,11 @@ impl CpuSolver {
                 return;
             }
             let mut vel = (Vec3::from_slice(x) - Vec3::from_slice(prev)) / dt * keep;
+            // Kehrt ein langsamer Punkt um, bremst ihn das zusätzlich: Hin- und Herzittern
+            // klingt so schnell ab, gleichgerichtete Bewegung bleibt ungebremst.
+            if brake && vel.dot(Vec3::from_slice(v)) < 0.0 && vel.length() < REVERSAL_SPEED {
+                vel *= REVERSAL_KEEP;
+            }
             let sp = vel.length();
             if sp > MAX_SPEED {
                 vel *= MAX_SPEED / sp;
@@ -408,9 +447,11 @@ impl Solver for CpuSolver {
         if let Some((i, t)) = self.grabbed {
             self.x[i] = [t.x, t.y, t.z, 0.0];
         }
-        self.collide(0.0);
+        self.collide(0.0, false);
     }
     fn set_body(&mut self, sdf: &Sdf) -> bool {
+        // Folgt der Stoff einer neuen Figur, darf ihn die Beruhigung nicht ausbremsen.
+        self.settling = false;
         self.sdf = sdf.clone();
         true
     }

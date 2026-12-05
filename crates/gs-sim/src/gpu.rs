@@ -6,8 +6,8 @@
 //! Darstellung liest ihn direkt, ohne Umweg über den Hauptspeicher.
 
 use crate::selfcol::{MARGIN, SLOTS, self_active};
-use crate::setup::{SimSetup, gravity_scale, seam_scale, weld_strength};
-use crate::{MAX_SPEED, Solver};
+use crate::setup::{SimSetup, gravity_scale, seam_scale, settle_damping, weld_strength};
+use crate::{MAX_SPEED, REVERSAL_KEEP, REVERSAL_SPEED, Solver};
 use glam::Vec3;
 use gs_avatar::{Sdf, SdfGrid};
 use wgpu::util::DeviceExt;
@@ -68,7 +68,8 @@ struct Globals {
     origin: [f32; 3],
     _pad1: f32,
     dims: [u32; 3],
-    _pad2: u32,
+    /// Anfang der Bezugslagen für die Körperreibung in den Nahtgruppen (u32-Index)
+    weld_ref: u32,
 }
 
 #[repr(C)]
@@ -141,6 +142,8 @@ pub struct GpuSolver {
     grabbed: Option<(usize, f32)>,
     pending_grab: Option<(usize, Vec3)>,
     time: f32,
+    /// Beruhigung nach dem Nähen möglich; endet, sobald die Figur wechselt
+    settling: bool,
     _keep: Vec<wgpu::Buffer>,
 }
 
@@ -220,6 +223,9 @@ impl GpuSolver {
         // Nahtgruppen: zuerst (Gruppen + 1) Offsets ab Pufferanfang, dann die Mitglieder.
         let mut weld: Vec<u32> = setup.weld_offsets.iter().map(|o| o + groups + 1).collect();
         weld.extend(&setup.weld_members);
+        // danach je Punkt vier Werte: Bezugslage der Gruppe für die Reibung, Merker
+        let weld_ref = weld.len() as u32;
+        weld.resize(weld.len() + 4 * n, 0);
         let weld_buf = init("Nahtgruppen", bytemuck::cast_slice(&weld), storage);
         let globals = Globals {
             count: n as u32,
@@ -229,7 +235,7 @@ impl GpuSolver {
             origin: sdf.origin,
             _pad1: 0.0,
             dims: sdf.dims,
-            _pad2: 0,
+            weld_ref,
         };
         let globals_buf = init(
             "Globals",
@@ -254,7 +260,20 @@ impl GpuSolver {
 
         let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("xpbd.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("xpbd.wgsl").into()),
+            // Konstante aus lib.rs einsetzen, damit CPU und GPU gleich bremsen
+            source: wgpu::ShaderSource::Wgsl(
+                include_str!("xpbd.wgsl")
+                    // zeilenweise, weil Windows-Checkouts CRLF haben können
+                    .replace(
+                        "const REVERSAL_KEEP: f32 = 0.2;",
+                        &format!("const REVERSAL_KEEP: f32 = {REVERSAL_KEEP:?};"),
+                    )
+                    .replace(
+                        "const REVERSAL_SPEED: f32 = 0.1;",
+                        &format!("const REVERSAL_SPEED: f32 = {REVERSAL_SPEED:?};"),
+                    )
+                    .into(),
+            ),
         });
         let entry =
             |binding: u32, ty: wgpu::BufferBindingType, dynamic: bool| wgpu::BindGroupLayoutEntry {
@@ -280,7 +299,7 @@ impl GpuSolver {
                 entry(5, ro, false),
                 entry(6, ro, false),
                 entry(7, ro, false),
-                entry(8, ro, false),
+                entry(8, rw, false),
             ],
         });
         let step_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -472,6 +491,7 @@ impl GpuSolver {
             grabbed: None,
             pending_grab: None,
             time: 0.0,
+            settling: true,
             vel,
             sdf_buf,
             _keep: vec![
@@ -538,7 +558,7 @@ impl GpuSolver {
             let base = Step {
                 dt,
                 gravity: gravity * gravity_scale(sew),
-                damping,
+                damping: damping + settle_damping(t, sew_time, weld_groups > 0 && self.settling),
                 seam_scale: sew,
                 friction: 1.0,
                 ..Default::default()
@@ -604,6 +624,8 @@ impl GpuSolver {
                 Kernel::Finish,
                 put(Step {
                     friction: 1.0 - sew,
+                    // im Abschluss-Kern: ab 1 wirkt die Umkehrbremse
+                    weld: beta,
                     ..base
                 }),
                 count.div_ceil(WG),
@@ -724,6 +746,8 @@ impl Solver for GpuSolver {
         if sdf.grid() != self.grid || sdf.data.len() * 4 > self.sdf_buf.size() as usize {
             return false;
         }
+        // Folgt der Stoff einer neuen Figur, darf ihn die Beruhigung nicht ausbremsen.
+        self.settling = false;
         self.ctx
             .queue
             .write_buffer(&self.sdf_buf, 0, bytemuck::cast_slice(&sdf.data));
@@ -763,5 +787,15 @@ impl Solver for GpuSolver {
                 bytemuck::bytes_of(&w),
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod shader_constants {
+    #[test]
+    fn umkehrbremse_steht_im_shader() {
+        let src = include_str!("xpbd.wgsl");
+        assert!(src.contains("const REVERSAL_KEEP: f32 = 0.2;"));
+        assert!(src.contains("const REVERSAL_SPEED: f32 = 0.1;"));
     }
 }

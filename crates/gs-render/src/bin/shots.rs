@@ -299,6 +299,73 @@ fn cpu_shot(
     )
 }
 
+/// Zwei T-Shirts übereinander (`lagen.png`): einmal gerechnet, von schräg vorn und
+/// seitlich auf die Achsel, wo die Seitennaht der äußeren Lage über dem Arm liegt.
+fn layer_shots(dir: &str, frames: usize) {
+    let ctx = GpuContext::new_headless().expect("GPU oder Software-Vulkan nötig");
+    let renderer = Renderer::new(&ctx.device);
+    let woman = build_human(&HumanParams::preset(Figure::Woman)).avatar;
+    let p = layered_project("denim-light", 1.1, 1);
+    let sdf = Sdf::for_avatar(&woman);
+    let prep = prepare_simulation(&p, &woman);
+    let colors: Vec<[u8; 4]> = prep
+        .mesh
+        .piece_of
+        .iter()
+        .map(|&i| piece_color(p.pieces[i as usize].layer as usize * 3 + 1))
+        .collect();
+    let mut solver = CpuSolver::new(prep.setup.clone(), sdf.clone());
+    solver.step(frames, 1.0 / 60.0);
+    let m = metrics(&prep.setup, solver.x(), &sdf);
+    println!(
+        "zwei Lagen: Naht max {:.2} mm, mittel {:.3} mm; Dehnung mittel {:.2} %; in der Figur {}",
+        m.seam_max * 1000.0,
+        m.seam_mean * 1000.0,
+        m.strain_mean * 100.0,
+        m.inside
+    );
+    let cloth = ClothGpu::new(
+        &renderer,
+        &ctx.device,
+        None,
+        prep.setup.count,
+        &prep.mesh.triangles,
+        &prep.mesh.seam_pairs,
+        &colors,
+    );
+    cloth.upload(&ctx.queue, solver.x());
+    let a = AvatarGpu::new(&ctx.device, &woman);
+    let scene = Scene {
+        avatar: Some(&a),
+        prop: None,
+        cloth: Some(&cloth),
+        show_avatar: true,
+        trims: None,
+    };
+    let front = OrbitCamera {
+        target: Vec3::new(0.0, 1.15, 0.0),
+        yaw: 0.55,
+        pitch: 0.12,
+        distance: 2.0,
+        ..OrbitCamera::default()
+    };
+    let armpit = OrbitCamera {
+        target: Vec3::new(0.2, 1.2, 0.0),
+        yaw: 1.0,
+        pitch: -0.3,
+        distance: 0.8,
+        ..OrbitCamera::default()
+    };
+    let shots: Vec<RgbaImage> = [front, armpit]
+        .iter()
+        .map(|cam| renderer.capture(&ctx, [640, 900], cam, &scene))
+        .collect();
+    side_by_side(&shots[0], &shots[1])
+        .save(format!("{dir}/lagen.png"))
+        .unwrap();
+    println!("{dir}/lagen.png");
+}
+
 /// Stoffmodell (`stoffmodell-*.png`): Fallversuch über die Bibliothek, T-Shirt in
 /// Standard- und feiner Qualität, zwei Lagen übereinander mit und ohne Lagenregel.
 fn fabric_model_shots(dir: &str, frames: usize) {
