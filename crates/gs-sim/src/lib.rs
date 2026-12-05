@@ -18,9 +18,10 @@ pub use cpu::CpuSolver;
 pub use gpu::{GpuContext, GpuSolver};
 pub use placement::{SlotFrame, place_garment, slot_frame, wrap_point};
 pub use setup::{
-    BUCKLE_ANGLE_DEG, ConstraintKind, DAMPING_TAU, SimSetup, build_sim_setup, color_constraints,
-    color_hinges, fixed_vertices, folded_distance, grain_angle_of, gravity_scale, hinge_measure_at,
-    hinge_weights, membrane_rest, pinned_vertices, seam_scale, weld_groups, weld_strength,
+    BUCKLE_ANGLE_DEG, ConstraintKind, DAMPING_TAU, SETTLE_DAMPING, SETTLE_FADE, SETTLE_HOLD,
+    SimSetup, build_sim_setup, color_constraints, color_hinges, fixed_vertices, folded_distance,
+    grain_angle_of, gravity_scale, hinge_measure_at, hinge_weights, membrane_rest, pinned_vertices,
+    seam_scale, settle_damping, weld_groups, weld_strength,
 };
 
 use glam::Vec3;

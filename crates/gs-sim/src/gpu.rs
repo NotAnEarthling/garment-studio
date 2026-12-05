@@ -6,7 +6,7 @@
 //! Darstellung liest ihn direkt, ohne Umweg über den Hauptspeicher.
 
 use crate::selfcol::{MARGIN, SLOTS, self_active};
-use crate::setup::{SimSetup, gravity_scale, seam_scale, weld_strength};
+use crate::setup::{SimSetup, gravity_scale, seam_scale, settle_damping, weld_strength};
 use crate::{MAX_SPEED, REVERSAL_KEEP, REVERSAL_SPEED, Solver};
 use glam::Vec3;
 use gs_avatar::{Sdf, SdfGrid};
@@ -142,6 +142,8 @@ pub struct GpuSolver {
     grabbed: Option<(usize, f32)>,
     pending_grab: Option<(usize, Vec3)>,
     time: f32,
+    /// Beruhigung nach dem Nähen möglich; endet, sobald die Figur wechselt
+    settling: bool,
     _keep: Vec<wgpu::Buffer>,
 }
 
@@ -489,6 +491,7 @@ impl GpuSolver {
             grabbed: None,
             pending_grab: None,
             time: 0.0,
+            settling: true,
             vel,
             sdf_buf,
             _keep: vec![
@@ -555,7 +558,7 @@ impl GpuSolver {
             let base = Step {
                 dt,
                 gravity: gravity * gravity_scale(sew),
-                damping,
+                damping: damping + settle_damping(t, sew_time, weld_groups > 0 && self.settling),
                 seam_scale: sew,
                 friction: 1.0,
                 ..Default::default()
@@ -743,6 +746,8 @@ impl Solver for GpuSolver {
         if sdf.grid() != self.grid || sdf.data.len() * 4 > self.sdf_buf.size() as usize {
             return false;
         }
+        // Folgt der Stoff einer neuen Figur, darf ihn die Beruhigung nicht ausbremsen.
+        self.settling = false;
         self.ctx
             .queue
             .write_buffer(&self.sdf_buf, 0, bytemuck::cast_slice(&sdf.data));

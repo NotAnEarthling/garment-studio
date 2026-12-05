@@ -4,7 +4,9 @@
 //! teilen, ist das Ergebnis unabhängig von der Kernzahl.
 
 use crate::selfcol::{SelfGrid, self_active, self_collide};
-use crate::setup::{ConstraintKind, SimSetup, gravity_scale, seam_scale, weld_strength};
+use crate::setup::{
+    ConstraintKind, SimSetup, gravity_scale, seam_scale, settle_damping, weld_strength,
+};
 use crate::{MAX_SPEED, REVERSAL_KEEP, REVERSAL_SPEED, Solver};
 use glam::Vec3;
 use gs_avatar::Sdf;
@@ -41,6 +43,8 @@ pub struct CpuSolver {
     /// je Punkt: Bezugslage für die Körperreibung, solange verschweißt wird (bei
     /// Nahtpunkten die mittlere vorige Lage ihrer Gruppe, w = 1), sonst w = 0
     weld_ref: Vec<[f32; 4]>,
+    /// Beruhigung nach dem Nähen möglich; endet, sobald die Figur wechselt
+    settling: bool,
 }
 
 impl CpuSolver {
@@ -52,6 +56,7 @@ impl CpuSolver {
         let layered = setup.self_col.cell > 0.0 && crate::selfcol::has_layers(&setup);
         let mut s = Self {
             weld_ref: vec![[0.0; 4]; n],
+            settling: true,
             layered,
             setup,
             sdf,
@@ -108,8 +113,9 @@ impl CpuSolver {
             }
             self.collide(1.0 - sew, weld_strength(self.time, sew_time) > 0.0);
             // Umkehrbremse nur für genähte Kleidung, sobald verschweißt ist
-            let brake =
-                self.setup.weld_offsets.len() > 1 && weld_strength(self.time, sew_time) >= 1.0;
+            let sewn = self.setup.weld_offsets.len() > 1;
+            let brake = sewn && weld_strength(self.time, sew_time) >= 1.0;
+            let damping = damping + settle_damping(self.time, sew_time, sewn && self.settling);
             self.update_velocity(dt, damping, brake);
             self.time += dt;
         }
@@ -444,6 +450,8 @@ impl Solver for CpuSolver {
         self.collide(0.0, false);
     }
     fn set_body(&mut self, sdf: &Sdf) -> bool {
+        // Folgt der Stoff einer neuen Figur, darf ihn die Beruhigung nicht ausbremsen.
+        self.settling = false;
         self.sdf = sdf.clone();
         true
     }
