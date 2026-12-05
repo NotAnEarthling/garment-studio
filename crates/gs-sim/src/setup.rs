@@ -717,6 +717,28 @@ pub fn weld_strength(time: f32, sew_time: f32) -> f32 {
     ((time - sew_time) / 0.3).clamp(0.0, 1.0)
 }
 
+/// Zusätzliche Dämpfung (1/s) nach dem Nähen, siehe [`settle_damping`].
+pub const SETTLE_DAMPING: f32 = 8.0;
+/// Wie lange (s nach dem Ende der Nähzeit) die Beruhigung voll wirkt …
+pub const SETTLE_HOLD: f32 = 1.5;
+/// … und über wie viele Sekunden sie danach ausläuft.
+pub const SETTLE_FADE: f32 = 1.0;
+
+/// Beruhigung genähter Kleidung: Nach dem Zusammenziehen der Nähte pendeln lose
+/// Säume sonst sekundenlang vor und zurück, weil nur die schwache Luftdämpfung sie
+/// bremst. Die Zusatzdämpfung setzt mit dem Verschweißen ein, hält [`SETTLE_HOLD`]
+/// Sekunden und läuft dann aus; danach gilt wieder nur die Dämpfung des Projekts.
+/// Ohne Nähte (`sewn` falsch: Fallversuch, Eichung) bleibt sie null.
+pub fn settle_damping(time: f32, sew_time: f32, sewn: bool) -> f32 {
+    if !sewn {
+        return 0.0;
+    }
+    let t = time - sew_time;
+    let ramp_in = (t / 0.3).clamp(0.0, 1.0);
+    let ramp_out = (1.0 - (t - SETTLE_HOLD) / SETTLE_FADE).clamp(0.0, 1.0);
+    SETTLE_DAMPING * ramp_in * ramp_out
+}
+
 /// Faktor für die Ruhelänge der Nähte: läuft während der Nähzeit von 1 auf 0.
 pub fn seam_scale(time: f32, sew_time: f32) -> f32 {
     if sew_time > 0.0 {
