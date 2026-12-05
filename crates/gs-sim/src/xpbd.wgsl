@@ -249,8 +249,10 @@ fn finish(@builtin(global_invocation_id) id: vec3u) {
       let m = x - prev;
       let t = m - dot(m, g) * g;
       let tl = length(t);
+      // Reibungstiefe höchstens der Weg eines Teilschritts (wie cpu.rs collide)
+      let depth = min(-d, G.maxSpeed * S.dt);
       if (tl > 1e-12) {
-        x = x - t * min(1.0, S.friction * ct.y * -d / tl);
+        x = x - t * min(1.0, S.friction * ct.y * depth / tl);
       }
     }
     X[i] = vec4f(x, q.w);
