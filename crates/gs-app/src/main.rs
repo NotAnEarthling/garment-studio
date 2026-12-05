@@ -86,7 +86,11 @@ mod tests {
     #[test]
     fn alle_zeichen_der_oberflaeche_sind_in_der_schrift() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        // Die Textur-Änderungen gehen hier an keinen Renderer: ausdrücklich
+        // verwerfen, sonst meldet epaint beim Fallenlassen einen Fehler.
+        ctx.run_ui(Default::default(), |_| {})
+            .textures_delta
+            .clear();
         let font = egui::FontId::proportional(14.0);
         let sources = sources();
         assert!(sources.len() >= 8, "Quelltexte nicht gefunden");
