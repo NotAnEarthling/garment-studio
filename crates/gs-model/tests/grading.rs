@@ -142,3 +142,24 @@ fn innenlinien_und_pins_folgen_der_kontur() {
     assert!((line[1][0] - corner[0]).abs() < 1e-9 && (line[1][1] - corner[1]).abs() < 1e-9);
     assert!((q.pins[0].at[0] - corner[0]).abs() < 1e-9);
 }
+
+#[test]
+fn lagentest_aeusseres_shirt_ist_gradiert_nicht_skaliert() {
+    let p = gs_model::presets::layered_tshirts("denim-light", "44", 1);
+    assert_eq!(p.pieces.len(), 8);
+    assert_eq!(p.seams.len(), 20);
+    assert!(p.fabric("denim-light").is_some());
+    for id in ["front", "back", "sleeveL", "sleeveR"] {
+        let outer = p.piece(&format!("{id}-2")).unwrap();
+        assert_eq!(outer.layer, 1);
+        assert_eq!(p.piece(id).unwrap().layer, 0);
+        // drei Größen größer: Rumpf 3 × 20 mm, Ärmel 3 × 8 mm weiter
+        let grow = if id.starts_with("sleeve") { 24.0 } else { 60.0 };
+        let w = width(&p, &format!("{id}-2")) - width(&p, id);
+        assert!((w - grow).abs() < 0.5, "{id}: {w}");
+    }
+    // Schulter bleibt stehen (beim Hochskalieren wanderte sie 10 % nach oben)
+    let top = |id: &str| bounds(&outline_polygon(&p.piece(id).unwrap().outline, 16)).max_y;
+    assert!((top("front-2") - top("front")).abs() < 1e-6);
+    assert!(p.grading.is_none());
+}
