@@ -110,14 +110,37 @@ pub struct RefFile {
 
 /// Liest eine `.zprj` oder `.zpac` (am Inhalt erkannt, nicht an der Endung).
 pub fn read_ref_project(bytes: &[u8]) -> Result<RefFile, String> {
+    read_pattern_tree(&read_document(bytes)?)
+}
+
+/// Schnittdaten-Baum (`.pac`) aus einer `.zprj` oder `.zpac`.
+pub fn read_document(bytes: &[u8]) -> Result<Node, String> {
     let list = zip::entries(bytes)?;
     if let Some(e) = zip::find(&list, ".zpac") {
         let inner = zip::read(bytes, e)?;
-        return read_ref_project(&inner);
+        return read_document(&inner);
     }
     let e = zip::find(&list, ".pac").ok_or("keine Schnittdaten (.pac) im Archiv")?;
-    let data = zip::read(bytes, e)?;
-    read_pattern_tree(&tree::parse(&data)?)
+    tree::parse(&zip::read(bytes, e)?)
+}
+
+/// Ersetzt die Schnittdaten in einer `.zprj` oder `.zpac`; Vorspann und alle
+/// übrigen Einträge bleiben inhaltlich unverändert.
+pub fn write_document(bytes: &[u8], doc: &Node) -> Result<Vec<u8>, String> {
+    let list = zip::entries(bytes)?;
+    let mut files = Vec::with_capacity(list.len());
+    for e in &list {
+        let lower = e.name.to_ascii_lowercase();
+        let data = if lower.ends_with(".zpac") {
+            write_document(&zip::read(bytes, e)?, doc)?
+        } else if lower.ends_with(".pac") {
+            tree::encode(doc)
+        } else {
+            zip::read(bytes, e)?
+        };
+        files.push((e.name.clone(), data));
+    }
+    Ok(zip::write(zip::prefix(bytes, &list), &files))
 }
 
 fn f(n: Option<&Node>) -> Option<f64> {
@@ -523,6 +546,9 @@ fn round(v: f64, step: f64) -> f64 {
     (v / step).round() * step
 }
 
+/// Kennungen der aus der Datei übernommenen Stoffe beginnen hiermit.
+pub const FABRIC_PREFIX: &str = "ref-stoff";
+
 /// Ergebnis der Umwandlung in Garment-Studio-Teile.
 #[derive(Clone, Debug)]
 pub struct RefImport {
@@ -541,7 +567,7 @@ pub fn import_ref_project(file: &RefFile, base_fabric: &Fabric) -> RefImport {
         .iter()
         .enumerate()
         .map(|(k, rf)| Fabric {
-            id: format!("ref{}", k + 1),
+            id: format!("{FABRIC_PREFIX}{}", k + 1),
             name: rf.name.clone(),
             density: rf.density.unwrap_or(base_fabric.density),
             ..base_fabric.clone()

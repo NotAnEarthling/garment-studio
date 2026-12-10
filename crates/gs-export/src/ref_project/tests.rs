@@ -258,6 +258,34 @@ fn zpac_und_verschachtelte_zprj_lesen() {
 }
 
 #[test]
+fn dokument_ersetzen_laesst_den_rest_stehen() {
+    let zpac = sample_zpac();
+    let zprj = with_prefix(crate::usd::write_usdz(&[
+        ("muster.xml", b"<x/>"),
+        ("muster.zpac", &zpac),
+    ]));
+    let mut doc = read_document(&zprj).unwrap();
+    let Node::Map(items) = &mut doc else { panic!() };
+    items.retain(|(k, _)| k != "uiVersion");
+    items.push(("uiVersion".into(), uint(7)));
+    let out = write_document(&zprj, &doc).unwrap();
+    assert!(out.starts_with(b" HEAD   prefix  "));
+    assert_eq!(read_document(&out).unwrap(), doc);
+    let list = zip::entries(&out).unwrap();
+    let xml = zip::find(&list, ".xml").unwrap();
+    assert_eq!(zip::read(&out, xml).unwrap(), b"<x/>");
+    // innere .zpac behält ihren Vorspann
+    let inner = zip::read(&out, zip::find(&list, ".zpac").unwrap()).unwrap();
+    assert!(inner.starts_with(b" HEAD   prefix  "));
+    // ohne Änderung bleiben Teile und Nähte gleich
+    let same = write_document(&zprj, &read_document(&zprj).unwrap()).unwrap();
+    assert_eq!(
+        read_ref_project(&same).unwrap(),
+        read_ref_project(&zprj).unwrap()
+    );
+}
+
+#[test]
 fn falsche_pruefsumme_wird_erkannt() {
     let mut zpac = sample_zpac();
     // ein Byte der gepackten Daten verändern
@@ -371,6 +399,24 @@ fn eigene_dateien_aus_ordner() {
     assert!(!files.is_empty(), "keine Dateien in {dir:?}");
     for path in files {
         let bytes = std::fs::read(&path).unwrap();
+        // Schnittdaten byte-genau: Lesen und wieder Schreiben ergibt dieselben Bytes
+        let list = zip::entries(&bytes).unwrap();
+        let mut pac_bytes = bytes.clone();
+        if let Some(e) = zip::find(&list, ".zpac") {
+            pac_bytes = zip::read(&bytes, e).unwrap();
+        }
+        let inner = zip::entries(&pac_bytes).unwrap();
+        let pac = zip::read(&pac_bytes, zip::find(&inner, ".pac").unwrap()).unwrap();
+        assert_eq!(
+            encode(&parse(&pac).unwrap()),
+            pac,
+            "{path:?}: nicht byte-genau"
+        );
+        let rewritten = write_document(&bytes, &read_document(&bytes).unwrap()).unwrap();
+        assert_eq!(
+            read_document(&rewritten).unwrap(),
+            read_document(&bytes).unwrap()
+        );
         let raw = read_ref_project(&bytes).unwrap();
         let (p, notes) = project_from_ref(&bytes, "eigen").unwrap();
         assert_eq!(p.pieces.len(), raw.pieces.len(), "{path:?}: {notes:?}");

@@ -33,6 +33,16 @@ nicht im Repository; die Tests bauen Dateien im selben Aufbau selbst.
 * Anordnung: aus der simulierten Lage (Arm links/rechts, vorn/hinten), sonst
   aus dem Teilnamen.
 
+In der Bibliothek erscheint eine Projektdatei als Vorlage und ihre Stoffe als
+eigene Stoffeinträge.
+
+## Zurückschreiben
+
+`write_document` ersetzt die Schnittdaten in einer bestehenden `.zprj`/`.zpac`;
+Vorspann und alle übrigen Einträge bleiben inhaltlich gleich. Lesen und
+Schreiben der Schnittdaten ist byte-genau (an den eigenen Dateien geprüft). Ob
+das Referenzprogramm eine geänderte Datei annimmt, ist noch nicht geprüft.
+
 Nicht gelesen werden Figur, mitgelieferte Inhalte (Texturen, Zubehör-Modelle)
 und Einstellungen. Kurvenlinien mit Kurvenpunkten werden als Bézierkurven
 gelesen; dafür gab es noch keine Beispieldatei.

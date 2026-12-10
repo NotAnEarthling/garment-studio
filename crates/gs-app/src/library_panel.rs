@@ -21,9 +21,30 @@ pub struct LibraryPanel {
     message: String,
 }
 
-/// Projektdateien des Referenzprogramms (`.zprj`, `.zpac`) als Vorlage: nur
-/// Schnittteile, Nähte und Stoffnamen, siehe [`gs_export::ref_project`].
+/// Projektdateien des Referenzprogramms (`.zprj`, `.zpac`): Teil 0 ist die
+/// Vorlage (Schnittteile, Nähte), Teil 1… die Stoffe der Datei, siehe
+/// [`gs_export::ref_project`].
 struct RefProjectImporter;
+
+impl RefProjectImporter {
+    fn project(path: &Path, bytes: &[u8]) -> Result<Project, gs_library::LibraryError> {
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        gs_export::ref_project::project_from_ref(bytes, &name)
+            .map(|(p, _)| p)
+            .map_err(|e| gs_library::LibraryError::new(format!("{}: {e}", path.display())))
+    }
+
+    /// Stoffe, die aus der Datei stammen (nicht die der leeren Vorlage).
+    fn own_fabrics(p: &Project) -> Vec<&Fabric> {
+        p.fabrics
+            .iter()
+            .filter(|f| f.id.starts_with(gs_export::ref_project::FABRIC_PREFIX))
+            .collect()
+    }
+}
 
 impl gs_library::Importer for RefProjectImporter {
     fn id(&self) -> &'static str {
@@ -35,19 +56,47 @@ impl gs_library::Importer for RefProjectImporter {
     fn default_kind(&self) -> AssetKind {
         AssetKind::Template
     }
+    fn list(&self, path: &Path) -> Result<Vec<gs_library::PartInfo>, gs_library::LibraryError> {
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let mut parts = vec![gs_library::PartInfo {
+            part: 0,
+            kind: AssetKind::Template,
+            name: stem.clone(),
+        }];
+        // Unlesbare Dateien bleiben als Vorlage gelistet; Laden meldet den Fehler.
+        if let Ok(p) = std::fs::read(path)
+            .map_err(|e| gs_library::LibraryError::new(e.to_string()))
+            .and_then(|b| Self::project(path, &b))
+        {
+            for (i, f) in Self::own_fabrics(&p).into_iter().enumerate() {
+                parts.push(gs_library::PartInfo {
+                    part: i as u32 + 1,
+                    kind: AssetKind::Fabric,
+                    name: format!("{} ({stem})", f.name),
+                });
+            }
+        }
+        Ok(parts)
+    }
     fn load(
         &self,
         path: &Path,
         bytes: &[u8],
-        _part: u32,
+        part: u32,
     ) -> Result<Asset, gs_library::LibraryError> {
-        let name = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        gs_export::ref_project::project_from_ref(bytes, &name)
-            .map(|(p, _)| Asset::Template(Box::new(p)))
-            .map_err(|e| gs_library::LibraryError::new(format!("{}: {e}", path.display())))
+        let p = Self::project(path, bytes)?;
+        if part == 0 {
+            return Ok(Asset::Template(Box::new(p)));
+        }
+        Self::own_fabrics(&p)
+            .get(part as usize - 1)
+            .map(|f| Asset::Fabric((*f).clone()))
+            .ok_or_else(|| {
+                gs_library::LibraryError::new(format!("{}: Stoff {part} fehlt", path.display()))
+            })
     }
 }
 

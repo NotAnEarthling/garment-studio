@@ -11,6 +11,7 @@ pub struct ZipEntry {
     crc: u32,
     packed: usize,
     size: usize,
+    local: usize,
     data_at: usize,
 }
 
@@ -76,6 +77,7 @@ pub fn entries(b: &[u8]) -> Result<Vec<ZipEntry>, String> {
             crc,
             packed,
             size,
+            local,
             data_at,
         });
         o += 46 + name_len + extra_len + comment_len;
@@ -108,4 +110,60 @@ pub fn find<'a>(list: &'a [ZipEntry], suffix: &str) -> Option<&'a ZipEntry> {
     let suffix = suffix.to_ascii_lowercase();
     list.iter()
         .find(|e| e.name.to_ascii_lowercase().ends_with(&suffix))
+}
+
+/// Vorspann vor dem ersten Eintrag (Kopf mit Vorschaubildern).
+pub fn prefix<'a>(b: &'a [u8], list: &[ZipEntry]) -> &'a [u8] {
+    let first = list.iter().map(|e| e.local).min().unwrap_or(0);
+    &b[..first.min(b.len())]
+}
+
+/// Schreibt Vorspann + ZIP (Deflate); Versätze zählen wie im Original ab dem
+/// Archivanfang hinter dem Vorspann.
+pub fn write(prefix: &[u8], files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = prefix.to_vec();
+    let base = out.len();
+    let mut central = Vec::new();
+    for (name, data) in files {
+        let packed = miniz_oxide::deflate::compress_to_vec(data, 6);
+        let crc = crate::usd::crc32(data);
+        let offset = (out.len() - base) as u32;
+        let n = name.as_bytes();
+        let head = |v: &mut Vec<u8>, central: bool| {
+            if central {
+                v.extend(0x0201_4b50u32.to_le_bytes());
+                v.extend(20u16.to_le_bytes());
+            } else {
+                v.extend(0x0403_4b50u32.to_le_bytes());
+            }
+            // Version, Flags (UTF-8-Namen), Deflate, Zeit, Datum
+            v.extend(20u16.to_le_bytes());
+            v.extend(0x0800u16.to_le_bytes());
+            v.extend(8u16.to_le_bytes());
+            v.extend([0, 0, 0x21, 0]);
+            v.extend(crc.to_le_bytes());
+            v.extend((packed.len() as u32).to_le_bytes());
+            v.extend((data.len() as u32).to_le_bytes());
+            v.extend((n.len() as u16).to_le_bytes());
+            v.extend([0, 0]);
+        };
+        head(&mut out, false);
+        out.extend(n);
+        out.extend(&packed);
+        head(&mut central, true);
+        // Kommentarlänge, Datenträger, interne und externe Attribute
+        central.extend([0; 10]);
+        central.extend(offset.to_le_bytes());
+        central.extend(n);
+    }
+    let cd_off = (out.len() - base) as u32;
+    out.extend(&central);
+    out.extend(0x0605_4b50u32.to_le_bytes());
+    out.extend([0; 4]);
+    out.extend((files.len() as u16).to_le_bytes());
+    out.extend((files.len() as u16).to_le_bytes());
+    out.extend((central.len() as u32).to_le_bytes());
+    out.extend(cd_off.to_le_bytes());
+    out.extend([0, 0]);
+    out
 }
