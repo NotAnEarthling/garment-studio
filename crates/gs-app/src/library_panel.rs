@@ -266,7 +266,7 @@ impl GarmentApp {
                             lp.rescan();
                         }
                     });
-                    ui.weak("Gelesen werden *.fabric.json (Stoffe), *.glb (Figuren) und *.garment.json (Vorlagen) und *.zprj (Projektdateien des Referenzprogramms: Vorlage und Stoffe), auch in Unterordnern.");
+                    ui.weak("Gelesen werden *.fabric.json (Stoffe), *.glb (Figuren), *.garment.json (Vorlagen) und *.zprj (Projektdateien des Referenzprogramms: Vorlage und Stoffe), auch in Unterordnern.");
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
