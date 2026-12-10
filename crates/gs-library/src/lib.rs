@@ -12,6 +12,7 @@
 //! vom Dateisystem.
 
 mod importers;
+pub mod refproj;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -203,6 +204,7 @@ impl Library {
         lib.register(Box::new(FabricJsonImporter));
         lib.register(Box::new(TemplateJsonImporter));
         lib.register(Box::new(AvatarGlbImporter));
+        lib.register(Box::new(refproj::RefProjectImporter));
         lib.rebuild(&LibraryConfig::default());
         lib
     }

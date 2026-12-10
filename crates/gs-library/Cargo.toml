@@ -12,6 +12,7 @@ gs-model.workspace = true
 gs-avatar.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+miniz_oxide.workspace = true
 
 [lints]
 workspace = true
