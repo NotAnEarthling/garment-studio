@@ -249,7 +249,7 @@ fn fit_run(
 
 /// Kontur aus einer dichten Polylinie: Ecken bleiben Ecken, dazwischen
 /// Bézierkurven mit Griffen. Ergebnis: Kontur und Index jedes Stützpunkts.
-fn fit_outline(poly: &[P2], marks: &[P2]) -> (Vec<OutlinePoint>, Vec<usize>) {
+pub(crate) fn fit_outline(poly: &[P2], marks: &[P2]) -> (Vec<OutlinePoint>, Vec<usize>) {
     let n = poly.len();
     let c = corners(poly, marks);
     let tol = MAX_DEVIATION * 0.6;
@@ -438,7 +438,7 @@ fn graded_by_rules(
     out
 }
 
-fn slot_for(name: &str, sleeves: &mut usize) -> (PlacementSlot, PlacementSlot) {
+pub(crate) fn slot_for(name: &str, sleeves: &mut usize) -> (PlacementSlot, PlacementSlot) {
     let n = name.to_lowercase();
     let has = |w: &[&str]| w.iter().any(|x| n.contains(x));
     if has(&["sleeve", "ärmel", "aermel", "arm"]) {

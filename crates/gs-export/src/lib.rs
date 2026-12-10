@@ -8,6 +8,7 @@ mod glb;
 pub mod obj;
 pub mod pattern;
 pub mod pattern_import;
+pub mod ref_project;
 pub mod rul;
 pub mod usd;
 

@@ -21,6 +21,36 @@ pub struct LibraryPanel {
     message: String,
 }
 
+/// Projektdateien des Referenzprogramms (`.zprj`, `.zpac`) als Vorlage: nur
+/// Schnittteile, Nähte und Stoffnamen, siehe [`gs_export::ref_project`].
+struct RefProjectImporter;
+
+impl gs_library::Importer for RefProjectImporter {
+    fn id(&self) -> &'static str {
+        "ref.project"
+    }
+    fn extensions(&self) -> &[&'static str] {
+        &["zprj", "zpac"]
+    }
+    fn default_kind(&self) -> AssetKind {
+        AssetKind::Template
+    }
+    fn load(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        _part: u32,
+    ) -> Result<Asset, gs_library::LibraryError> {
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        gs_export::ref_project::project_from_ref(bytes, &name)
+            .map(|(p, _)| Asset::Template(Box::new(p)))
+            .map_err(|e| gs_library::LibraryError::new(format!("{}: {e}", path.display())))
+    }
+}
+
 /// Einstellungsordner: `%APPDATA%\GarmentStudio`, sonst `$XDG_CONFIG_HOME/garment-studio`
 /// bzw. `~/.config/garment-studio`.
 pub fn settings_dir() -> Option<PathBuf> {
@@ -51,6 +81,7 @@ impl LibraryPanel {
 
     pub fn with_config(config: LibraryConfig, config_path: Option<PathBuf>) -> Self {
         let mut lib = Library::new();
+        lib.register(Box::new(RefProjectImporter));
         lib.rebuild(&config);
         Self {
             open: false,
@@ -488,6 +519,31 @@ mod tests {
         for e in own {
             assert_eq!(lp2.library().load(e).unwrap().kind(), e.kind);
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn projektdateien_des_referenzprogramms_werden_als_vorlage_gelistet() {
+        let d = tmp("ref");
+        std::fs::create_dir_all(&d).unwrap();
+        // kaputte Datei: wird gelistet, Laden meldet einen Fehler statt abzustürzen
+        std::fs::write(d.join("muster.zprj"), b"kein archiv").unwrap();
+        let mut cfg = LibraryConfig::default();
+        cfg.roots.push(LibraryRoot {
+            name: "Eigene".into(),
+            path: d.clone(),
+            enabled: true,
+        });
+        let lp = LibraryPanel::with_config(cfg, None);
+        assert!(lp.library().importer_ids().contains(&"ref.project"));
+        let e = lp
+            .library()
+            .entries()
+            .iter()
+            .find(|e| e.name == "muster")
+            .expect("Eintrag");
+        assert_eq!(e.kind, AssetKind::Template);
+        assert!(lp.library().load(e).is_err());
         let _ = std::fs::remove_dir_all(&d);
     }
 

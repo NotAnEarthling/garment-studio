@@ -9,6 +9,7 @@ use gs_export::fbx::{read_fbx, write_garment_fbx};
 use gs_export::obj::{ObjUnit, avatar_from_mesh, avatar_from_obj, write_garment_obj};
 use gs_export::pattern::{hpgl_to_dxf, pdf_to_dxf};
 use gs_export::pattern_import::project_from_pattern;
+use gs_export::ref_project::project_from_ref;
 use gs_export::rul::read_rul;
 use gs_export::usd::{write_garment_usda, write_usdz};
 
@@ -18,15 +19,23 @@ impl GarmentApp {
     pub fn import_pattern_dxf(&mut self) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter(
-                "Schnitt (DXF-AAMA/ASTM, PLT, PDF, AI)",
+                "Schnitt (DXF-AAMA/ASTM, PLT, PDF, AI, Projektdatei des Referenzprogramms)",
                 &[
-                    "dxf", "DXF", "plt", "PLT", "hpgl", "HPGL", "pdf", "PDF", "ai", "AI",
+                    "dxf", "DXF", "plt", "PLT", "hpgl", "HPGL", "pdf", "PDF", "ai", "AI", "zprj",
+                    "ZPRJ", "zpac", "ZPAC",
                 ],
             )
             .pick_file()
         else {
             return;
         };
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("zprj") || e.eq_ignore_ascii_case("zpac"))
+        {
+            self.import_ref_project(&path);
+            return;
+        }
         let pat = match std::fs::read(&path)
             .map_err(|e| e.to_string())
             .and_then(|b| {
@@ -76,6 +85,41 @@ impl GarmentApp {
             sizes,
             if sizes == 1 { "" } else { "n" },
             if rul.is_some() { " (mit .rul)" } else { "" }
+        );
+        if !notes.is_empty() {
+            status.push_str(" – ");
+            status.push_str(&notes.join("; "));
+        }
+        self.history.replace(project);
+        self.reset_sim();
+        self.selected_piece = None;
+        self.selected_point = None;
+        self.selected_trim = None;
+        self.file_path = None;
+        self.status = status;
+    }
+
+    /// Projektdatei des Referenzprogramms als neues Projekt (Schnittteile,
+    /// Nähte, Lagen, Stoffnamen).
+    pub fn import_ref_project(&mut self, path: &std::path::Path) {
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let (project, notes) = match std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|b| project_from_ref(&b, &name))
+        {
+            Ok(r) => r,
+            Err(e) => {
+                self.status = format!("Projektdatei lässt sich nicht lesen: {e}");
+                return;
+            }
+        };
+        let mut status = format!(
+            "Projektdatei importiert: {} Teile, {} Nähte",
+            project.pieces.len(),
+            project.seams.len()
         );
         if !notes.is_empty() {
             status.push_str(" – ");

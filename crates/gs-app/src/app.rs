@@ -629,7 +629,7 @@ impl GarmentApp {
                     self.library.open = true;
                 }
                 if ui
-                    .button("Schnitt importieren (DXF, PLT, PDF, AI) …")
+                    .button("Schnitt importieren (DXF, PLT, PDF, AI, ZPRJ) …")
                     .clicked()
                 {
                     self.import_pattern_dxf();
