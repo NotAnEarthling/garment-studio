@@ -91,6 +91,8 @@ struct SelfGlobals {
     count: u32,
     tris: u32,
     mask: u32,
+    /// 0 = alle Paare, 1 = nur verschiedene Lagen (beim Nähen), 2 = alle Paare und
+    /// verschiedene Lagen auch Naht gegen Naht (Nähte verschweißt)
     layers_only: u32,
     cell: f32,
     skip2: f32,
@@ -135,6 +137,8 @@ pub struct GpuSolver {
     self_group: wgpu::BindGroup,
     /// dieselbe Selbstkollision, nur zwischen verschiedenen Lagen (während des Nähens)
     self_group_layers: wgpu::BindGroup,
+    /// alle Paare, verschiedene Lagen auch an den (verschweißten) Nähten
+    self_group_closed: wgpu::BindGroup,
     layered: bool,
     step_group: wgpu::BindGroup,
     slot_size: u64,
@@ -357,6 +361,11 @@ impl GpuSolver {
             bytemuck::bytes_of(&self_globals(1)),
             wgpu::BufferUsages::UNIFORM,
         );
+        let sc_globals_closed = init(
+            "SelfGlobals Nähte zu",
+            bytemuck::bytes_of(&self_globals(2)),
+            wgpu::BufferUsages::UNIFORM,
+        );
         let self_module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("selfcol.wgsl"),
             source: wgpu::ShaderSource::Wgsl(include_str!("selfcol.wgsl").into()),
@@ -434,6 +443,13 @@ impl GpuSolver {
             layout: &self_layout,
             entries: &layer_entries,
         });
+        let mut closed_entries = self_entries.clone();
+        closed_entries[0].resource = sc_globals_closed.as_entire_binding();
+        let self_group_closed = d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Selbstkollision Nähte zu"),
+            layout: &self_layout,
+            entries: &closed_entries,
+        });
         let buffers = [
             &globals_buf,
             &particles,
@@ -485,6 +501,7 @@ impl GpuSolver {
             main_group,
             self_group,
             self_group_layers,
+            self_group_closed,
             layered,
             step_group,
             slot_size: align,
@@ -507,6 +524,8 @@ impl GpuSolver {
                 sc_slots,
                 sc_out,
                 sc_globals,
+                sc_globals_layers,
+                sc_globals_closed,
             ],
         })
     }
@@ -611,8 +630,15 @@ impl GpuSolver {
             }
             let full = self_active(sew);
             if self.setup.self_col.cell > 0.0 && (full || self.layered) {
-                // bei den Selbstkollisions-Kernen wählt `slot` die Gruppe: 1 = nur Lagen
-                let g = u32::from(!full);
+                // bei den Selbstkollisions-Kernen wählt `slot` die Gruppe: 1 = nur Lagen,
+                // 2 = Lagen auch an verschweißten Nähten
+                let g = if !full {
+                    1
+                } else if beta >= 1.0 {
+                    2
+                } else {
+                    0
+                };
                 let table = self.setup.self_col.table;
                 let tris = self.setup.triangles.len() as u32;
                 plan.push((Kernel::SelfClear, g, table.div_ceil(WG)));
@@ -647,10 +673,10 @@ impl GpuSolver {
             }
             pass.set_pipeline(&self.pipes[kernel as usize]);
             if kernel.is_self() {
-                let group = if slot == 1 {
-                    &self.self_group_layers
-                } else {
-                    &self.self_group
+                let group = match slot {
+                    1 => &self.self_group_layers,
+                    2 => &self.self_group_closed,
+                    _ => &self.self_group,
                 };
                 pass.set_bind_group(0, group, &[]);
             } else {
