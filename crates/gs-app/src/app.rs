@@ -3,7 +3,7 @@ use crate::pattern_view::{PatternView, side_label};
 use crate::sim::{Advanced, Backend, Simulation, structure_key};
 use crate::view3d::View3d;
 use gs_avatar::props::{Prop, scene_sdf};
-use gs_avatar::{AvatarData, Sdf, build_mannequin, load_avatar_glb};
+use gs_avatar::{AvatarData, Sdf, build_mannequin};
 use gs_export::{ExportOptions, export_garment_glb};
 use gs_model::presets::{
     elastic_skirt_project, empty_project, gathered_skirt_project, jacket_project, rectangle_piece,
@@ -443,45 +443,27 @@ impl GarmentApp {
     }
 
     fn load_avatar(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter(
-                "Figur (GLB, FBX, OBJ)",
-                &["glb", "fbx", "FBX", "obj", "OBJ"],
-            )
-            .pick_file()
-        else {
+        let exts = gs_export::avatar_file::avatar_dialog_extensions();
+        let label = format!(
+            "Figur ({})",
+            gs_export::avatar_file::avatar_extensions()
+                .iter()
+                .map(|e| e.to_ascii_uppercase())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let Some(path) = rfd::FileDialog::new().add_filter(label, &exts).pick_file() else {
             return;
         };
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("obj"))
-        {
-            self.load_avatar_obj(&path);
-            return;
-        }
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("fbx") || e.eq_ignore_ascii_case("dae"))
-        {
-            self.load_avatar_scene(&path);
-            return;
-        }
-        let name = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        match std::fs::read(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|b| load_avatar_glb(&b, &name))
-        {
-            Ok(a) => {
-                self.status = format!(
-                    "Avatar {}: {} Punkte, {} Knochen",
-                    a.name,
-                    a.positions.len(),
-                    a.skin.as_ref().map(|s| s.bones.len()).unwrap_or(0)
-                );
-                self.set_avatar(a, None);
+        self.load_avatar_path(&path);
+    }
+
+    /// Lädt eine Figur aus einer Datei in einem der Figurformate.
+    pub(crate) fn load_avatar_path(&mut self, path: &std::path::Path) {
+        match gs_export::avatar_file::load_avatar_file(path) {
+            Ok(l) => {
+                self.status = l.info;
+                self.set_avatar(l.avatar, None);
             }
             Err(e) => self.status = e,
         }
@@ -636,7 +618,7 @@ impl GarmentApp {
                 }
                 ui.separator();
                 if ui
-                    .button("Avatar laden (GLB, VRM, FBX, OBJ, DAE) …")
+                    .button("Avatar laden (GLB, glTF, VRM, FBX, DAE, OBJ) …")
                     .clicked()
                 {
                     self.load_avatar();
