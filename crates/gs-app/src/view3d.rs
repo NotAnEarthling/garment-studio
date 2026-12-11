@@ -186,8 +186,26 @@ impl View3d {
                 app.status = "Stoff gegriffen".into();
             }
         }
+        // Strg+Klick (mit dem Auswahlwerkzeug auch ein einfacher Klick): Wert der
+        // Auswertungskarte an der Stelle
+        let ctrl = ui.input(|i| i.modifiers.command);
+        if (ctrl || app.tool == Tool::Select)
+            && app.maps.active()
+            && resp.clicked()
+            && let Some(p) = resp.interact_pointer_pos()
+            && let Some(sim) = app.sim.as_mut()
+        {
+            let pos = sim.positions();
+            let text = self
+                .pick_vertex(rect, p, &pos)
+                .and_then(|(v, _)| app.maps.probe_text(&sim.prep.setup, v))
+                .unwrap_or_else(|| "kein Stoff unter dem Zeiger".into());
+            app.status = text.clone();
+            app.maps.probe = Some(text);
+        }
         // Pin setzen oder lösen
         if app.tool == Tool::Pin
+            && !ctrl
             && resp.clicked()
             && let Some(p) = resp.interact_pointer_pos()
         {
@@ -226,8 +244,16 @@ impl View3d {
         let scene = Scene {
             avatar: Some(&app.avatar_gpu),
             prop: app.prop_gpu.as_ref(),
-            cloth: app.sim.as_ref().map(|s| &s.cloth),
-            trims: app.sim.as_ref().map(|s| &s.trims),
+            cloth: app
+                .sim
+                .as_ref()
+                .filter(|_| !app.maps.hide_cloth())
+                .map(|s| &s.cloth),
+            trims: app
+                .sim
+                .as_ref()
+                .filter(|_| !app.maps.hide_cloth())
+                .map(|s| &s.trims),
             show_avatar: app.show_avatar,
         };
         let mut enc = rs
@@ -246,6 +272,7 @@ impl View3d {
                 Color32::WHITE,
             );
         }
+        app.maps.legend(&ui.painter_at(rect), rect);
         // Pins als Marker über dem Bild
         let vp = self.camera.view_proj(rect.width() / rect.height().max(1.0));
         let painter = ui.painter_at(rect);

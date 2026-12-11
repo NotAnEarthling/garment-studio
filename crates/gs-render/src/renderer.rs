@@ -85,12 +85,38 @@ pub struct AvatarGpu {
     vertices: wgpu::Buffer,
     normals: wgpu::Buffer,
     colors: wgpu::Buffer,
+    /// Farben, wie sie gebaut wurden (für Karten, die die Figur einfärben)
+    base_colors: Vec<[u8; 4]>,
     extra: wgpu::Buffer,
+    base_extra: Vec<[u8; 4]>,
     indices: wgpu::Buffer,
     index_count: u32,
 }
 
 impl AvatarGpu {
+    /// Farben je Punkt, wie die Figur gebaut wurde (Alpha = Materialkennung).
+    pub fn base_colors(&self) -> &[[u8; 4]] {
+        &self.base_colors
+    }
+
+    /// Färbt die Figur ein (etwa Druckkarte); `None` stellt die Grundfarben wieder her.
+    pub fn set_colors(&self, queue: &wgpu::Queue, colors: Option<&[[u8; 4]]>) {
+        let c = colors
+            .filter(|c| c.len() == self.base_colors.len())
+            .unwrap_or(&self.base_colors);
+        queue.write_buffer(&self.colors, 0, bytemuck::cast_slice(c));
+    }
+
+    /// Aufgemalte Unterwäsche zeigen oder ausblenden (Karten färben sie selbst ein).
+    pub fn show_overlay(&self, queue: &wgpu::Queue, show: bool) {
+        if show {
+            queue.write_buffer(&self.extra, 0, bytemuck::cast_slice(&self.base_extra));
+        } else {
+            let none = vec![[0u8; 4]; self.base_extra.len()];
+            queue.write_buffer(&self.extra, 0, bytemuck::cast_slice(&none));
+        }
+    }
+
     pub fn new(device: &wgpu::Device, avatar: &AvatarData) -> Self {
         let pos: Vec<[f32; 4]> = avatar
             .positions
@@ -143,13 +169,15 @@ impl AvatarGpu {
             colors: buf(
                 "Figur Farben",
                 bytemuck::cast_slice(&col),
-                wgpu::BufferUsages::VERTEX,
+                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             ),
+            base_colors: col,
             extra: buf(
                 "Figur Zusatzdaten",
                 bytemuck::cast_slice(&extra),
-                wgpu::BufferUsages::VERTEX,
+                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             ),
+            base_extra: extra,
             indices: buf(
                 "Figur Dreiecke",
                 bytemuck::cast_slice(&avatar.indices),
@@ -167,6 +195,7 @@ pub struct ClothGpu {
     owns_positions: bool,
     normals: wgpu::Buffer,
     colors: wgpu::Buffer,
+    base_colors: Vec<[u8; 4]>,
     indices: wgpu::Buffer,
     index_count: u32,
     count: u32,
@@ -276,8 +305,9 @@ impl ClothGpu {
             colors: buf(
                 "Stoff Farben",
                 bytemuck::cast_slice(&rgba),
-                wgpu::BufferUsages::VERTEX,
+                wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             ),
+            base_colors: rgba,
             indices: buf(
                 "Stoff Dreiecke",
                 bytemuck::cast_slice(&flat),
@@ -294,6 +324,18 @@ impl ClothGpu {
     pub fn upload(&self, queue: &wgpu::Queue, positions: &[[f32; 4]]) {
         assert!(self.owns_positions, "Puffer gehört dem GPU-Solver");
         queue.write_buffer(&self.positions, 0, bytemuck::cast_slice(positions));
+    }
+
+    /// Färbt den Stoff je Punkt ein (Auswertungskarten); `None` stellt die Farben
+    /// der Teile wieder her.
+    pub fn set_colors(&self, queue: &wgpu::Queue, colors: Option<&[[u8; 3]]>) {
+        match colors.filter(|c| c.len() == self.base_colors.len()) {
+            Some(c) => {
+                let rgba: Vec<[u8; 4]> = c.iter().map(|c| [c[0], c[1], c[2], 255]).collect();
+                queue.write_buffer(&self.colors, 0, bytemuck::cast_slice(&rgba));
+            }
+            None => queue.write_buffer(&self.colors, 0, bytemuck::cast_slice(&self.base_colors)),
+        }
     }
 
     pub fn shares_solver_buffer(&self) -> bool {

@@ -301,6 +301,30 @@ pub fn tshirt_graded() -> Project {
     p
 }
 
+/// Enges T-Shirt für die Auswertungskarten: Vorder- und Rückenteil quer zum
+/// Fadenlauf auf `factor` der Breite verkleinert (0,8 = 20 % schmaler), Ärmel
+/// unverändert.
+pub fn tight_tshirt(factor: f64) -> Project {
+    let mut p = tshirt_project();
+    p.name = format!("T-Shirt eng ({:.0} % Weite)", factor * 100.0);
+    for pc in p
+        .pieces
+        .iter_mut()
+        .filter(|pc| !pc.id.starts_with("sleeve"))
+    {
+        for pt in &mut pc.outline {
+            pt.x *= factor;
+            for h in [&mut pt.handle_in, &mut pt.handle_out]
+                .into_iter()
+                .flatten()
+            {
+                h[0] *= factor;
+            }
+        }
+    }
+    p
+}
+
 /// Zwei T-Shirts übereinander für den Lagentest: innen die Grundgröße 38 aus dem
 /// Vorlagenstoff (Lage 0), außen dasselbe Shirt gradiert auf `outer_size` (etwa
 /// „42“) aus `outer_fabric` (Lage `outer_layer`). Das äußere Shirt wächst wie
