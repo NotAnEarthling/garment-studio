@@ -11,6 +11,7 @@ mod interchange;
 mod library_panel;
 mod pattern_panel;
 mod pattern_view;
+mod remote;
 mod sim;
 mod trims_panel;
 mod view3d;

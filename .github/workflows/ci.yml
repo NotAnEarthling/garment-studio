@@ -35,7 +35,7 @@ jobs:
       - name: Tests
         run: cargo test --workspace
       - name: Release-Build des Programms
-        run: cargo build --release -p gs-app
+        run: cargo build --release -p gs-app -p gs-mcp
       - name: Khronos glTF-Validator
         if: runner.os == 'Linux'
         run: |
@@ -46,7 +46,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: garment-studio-windows
-          path: target/release/garment-studio.exe
+          path: |
+            target/release/garment-studio.exe
+            target/release/garment-studio-mcp.exe
 
   lizenzen:
     name: Lizenzen

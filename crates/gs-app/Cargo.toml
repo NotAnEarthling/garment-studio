@@ -19,6 +19,7 @@ gs-sim.workspace = true
 gs-export.workspace = true
 gs-library.workspace = true
 gs-render.workspace = true
+gs-mcp.workspace = true
 glam.workspace = true
 wgpu.workspace = true
 eframe.workspace = true
@@ -26,6 +27,7 @@ egui.workspace = true
 egui-wgpu.workspace = true
 rfd.workspace = true
 serde_json.workspace = true
+image.workspace = true
 log.workspace = true
 env_logger.workspace = true
 

@@ -7,9 +7,10 @@ use crate::geometry::{
 };
 use crate::trims::{Button, Buttonhole, Topstitch, Zipper};
 use crate::types::*;
+use serde::{Deserialize, Serialize};
 
 /// Ein Stück Zubehör (für [`Command::SetTrim`]).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Trim {
     Topstitch(Topstitch),
     Button(Button),
@@ -29,7 +30,12 @@ impl Trim {
 }
 
 /// Alle Änderungen am Dokument laufen über diese Befehle.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// Als JSON (etwa für die Fernsteuerung) steht der Name des Befehls außen, die Felder
+/// innen in camelCase wie in der Projektdatei: `{"SetPieceFabric": {"id": "front",
+/// "fabricId": "denim"}}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all_fields = "camelCase")]
 pub enum Command {
     AddPiece(Piece),
     RemovePiece(String),
@@ -242,7 +248,7 @@ pub enum Command {
 }
 
 /// Spiegelachse für [`Command::MirrorPiece`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MirrorAxis {
     /// links und rechts tauschen
     Vertical,
