@@ -10,6 +10,7 @@
 //! Normalen, UV nach dem Schnitt und einem Material je Stoff.
 
 use crate::obj::{ObjMesh, ObjUnit};
+use crate::usd::ident;
 use crate::{finalize_geometry, layout_uvs};
 use glam::{DMat4, DVec3, EulerRot, Vec3};
 use gs_mesh::GarmentMesh;
@@ -704,7 +705,8 @@ fn header_ext() -> WN {
 }
 
 /// Knotenbaum eines Kleidungsstücks: ein Netz je Schnittteil, ein Material
-/// je Stoff, y oben.
+/// je Stoff, y oben. Namen nur in ASCII (Umlaute umschrieben), weil manche
+/// Programme andere Zeichen in Knotennamen ablehnen.
 fn garment_tree(project: &Project, mesh: &GarmentMesh, pos: &[[f32; 4]], unit: ObjUnit) -> Vec<WN> {
     let (positions, normals) = finalize_geometry(mesh, pos);
     let uvs = layout_uvs(mesh, 20.0);
@@ -805,7 +807,7 @@ fn garment_tree(project: &Project, mesh: &GarmentMesh, pos: &[[f32; 4]], unit: O
         let name = project.fabric(f).map_or(f.clone(), |x| x.name.clone());
         objects.push(wn(
             "Material",
-            vec![WP::L(id), WP::N(name, "Material"), s("")],
+            vec![WP::L(id), WP::N(ident(&name), "Material"), s("")],
             vec![
                 leaf("Version", WP::I(102)),
                 leaf("ShadingModel", s("phong")),
@@ -870,7 +872,7 @@ fn garment_tree(project: &Project, mesh: &GarmentMesh, pos: &[[f32; 4]], unit: O
         };
         objects.push(wn(
             "Geometry",
-            vec![WP::L(gid), WP::N(pc.name.clone(), "Geometry"), s("Mesh")],
+            vec![WP::L(gid), WP::N(ident(&pc.name), "Geometry"), s("Mesh")],
             vec![
                 leaf("Vertices", WP::Ds(verts)),
                 leaf("PolygonVertexIndex", WP::Is(idx)),
@@ -910,10 +912,16 @@ fn garment_tree(project: &Project, mesh: &GarmentMesh, pos: &[[f32; 4]], unit: O
         ));
         objects.push(wn(
             "Model",
-            vec![WP::L(mid), WP::N(pc.name.clone(), "Model"), s("Mesh")],
+            vec![WP::L(mid), WP::N(ident(&pc.name), "Model"), s("Mesh")],
             vec![
                 leaf("Version", WP::I(232)),
-                p70(vec![]),
+                p70(vec![pp(
+                    "DefaultAttributeIndex",
+                    "int",
+                    "Integer",
+                    "",
+                    vec![WP::I(0)],
+                )]),
                 leaf("Shading", WP::C(true)),
                 leaf("Culling", s("CullingOff")),
             ],

@@ -177,6 +177,10 @@ fn obj_kleidung_und_avatar() {
     let sb = gs_export::fbx::read_fbx(&bin).unwrap();
     assert_eq!(sb.mesh.indices, sc.mesh.indices);
     assert_eq!(sb.mesh.groups, sc.mesh.groups);
+    // Knotennamen nur ASCII, Umlaute umschrieben
+    let gnames: Vec<_> = sb.mesh.groups.iter().map(|g| g.0.as_str()).collect();
+    assert!(gnames.contains(&"Aermel_links"), "{gnames:?}");
+    assert!(gnames.iter().all(|n| n.is_ascii()));
     for (a, b) in sb.mesh.positions.iter().zip(&welded) {
         assert!((*a - *b).length() < 1e-5);
     }
