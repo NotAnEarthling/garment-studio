@@ -4,7 +4,7 @@
 use crate::app::GarmentApp;
 use gs_export::cache::{write_mdd, write_pc2};
 use gs_export::dxf_read::read_dxf;
-use gs_export::fbx::write_garment_fbx;
+use gs_export::fbx::write_garment_fbx_binary;
 use gs_export::obj::{ObjUnit, write_garment_obj};
 use gs_export::pattern::{hpgl_to_dxf, pdf_to_dxf};
 use gs_export::pattern_import::project_from_pattern;
@@ -186,7 +186,7 @@ impl GarmentApp {
         else {
             return;
         };
-        let text = write_garment_fbx(&project, &sim.prep.mesh, &pos, ObjUnit::Millimeter);
+        let text = write_garment_fbx_binary(&project, &sim.prep.mesh, &pos, ObjUnit::Millimeter);
         self.status = match std::fs::write(&path, &text) {
             Ok(()) => format!("Exportiert: {} ({} KB)", path.display(), text.len() / 1024),
             Err(e) => format!("Export fehlgeschlagen: {e}"),

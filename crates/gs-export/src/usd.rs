@@ -10,7 +10,7 @@ use gs_model::Project;
 use std::fmt::Write as _;
 
 /// Gültiger USD-Name (Buchstaben, Ziffern, Unterstrich; nicht mit Ziffer beginnend).
-fn ident(s: &str) -> String {
+pub(crate) fn ident(s: &str) -> String {
     let mut out = String::new();
     for c in s.chars() {
         match c {
