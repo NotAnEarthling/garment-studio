@@ -20,7 +20,10 @@
 //!
 //! Ausgenommen sind Paare, die im Schnitt nah beieinander liegen (gleiches
 //! Teil, Abstand in der Ruhelage klein), und Punkte an Nähten gegen Dreiecke
-//! an Nähten eines anderen Teils, weil sich dort die Teile berühren sollen.
+//! an Nähten eines anderen Teils, weil sich dort die Teile berühren sollen. Das
+//! gilt zwischen verschiedenen Lagen nur, bis die Nähte verschweißt sind: danach
+//! hält die äußere Lage auch an den Nähten Abstand (sonst drückt die innere Lage in
+//! der Achsel, wo Seiten- und Ärmelnaht zusammenkommen, durch die äußere).
 
 use crate::setup::SimSetup;
 use glam::Vec3;
@@ -150,6 +153,8 @@ impl SelfGrid {
 
 /// Ein Durchgang Selbstkollision auf der CPU.
 /// `layers_only`: nur Punkte und Dreiecke verschiedener Lagen (während des Nähens).
+/// `seams_closed`: Nähte sind verschweißt; verschiedene Lagen stoßen sich dann auch
+/// Naht gegen Naht.
 ///
 /// Verschiebungen, die verschiedene Lagen sortieren, wandern auch in `prev`, damit sie
 /// keine Geschwindigkeit erzeugen (sonst würde die äußere Lage weggeschleudert).
@@ -159,6 +164,7 @@ pub fn self_collide(
     x: &mut [[f32; 4]],
     prev: &mut [[f32; 4]],
     layers_only: bool,
+    seams_closed: bool,
 ) {
     let s = &setup.self_col;
     if s.cell <= 0.0 {
@@ -179,7 +185,17 @@ pub fn self_collide(
     let xs: &[[f32; 4]] = x;
     let ps: &[[f32; 4]] = prev;
     let body = |(i, out): (usize, &mut [f32; 4])| {
-        let (d, sort) = vertex_push(i, xs, ps, setup, count, slots, mask, layers_only);
+        let (d, sort) = vertex_push(
+            i,
+            xs,
+            ps,
+            setup,
+            count,
+            slots,
+            mask,
+            layers_only,
+            seams_closed,
+        );
         *out = [xs[i][0] + d.x, xs[i][1] + d.y, xs[i][2] + d.z, sort];
     };
     if x.len() >= 2048 {
@@ -213,6 +229,7 @@ fn vertex_push(
     slots: &[u32],
     mask: u32,
     layers_only: bool,
+    seams_closed: bool,
 ) -> (Vec3, f32) {
     let s = &setup.self_col;
     let wi = x[i][3];
@@ -235,7 +252,9 @@ fn vertex_push(
         let used = (count[h] as usize).min(SLOTS);
         for k in 0..used {
             let t = setup.triangles[slots[h * SLOTS + k] as usize];
-            if let Some((push, sort)) = tri_push(i, xi, pi, t, x, prev, setup, layers_only) {
+            if let Some((push, sort)) =
+                tri_push(i, xi, pi, t, x, prev, setup, layers_only, seams_closed)
+            {
                 sum += push;
                 hits += 1;
                 let l = push.length();
@@ -265,6 +284,7 @@ fn tri_push(
     prev: &[[f32; 4]],
     setup: &SimSetup,
     layers_only: bool,
+    seams_closed: bool,
 ) -> Option<(Vec3, f32)> {
     let s = &setup.self_col;
     let (my_layer, tri_layer) = (setup.contact[i][3], setup.contact[t[0] as usize][3]);
@@ -278,8 +298,13 @@ fn tri_push(
     if t.contains(&(i as u32)) {
         return None;
     }
-    // Naht gegen Naht (auch innerhalb eines Teils, etwa die Ärmelnaht)
-    if me[3] > 0.0 && t.iter().any(|&v| s.info[v as usize][3] > 0.0) {
+    // Naht gegen Naht derselben Lage (auch innerhalb eines Teils, etwa die
+    // Ärmelnaht). Verschiedene Lagen stoßen sich auch an den Nähten, sobald diese
+    // verschweißt sind (vorher wandern die offenen Nahtkanten durch die andere Lage).
+    if (my_layer == tri_layer || !seams_closed)
+        && me[3] > 0.0
+        && t.iter().any(|&v| s.info[v as usize][3] > 0.0)
+    {
         return None;
     }
     let (layer_i, layer_t) = (my_layer, tri_layer);

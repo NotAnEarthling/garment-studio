@@ -4,7 +4,8 @@ struct SelfGlobals {
   count: u32,
   tris: u32,
   mask: u32,
-  // 1 = nur Punkte und Dreiecke verschiedener Lagen (während des Nähens)
+  // 1 = nur Punkte und Dreiecke verschiedener Lagen (während des Nähens),
+  // 2 = alle, verschiedene Lagen auch Naht gegen Naht (Nähte verschweißt)
   layersOnly: u32,
   cell: f32,
   skip2: f32,
@@ -70,7 +71,10 @@ fn triPush(i: u32, xi: vec3f, pi: vec3f, wi: f32, t: u32) -> vec4f {
   let tri = tris[t];
   if (tri.x == i || tri.y == i || tri.z == i) { return vec4f(0.0); }
   let me = info[i];
-  if (me.w > 0.0 && (info[tri.x].w > 0.0 || info[tri.y].w > 0.0 || info[tri.z].w > 0.0)) {
+  // Naht gegen Naht derselben Lage; verschiedene Lagen erst, wenn die Nähte verschweißt sind
+  let sameLayer = contact[tri.x].w == contact[i].w;
+  if ((sameLayer || SG.layersOnly != 2u) && me.w > 0.0
+      && (info[tri.x].w > 0.0 || info[tri.y].w > 0.0 || info[tri.z].w > 0.0)) {
     return vec4f(0.0);
   }
   if (info[tri.x].z == me.z) {
@@ -82,7 +86,7 @@ fn triPush(i: u32, xi: vec3f, pi: vec3f, wi: f32, t: u32) -> vec4f {
   }
   let ct = contact[i];
   let triLayer = contact[tri.x].w;
-  if (SG.layersOnly != 0u && triLayer == ct.w) { return vec4f(0.0); }
+  if (SG.layersOnly == 1u && triLayer == ct.w) { return vec4f(0.0); }
   let thick = ct.x;
   let layerI = ct.w;
   let layerT = triLayer;

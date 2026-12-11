@@ -101,6 +101,7 @@ impl CpuSolver {
                     &mut self.x,
                     &mut self.prev,
                     false,
+                    weld_strength(self.time, sew_time) >= 1.0,
                 );
             } else if self.layered {
                 self_collide(
@@ -109,6 +110,7 @@ impl CpuSolver {
                     &mut self.x,
                     &mut self.prev,
                     true,
+                    false,
                 );
             }
             self.collide(1.0 - sew, weld_strength(self.time, sew_time) > 0.0);
