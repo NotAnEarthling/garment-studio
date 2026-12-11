@@ -5,7 +5,8 @@ und Szene, `.zpac` nur Kleidung) über **Datei → Schnitt importieren** oder al
 Vorlage aus einem eingehängten Bibliotheksordner. Code: `gs-export/src/ref_project/`.
 
 Das Format ist ausschließlich aus eigenen Exporten abgeleitet (ein Schnitt
-ungenäht, mit Figur, genäht und simuliert, zwei Lagen). Beispieldateien liegen
+ungenäht, mit Figur, genäht und simuliert, zwei Lagen, Rechtecke mit Naht,
+ein Rechteck mit Kurven und Abnäher). Beispieldateien liegen
 nicht im Repository; die Tests bauen Dateien im selben Aufbau selbst.
 
 ## Aufbau
@@ -22,11 +23,26 @@ nicht im Repository; die Tests bauen Dateien im selben Aufbau selbst.
   Teil, erste und letzte Linie, Laufrichtung und Anteil auf der ersten/letzten
   Linie. Beide Seiten laufen gleichsinnig. Geprüft an der simulierten Lage: die
   Nahtenden beider Seiten fallen zusammen.
+* Kurven: eine Linie mit zwei Kurvenpunkten ist eine kubische Bézierkurve, die
+  Kurvenpunkte sind die Griffe (an eigener Datei auf 0,1 mm geprüft). Eine
+  Linie mit einem Kurvenpunkt läuft durch diesen Punkt, folgt aber keiner
+  einfachen Formel (quadratisch, kubisch, Kreisbogen passen nicht). Dafür
+  werden die Netzpunkte der Linie aus der Datei genommen (`listMeshPoint` an
+  der Linie, Ruhelage `mapMesh2D/baRest` in Blattkoordinaten); fehlt das Netz,
+  wird mit einer quadratischen Kurve durch den Punkt genähert.
+* Innenformen: `listInnerShape` am Teil, mit eigener Verschiebung
+  (`mapTransformer2D`), `bHole` für Ausschnitte. Ein Abnäher im Teil ist eine
+  Innenform, deren Linien miteinander vernäht sind; die Nahtseite trägt dann
+  `uiDepth` = 2 und `uiShapeIndex` (Kontur: `uiDepth` = 1).
 
 ## Was übernommen wird
 
-* Schnittteile mit Namen, Kontur (verdichtet wie beim DXF-Import, Nahtenden
-  bleiben Ecken), Blattlage, Fadenlauf, Lage.
+* Schnittteile mit Namen, Kontur (verdichtet wie beim DXF-Import; Nahtenden
+  und Knicke zwischen langen geraden Linien bleiben Ecken), Kurven, Blattlage,
+  Fadenlauf, Lage.
+* Innenformen als Innenformen des Teils. Abnäher im Teil (Naht an einer
+  Innenform) werden noch nicht genäht: die Form wird übernommen, aber nicht
+  als Loch, und ein Hinweis nennt das Teil.
 * Nähte, auch über viele Kanten und Teilstrecken.
 * Stoffe mit Namen und Flächengewicht; die übrigen Kennwerte kommen vom
   Baumwolljersey, weil die Einheiten der Steifigkeiten noch nicht geeicht sind.
@@ -44,8 +60,7 @@ Schreiben der Schnittdaten ist byte-genau (an den eigenen Dateien geprüft). Ob
 das Referenzprogramm eine geänderte Datei annimmt, ist noch nicht geprüft.
 
 Nicht gelesen werden Figur, mitgelieferte Inhalte (Texturen, Zubehör-Modelle)
-und Einstellungen. Kurvenlinien mit Kurvenpunkten werden als Bézierkurven
-gelesen; dafür gab es noch keine Beispieldatei.
+und Einstellungen.
 
 ## Eigene Dateien prüfen
 

@@ -317,7 +317,7 @@ fn teile_naehte_und_stoffe_umwandeln() {
             .iter()
             .any(|q| q.handle_in.is_some() || q.handle_out.is_some())
     );
-    assert!(notes.iter().any(|n| n.contains("Bézier")));
+    assert!(notes.iter().any(|n| n.contains("genähert")));
     // Stoff mit Flächengewicht aus der Datei, Rest vom Jersey
     let f = p.fabric(&a.fabric_id).unwrap();
     assert_eq!((f.name.as_str(), f.density), ("FABRIC 1", 180.0));
@@ -406,7 +406,12 @@ fn eigene_dateien_aus_ordner() {
             pac_bytes = zip::read(&bytes, e).unwrap();
         }
         let inner = zip::entries(&pac_bytes).unwrap();
-        let pac = zip::read(&pac_bytes, zip::find(&inner, ".pac").unwrap()).unwrap();
+        let Some(pac_entry) = zip::find(&inner, ".pac") else {
+            // leeres Projekt ohne Schnitt: sauberer Fehler statt Absturz
+            assert!(read_ref_project(&bytes).is_err(), "{path:?}");
+            continue;
+        };
+        let pac = zip::read(&pac_bytes, pac_entry).unwrap();
         assert_eq!(
             encode(&parse(&pac).unwrap()),
             pac,
@@ -420,7 +425,16 @@ fn eigene_dateien_aus_ordner() {
         let raw = read_ref_project(&bytes).unwrap();
         let (p, notes) = project_from_ref(&bytes, "eigen").unwrap();
         assert_eq!(p.pieces.len(), raw.pieces.len(), "{path:?}: {notes:?}");
-        assert_eq!(p.seams.len(), raw.seams.len(), "{path:?}: {notes:?}");
+        // Nähte an Innenformen (Abnäher im Teil) werden noch nicht übernommen
+        let outline_seams = raw
+            .seams
+            .iter()
+            .filter(|s| s.a.shape.is_none() && s.b.shape.is_none())
+            .count();
+        assert_eq!(p.seams.len(), outline_seams, "{path:?}: {notes:?}");
+        let inner: usize = raw.pieces.iter().map(|pc| pc.inner.len()).sum();
+        let shapes: usize = p.pieces.iter().map(|pc| pc.internal_shapes.len()).sum();
+        assert_eq!(shapes, inner, "{path:?}: {notes:?}");
         // beide Seiten jeder Naht gleich lang (± 5 %, Ärmelkugel hat Mehrweite)
         for s in &p.seams {
             let len = |sides: &[SeamSide]| -> f64 {
@@ -485,5 +499,202 @@ fn eigene_dateien_aus_ordner() {
             p.pieces.len(),
             p.seams.len()
         );
+        for pc in &p.pieces {
+            let lens: Vec<String> = (0..pc.outline.len())
+                .map(|e| format!("{:.1}", edge_length(&pc.outline, e)))
+                .collect();
+            println!("  {}: Kanten {}", pc.name, lens.join(" / "));
+        }
     }
+}
+
+/// Quadrat 200 × 200 mm mit Linie `curve` als Kurve (`controls`) und einer
+/// Raute als Innenform; optional Netzpunkte für die Kurvenlinie.
+fn curved_piece(curve_controls: &[[f32; 2]], mesh_line: Option<&[[f32; 2]]>) -> Node {
+    let pts = [
+        [-100.0, -100.0],
+        [100.0, -100.0],
+        [100.0, 100.0],
+        [-100.0, 100.0],
+    ];
+    let at = [300.0, 300.0];
+    let mut lines: Vec<Node> = (0..4u32)
+        .map(|i| line(i, (i + 1) % 4, if i == 1 { curve_controls } else { &[] }))
+        .collect();
+    let mut extra: Vec<(&str, Node)> = vec![];
+    if let Some(ml) = mesh_line {
+        // Netzpunkte in Blattkoordinaten, Indizes in der Reihenfolge Ende → Anfang
+        let rest: Vec<f32> = ml
+            .iter()
+            .flat_map(|q| [q[0] + at[0], q[1] + at[1]])
+            .collect();
+        let n = ml.len() as u32;
+        let Node::Map(items) = &mut lines[1] else {
+            panic!()
+        };
+        items.push((
+            "listMeshPoint".into(),
+            maps(
+                (0..n)
+                    .rev()
+                    .map(|i| map(vec![("uiMeshPointIndex", uint(i))]))
+                    .collect(),
+            ),
+        ));
+        extra.push(("baPosition3D", floats(&vec![0.0; 3 * n as usize])));
+        extra.push((
+            "mapFabricShape2D",
+            map(vec![
+                ("iFabricIndex", uint(0)),
+                (
+                    "mapMesh2D",
+                    map(vec![
+                        ("baRest", floats(&rest)),
+                        ("baTri", uints(&[0, 1, 2])),
+                    ]),
+                ),
+            ]),
+        ));
+    } else {
+        extra.push(("mapFabricShape2D", map(vec![("iFabricIndex", uint(0))])));
+    }
+    let diamond = [[0.0, -40.0], [-10.0, 0.0], [0.0, 40.0], [10.0, 0.0]];
+    let inner = map(vec![
+        ("qsInnerShapeName", text("Abnäher")),
+        ("bHole", boolean(true)),
+        (
+            "mapTransformer2D",
+            map(vec![(
+                "m3Matrix",
+                mat3([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -30.0, 10.0, 1.0]),
+            )]),
+        ),
+        (
+            "listPoint",
+            maps(diamond.iter().map(|p| point(p[0], p[1])).collect()),
+        ),
+        (
+            "listLine",
+            maps((0..4u32).map(|i| line(i, (i + 1) % 4, &[])).collect()),
+        ),
+    ]);
+    let mut items = vec![
+        ("mapElement", map(vec![("qsNameUTF8", text("Vorderteil"))])),
+        (
+            "mapShape2D",
+            map(vec![
+                (
+                    "mapTransformer2D",
+                    map(vec![(
+                        "m3Matrix",
+                        mat3([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, at[0], at[1], 1.0]),
+                    )]),
+                ),
+                (
+                    "listPoint",
+                    maps(pts.iter().map(|p| point(p[0], p[1])).collect()),
+                ),
+                ("listLine", maps(lines)),
+            ]),
+        ),
+        ("listInnerShape", maps(vec![inner])),
+    ];
+    items.extend(extra);
+    map(items)
+}
+
+fn curved_file(piece: Node) -> Vec<u8> {
+    let dart_side = |start: u32, forward: bool| {
+        maps(vec![map(vec![
+            ("uiSelfIndex", uint(0)),
+            ("uiStartIndex", uint(start)),
+            ("uiEndIndex", uint(start)),
+            ("bDirection", boolean(forward)),
+            ("fRatioStart", float(0.0)),
+            ("fRatioEnd", float(1.0)),
+            ("uiDepth", uint(2)),
+            ("uiShapeIndex", uint(0)),
+        ])])
+    };
+    let tree = map(vec![(
+        "mapPatternEditor",
+        map(vec![
+            (
+                "mapPatternList",
+                map(vec![("listPattern", maps(vec![piece]))]),
+            ),
+            (
+                "mapSeamLinePairGroup",
+                map(vec![(
+                    "listSeamLinePairGroup",
+                    maps(vec![seam(dart_side(0, true), dart_side(3, false))]),
+                )]),
+            ),
+        ]),
+    )]);
+    with_prefix(deflate_zip("kurve.pac", &encode(&tree)))
+}
+
+#[test]
+fn zwei_kurvenpunkte_sind_bezier_griffe() {
+    let bytes = curved_file(curved_piece(&[[130.0, -40.0], [130.0, 40.0]], None));
+    let file = read_ref_project(&bytes).unwrap();
+    let pc = &file.pieces[0];
+    assert_eq!(pc.lines[1].controls, vec![[130.0, -40.0], [130.0, 40.0]]);
+    assert_eq!(pc.inner.len(), 1);
+    assert_eq!(pc.inner[0].points[0], [-30.0, -30.0]);
+    assert_eq!(file.seams[0].a.shape, Some(0));
+
+    let (p, notes) = project_from_ref(&bytes, "Kurve").unwrap();
+    let a = &p.pieces[0];
+    // Griffe (relativ zum Punkt) treffen die Kurvenpunkte; die Kontur wird wie
+    // beim DXF-Import neu angepasst, daher auf 0,5 mm genau
+    let start = a
+        .outline
+        .iter()
+        .position(|q| q.handle_out.is_some())
+        .expect("Kurve mit Griffen");
+    let q0 = a.outline[start].pos();
+    let h = a.outline[start].handle_out.unwrap();
+    assert_eq!(q0, [100.0, 0.0]);
+    assert!(
+        (h[0] - 30.0).abs() < 0.5 && (h[1] - 60.0).abs() < 0.5,
+        "{h:?}"
+    );
+    // Abnäher: als Innenform da, Naht nicht, kein Loch (wird ja vernäht)
+    assert_eq!(a.internal_shapes.len(), 1);
+    assert!(!a.internal_shapes[0].hole);
+    assert_eq!(a.internal_shapes[0].outline.len(), 4);
+    assert!(p.seams.is_empty());
+    assert!(notes.iter().any(|n| n.contains("Abnäher")), "{notes:?}");
+    assert!(!notes.iter().any(|n| n.contains("genähert")));
+}
+
+#[test]
+fn ein_kurvenpunkt_nimmt_die_netzpunkte() {
+    // Halbkreis-artige Linie nach außen, Netz der Datei als Polylinie
+    let ml: Vec<[f32; 2]> = (0..=10)
+        .map(|i| {
+            let t = i as f32 / 10.0;
+            let y = -100.0 + 200.0 * t;
+            [100.0 + 40.0 * (std::f32::consts::PI * t).sin(), y]
+        })
+        .collect();
+    let bytes = curved_file(curved_piece(&[[140.0, 0.0]], Some(&ml)));
+    let file = read_ref_project(&bytes).unwrap();
+    let got = &file.pieces[0].lines[1].mesh_points;
+    assert_eq!(got.len(), 11);
+    assert!((got[0][1] + 100.0).abs() < 1e-4, "{got:?}");
+
+    let (p, notes) = project_from_ref(&bytes, "Kurve").unwrap();
+    assert!(!notes.iter().any(|n| n.contains("genähert")), "{notes:?}");
+    let want: f64 = ml
+        .windows(2)
+        .map(|w| f64::from((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])))
+        .sum();
+    let total: f64 = (0..p.pieces[0].outline.len())
+        .map(|e| edge_length(&p.pieces[0].outline, e))
+        .sum();
+    // drei gerade Seiten à 200 mm plus Kurve
+    assert!((total - (600.0 + want)).abs() < 1.0, "{total} {want}");
 }
