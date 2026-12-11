@@ -22,10 +22,20 @@ fn main() {
     let (dxf, rul) = write_dxf_aama(&sheet, "gs-tshirt-aama");
     std::fs::write(dir.join("gs-tshirt-aama.dxf"), dxf).unwrap();
     std::fs::write(dir.join("gs-tshirt-aama.rul"), rul).unwrap();
-    std::fs::write(dir.join("gs-tshirt.plt"), write_hpgl(&sheet)).unwrap();
+    // Plotter und PDF tragen keine Größenstaffel: nur die Grundgröße, wie
+    // es andere Programme auch ausgeben (Größen laufen über DXF).
+    let base = src.grading.as_ref().unwrap().base;
+    let one = pattern_sheet(
+        &src,
+        &PatternOptions {
+            sizes: vec![base],
+            ..Default::default()
+        },
+    );
+    std::fs::write(dir.join("gs-tshirt.plt"), write_hpgl(&one)).unwrap();
     std::fs::write(
         dir.join("gs-tshirt.pdf"),
-        write_pdf(&sheet, PdfPaper::Plotter),
+        write_pdf(&one, PdfPaper::Plotter),
     )
     .unwrap();
     let avatar = build_mannequin();
@@ -42,8 +52,10 @@ fn main() {
     );
     std::fs::write(dir.join("gs-tshirt.obj"), o.obj).unwrap();
     std::fs::write(dir.join("gs-tshirt.mtl"), o.mtl).unwrap();
-    let f = gs_export::fbx::write_garment_fbx(&src, &prep.mesh, &pos, ObjUnit::Centimeter);
+    let f = gs_export::fbx::write_garment_fbx_binary(&src, &prep.mesh, &pos, ObjUnit::Centimeter);
     std::fs::write(dir.join("gs-tshirt.fbx"), f).unwrap();
+    let f = gs_export::fbx::write_garment_fbx(&src, &prep.mesh, &pos, ObjUnit::Centimeter);
+    std::fs::write(dir.join("gs-tshirt-ascii.fbx"), f).unwrap();
     let glb =
         gs_export::export_garment_glb(&src, &prep.mesh, &pos, Some(&avatar), &Default::default());
     std::fs::write(dir.join("gs-tshirt.glb"), glb).unwrap();

@@ -170,6 +170,28 @@ fn obj_kleidung_und_avatar() {
     for (a, b) in sc.mesh.positions.iter().zip(&welded) {
         assert!((*a - *b).length() < 1e-5);
     }
+    // binär: gleicher Inhalt, Kopf und Fußzeile der Binärform
+    let bin =
+        gs_export::fbx::write_garment_fbx_binary(&project, &prep.mesh, &pos, ObjUnit::Millimeter);
+    assert!(bin.starts_with(b"Kaydara FBX Binary  \0\x1a\0"));
+    let sb = gs_export::fbx::read_fbx(&bin).unwrap();
+    assert_eq!(sb.mesh.indices, sc.mesh.indices);
+    assert_eq!(sb.mesh.groups, sc.mesh.groups);
+    for (a, b) in sb.mesh.positions.iter().zip(&welded) {
+        assert!((*a - *b).length() < 1e-5);
+    }
+    let root = gs_export::fbx::parse_fbx(&bin).unwrap();
+    for k in [
+        "FBXHeaderExtension",
+        "GlobalSettings",
+        "Documents",
+        "Definitions",
+        "Objects",
+        "Connections",
+        "Takes",
+    ] {
+        assert!(root.child(k).is_some(), "{k} fehlt");
+    }
 
     // USD: ein Netz je Teil, Punkte in mm; Animation mit zwei Bildern
     let usda = gs_export::usd::write_garment_usda(

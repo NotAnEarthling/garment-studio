@@ -1,4 +1,4 @@
-//! FBX: Netze lesen (binär 7.x und ASCII) und Kleidung schreiben (ASCII 7.4).
+//! FBX: Netze lesen (binär 7.x und ASCII) und Kleidung schreiben (7.4).
 //!
 //! Gelesen werden alle `Geometry`-Netze mit der Lage ihrer `Model`-Knoten
 //! (Verschiebung, Drehung XYZ, Skalierung entlang der Elternkette), dazu die
@@ -6,8 +6,8 @@
 //! y nach oben. Knochennamen und -lagen werden für die Bezugspunkte einer Figur
 //! mitgeliefert.
 //!
-//! Geschrieben wird ASCII-FBX 7.4 mit einem Netz je Schnittteil, Normalen, UV
-//! nach dem Schnitt und einem Material je Stoff.
+//! Geschrieben wird FBX 7.4 (binär oder ASCII) mit einem Netz je Schnittteil,
+//! Normalen, UV nach dem Schnitt und einem Material je Stoff.
 
 use crate::obj::{ObjMesh, ObjUnit};
 use crate::{finalize_geometry, layout_uvs};
@@ -608,42 +608,111 @@ pub fn read_fbx(bytes: &[u8]) -> Result<FbxScene, String> {
 
 // --------------------------------------------------------- schreiben
 
-fn arr_f(o: &mut String, ind: &str, name: &str, v: &[f64]) {
-    let _ = writeln!(o, "{ind}{name}: *{} {{", v.len());
-    let s: Vec<String> = v.iter().map(|x| format!("{x}")).collect();
-    let _ = writeln!(o, "{ind}\ta: {}", s.join(","));
-    let _ = writeln!(o, "{ind}}}");
+/// Eigenschaft eines zu schreibenden Knotens.
+enum WP {
+    C(bool),
+    I(i32),
+    L(i64),
+    D(f64),
+    S(String),
+    /// Objektname mit Klasse: binär „Name\0\x01Klasse“, ASCII „Klasse::Name“.
+    N(String, &'static str),
+    R(Vec<u8>),
+    Ds(Vec<f64>),
+    Is(Vec<i32>),
 }
 
-fn arr_i(o: &mut String, ind: &str, name: &str, v: &[i64]) {
-    let _ = writeln!(o, "{ind}{name}: *{} {{", v.len());
-    let s: Vec<String> = v.iter().map(|x| x.to_string()).collect();
-    let _ = writeln!(o, "{ind}\ta: {}", s.join(","));
-    let _ = writeln!(o, "{ind}}}");
+/// Zu schreibender Knoten.
+struct WN {
+    name: &'static str,
+    props: Vec<WP>,
+    kids: Vec<WN>,
 }
 
-fn esc(s: &str) -> String {
-    s.replace('"', "'")
+fn wn(name: &'static str, props: Vec<WP>, kids: Vec<WN>) -> WN {
+    WN { name, props, kids }
 }
 
-/// Kleidungsstück als ASCII-FBX 7.4 (Einheit wählbar, y oben).
-pub fn write_garment_fbx(
-    project: &Project,
-    mesh: &GarmentMesh,
-    pos: &[[f32; 4]],
-    unit: ObjUnit,
-) -> String {
+fn leaf(name: &'static str, p: WP) -> WN {
+    wn(name, vec![p], vec![])
+}
+
+fn s(v: &str) -> WP {
+    WP::S(v.to_string())
+}
+
+/// `P`-Eintrag einer Properties70-Liste.
+fn pp(name: &str, ty: &str, label: &str, flags: &str, vals: Vec<WP>) -> WN {
+    let mut props = vec![s(name), s(ty), s(label), s(flags)];
+    props.extend(vals);
+    wn("P", props, vec![])
+}
+
+fn p70(entries: Vec<WN>) -> WN {
+    wn("Properties70", vec![], entries)
+}
+
+/// Kopf ohne Zeitstempel-Abhängigkeit (Dateien bleiben bitgleich).
+fn header_ext() -> WN {
+    let ts = [
+        ("Version", 1000),
+        ("Year", 1970),
+        ("Month", 1),
+        ("Day", 1),
+        ("Hour", 10),
+        ("Minute", 0),
+        ("Second", 0),
+        ("Millisecond", 0),
+    ];
+    wn(
+        "FBXHeaderExtension",
+        vec![],
+        vec![
+            leaf("FBXHeaderVersion", WP::I(1003)),
+            leaf("FBXVersion", WP::I(7400)),
+            leaf("EncryptionType", WP::I(0)),
+            wn(
+                "CreationTimeStamp",
+                vec![],
+                ts.iter().map(|(k, v)| leaf(k, WP::I(*v))).collect(),
+            ),
+            leaf("Creator", s("Garment Studio")),
+            wn(
+                "SceneInfo",
+                vec![WP::N("GlobalInfo".into(), "SceneInfo"), s("UserData")],
+                vec![
+                    leaf("Type", s("UserData")),
+                    leaf("Version", WP::I(100)),
+                    wn(
+                        "MetaData",
+                        vec![],
+                        vec![
+                            leaf("Version", WP::I(100)),
+                            leaf("Title", s("")),
+                            leaf("Subject", s("")),
+                            leaf("Author", s("")),
+                            leaf("Keywords", s("")),
+                            leaf("Revision", s("")),
+                            leaf("Comment", s("")),
+                        ],
+                    ),
+                    p70(vec![]),
+                ],
+            ),
+        ],
+    )
+}
+
+/// Knotenbaum eines Kleidungsstücks: ein Netz je Schnittteil, ein Material
+/// je Stoff, y oben.
+fn garment_tree(project: &Project, mesh: &GarmentMesh, pos: &[[f32; 4]], unit: ObjUnit) -> Vec<WN> {
     let (positions, normals) = finalize_geometry(mesh, pos);
     let uvs = layout_uvs(mesh, 20.0);
-    let s = unit.per_meter() as f64;
-    let mut o = String::new();
-    let _ = writeln!(o, "; FBX 7.4.0 project file");
-    let _ = writeln!(o, "; Garment Studio – {}", project.name);
-    o.push_str("FBXHeaderExtension:  {\n\tFBXHeaderVersion: 1003\n\tFBXVersion: 7400\n\tCreator: \"Garment Studio\"\n}\n");
-    let _ = writeln!(
-        o,
-        "GlobalSettings:  {{\n\tVersion: 1000\n\tProperties70:  {{"
-    );
+    let sc = unit.per_meter() as f64;
+    // Zentimeter je Einheit
+    let cm = 100.0 / sc;
+
+    let mut gs = Vec::new();
     for (k, v) in [
         ("UpAxis", 1),
         ("UpAxisSign", 1),
@@ -654,16 +723,48 @@ pub fn write_garment_fbx(
         ("OriginalUpAxis", 1),
         ("OriginalUpAxisSign", 1),
     ] {
-        let _ = writeln!(o, "\t\tP: \"{k}\", \"int\", \"Integer\", \"\",{v}");
+        gs.push(pp(k, "int", "Integer", "", vec![WP::I(v)]));
     }
-    // Zentimeter je Einheit
-    let cm = 100.0 / s;
-    let _ = writeln!(
-        o,
-        "\t\tP: \"UnitScaleFactor\", \"double\", \"Number\", \"\",{cm}\n\t\tP: \"OriginalUnitScaleFactor\", \"double\", \"Number\", \"\",{cm}\n\t}}\n}}"
+    gs.push(pp(
+        "UnitScaleFactor",
+        "double",
+        "Number",
+        "",
+        vec![WP::D(cm)],
+    ));
+    gs.push(pp(
+        "OriginalUnitScaleFactor",
+        "double",
+        "Number",
+        "",
+        vec![WP::D(cm)],
+    ));
+    gs.push(pp("TimeMode", "enum", "", "", vec![WP::I(6)]));
+    let global = wn(
+        "GlobalSettings",
+        vec![],
+        vec![leaf("Version", WP::I(1000)), p70(gs)],
     );
 
-    // Teile und Stoffe
+    let documents = wn(
+        "Documents",
+        vec![],
+        vec![
+            leaf("Count", WP::I(1)),
+            wn(
+                "Document",
+                vec![WP::L(4_000_000), s("Scene"), s("Scene")],
+                vec![
+                    p70(vec![
+                        pp("SourceObject", "object", "", "", vec![]),
+                        pp("ActiveAnimStackName", "KString", "", "", vec![s("")]),
+                    ]),
+                    leaf("RootNode", WP::L(0)),
+                ],
+            ),
+        ],
+    );
+
     let parts: Vec<_> = mesh
         .pieces
         .iter()
@@ -675,24 +776,49 @@ pub fn write_garment_fbx(
             fabrics.push(p.fabric_id.clone());
         }
     }
-    let _ = writeln!(
-        o,
-        "Definitions:  {{\n\tVersion: 100\n\tCount: {}\n\tObjectType: \"GlobalSettings\" {{\n\t\tCount: 1\n\t}}\n\tObjectType: \"Model\" {{\n\t\tCount: {}\n\t}}\n\tObjectType: \"Geometry\" {{\n\t\tCount: {}\n\t}}\n\tObjectType: \"Material\" {{\n\t\tCount: {}\n\t}}\n}}",
-        1 + 2 * parts.len() + fabrics.len(),
-        parts.len(),
-        parts.len(),
-        fabrics.len()
+
+    let otype = |name: &str, count: usize, template: Option<&str>| {
+        let mut kids = vec![leaf("Count", WP::I(count as i32))];
+        if let Some(t) = template {
+            kids.push(wn("PropertyTemplate", vec![s(t)], vec![p70(vec![])]));
+        }
+        wn("ObjectType", vec![s(name)], kids)
+    };
+    let definitions = wn(
+        "Definitions",
+        vec![],
+        vec![
+            leaf("Version", WP::I(100)),
+            leaf("Count", WP::I((1 + 2 * parts.len() + fabrics.len()) as i32)),
+            otype("GlobalSettings", 1, None),
+            otype("Model", parts.len(), Some("FbxNode")),
+            otype("Geometry", parts.len(), Some("FbxMesh")),
+            otype("Material", fabrics.len(), Some("FbxSurfacePhong")),
+        ],
     );
-    o.push_str("Objects:  {\n");
-    let mut conns = String::new();
+
+    let mut objects = Vec::new();
+    let mut conns = Vec::new();
+    let conn = |a: i64, b: i64| wn("C", vec![s("OO"), WP::L(a), WP::L(b)], vec![]);
     for (k, f) in fabrics.iter().enumerate() {
         let id = 3_000_000 + k as i64;
         let name = project.fabric(f).map_or(f.clone(), |x| x.name.clone());
-        let _ = writeln!(
-            o,
-            "\tMaterial: {id}, \"Material::{}\", \"\" {{\n\t\tVersion: 102\n\t\tShadingModel: \"phong\"\n\t\tMultiLayer: 0\n\t\tProperties70:  {{\n\t\t\tP: \"DiffuseColor\", \"Color\", \"\", \"A\",0.24,0.43,0.71\n\t\t}}\n\t}}",
-            esc(&name)
-        );
+        objects.push(wn(
+            "Material",
+            vec![WP::L(id), WP::N(name, "Material"), s("")],
+            vec![
+                leaf("Version", WP::I(102)),
+                leaf("ShadingModel", s("phong")),
+                leaf("MultiLayer", WP::I(0)),
+                p70(vec![pp(
+                    "DiffuseColor",
+                    "Color",
+                    "",
+                    "A",
+                    vec![WP::D(0.24), WP::D(0.43), WP::D(0.71)],
+                )]),
+            ],
+        ));
     }
     for (k, (info, pc)) in parts.iter().enumerate() {
         let gid = 1_000_000 + k as i64;
@@ -701,14 +827,12 @@ pub fn write_garment_fbx(
         let tris = &mesh.triangles[info.tri_start..info.tri_start + info.tri_count];
         let verts: Vec<f64> = positions[v0..v0 + vn]
             .iter()
-            .flat_map(|p| [p.x as f64 * s, p.y as f64 * s, p.z as f64 * s])
+            .flat_map(|p| [p.x as f64 * sc, p.y as f64 * sc, p.z as f64 * sc])
             .collect();
-        let idx: Vec<i64> = tris
+        let local = |i: u32| (i as usize - v0) as i32;
+        let idx: Vec<i32> = tris
             .iter()
-            .flat_map(|t| {
-                let l = |i: u32| (i as usize - v0) as i64;
-                [l(t[0]), l(t[1]), !l(t[2])]
-            })
+            .flat_map(|t| [local(t[0]), local(t[1]), !local(t[2])])
             .collect();
         let nrm: Vec<f64> = tris
             .iter()
@@ -722,49 +846,285 @@ pub fn write_garment_fbx(
             .iter()
             .flat_map(|t| [t[0] as f64, t[1] as f64])
             .collect();
-        let uv_idx: Vec<i64> = tris
+        let uv_idx: Vec<i32> = tris
             .iter()
             .flat_map(|t| t.iter())
-            .map(|&i| (i as usize - v0) as i64)
+            .map(|&i| local(i))
             .collect();
-        let name = esc(&pc.name);
-        let _ = writeln!(o, "\tGeometry: {gid}, \"Geometry::{name}\", \"Mesh\" {{");
-        arr_f(&mut o, "\t\t", "Vertices", &verts);
-        arr_i(&mut o, "\t\t", "PolygonVertexIndex", &idx);
-        o.push_str("\t\tGeometryVersion: 124\n");
-        o.push_str("\t\tLayerElementNormal: 0 {\n\t\t\tVersion: 101\n\t\t\tName: \"\"\n\t\t\tMappingInformationType: \"ByPolygonVertex\"\n\t\t\tReferenceInformationType: \"Direct\"\n");
-        arr_f(&mut o, "\t\t\t", "Normals", &nrm);
-        o.push_str("\t\t}\n");
-        o.push_str("\t\tLayerElementUV: 0 {\n\t\t\tVersion: 101\n\t\t\tName: \"UVMap\"\n\t\t\tMappingInformationType: \"ByPolygonVertex\"\n\t\t\tReferenceInformationType: \"IndexToDirect\"\n");
-        arr_f(&mut o, "\t\t\t", "UV", &uv);
-        arr_i(&mut o, "\t\t\t", "UVIndex", &uv_idx);
-        o.push_str("\t\t}\n");
-        o.push_str("\t\tLayerElementMaterial: 0 {\n\t\t\tVersion: 101\n\t\t\tName: \"\"\n\t\t\tMappingInformationType: \"AllSame\"\n\t\t\tReferenceInformationType: \"IndexToDirect\"\n\t\t\tMaterials: *1 {\n\t\t\t\ta: 0\n\t\t\t}\n\t\t}\n");
-        o.push_str("\t\tLayer: 0 {\n\t\t\tVersion: 100\n");
-        for t in [
-            "LayerElementNormal",
-            "LayerElementUV",
-            "LayerElementMaterial",
-        ] {
-            let _ = writeln!(
-                o,
-                "\t\t\tLayerElement:  {{\n\t\t\t\tType: \"{t}\"\n\t\t\t\tTypedIndex: 0\n\t\t\t}}"
-            );
-        }
-        o.push_str("\t\t}\n\t}\n");
-        let _ = writeln!(
-            o,
-            "\tModel: {mid}, \"Model::{name}\", \"Mesh\" {{\n\t\tVersion: 232\n\t\tProperties70:  {{\n\t\t}}\n\t\tShading: T\n\t\tCulling: \"CullingOff\"\n\t}}"
-        );
+        let layer = |name: &'static str, lname: &str, map: &str, refi: &str, data: Vec<WN>| {
+            let mut kids = vec![
+                leaf("Version", WP::I(101)),
+                leaf("Name", s(lname)),
+                leaf("MappingInformationType", s(map)),
+                leaf("ReferenceInformationType", s(refi)),
+            ];
+            kids.extend(data);
+            wn(name, vec![WP::I(0)], kids)
+        };
+        let layer_ref = |t: &str| {
+            wn(
+                "LayerElement",
+                vec![],
+                vec![leaf("Type", s(t)), leaf("TypedIndex", WP::I(0))],
+            )
+        };
+        objects.push(wn(
+            "Geometry",
+            vec![WP::L(gid), WP::N(pc.name.clone(), "Geometry"), s("Mesh")],
+            vec![
+                leaf("Vertices", WP::Ds(verts)),
+                leaf("PolygonVertexIndex", WP::Is(idx)),
+                leaf("GeometryVersion", WP::I(124)),
+                layer(
+                    "LayerElementNormal",
+                    "",
+                    "ByPolygonVertex",
+                    "Direct",
+                    vec![leaf("Normals", WP::Ds(nrm))],
+                ),
+                layer(
+                    "LayerElementUV",
+                    "UVMap",
+                    "ByPolygonVertex",
+                    "IndexToDirect",
+                    vec![leaf("UV", WP::Ds(uv)), leaf("UVIndex", WP::Is(uv_idx))],
+                ),
+                layer(
+                    "LayerElementMaterial",
+                    "",
+                    "AllSame",
+                    "IndexToDirect",
+                    vec![leaf("Materials", WP::Is(vec![0]))],
+                ),
+                wn(
+                    "Layer",
+                    vec![WP::I(0)],
+                    vec![
+                        leaf("Version", WP::I(100)),
+                        layer_ref("LayerElementNormal"),
+                        layer_ref("LayerElementUV"),
+                        layer_ref("LayerElementMaterial"),
+                    ],
+                ),
+            ],
+        ));
+        objects.push(wn(
+            "Model",
+            vec![WP::L(mid), WP::N(pc.name.clone(), "Model"), s("Mesh")],
+            vec![
+                leaf("Version", WP::I(232)),
+                p70(vec![]),
+                leaf("Shading", WP::C(true)),
+                leaf("Culling", s("CullingOff")),
+            ],
+        ));
         let fid = 3_000_000 + fabrics.iter().position(|f| *f == pc.fabric_id).unwrap() as i64;
-        let _ = writeln!(conns, "\tC: \"OO\",{mid},0");
-        let _ = writeln!(conns, "\tC: \"OO\",{gid},{mid}");
-        let _ = writeln!(conns, "\tC: \"OO\",{fid},{mid}");
+        conns.push(conn(mid, 0));
+        conns.push(conn(gid, mid));
+        conns.push(conn(fid, mid));
     }
-    o.push_str("}\nConnections:  {\n");
-    o.push_str(&conns);
-    o.push_str("}\n");
+
+    vec![
+        header_ext(),
+        global,
+        documents,
+        wn("References", vec![], vec![]),
+        definitions,
+        wn("Objects", vec![], objects),
+        wn("Connections", vec![], conns),
+        wn("Takes", vec![], vec![leaf("Current", s(""))]),
+    ]
+}
+
+fn ascii_str(v: &str) -> String {
+    format!("\"{}\"", v.replace('"', "'"))
+}
+
+fn ascii_node(o: &mut String, n: &WN, depth: usize) {
+    let ind = "\t".repeat(depth);
+    // Felder als eigener Block
+    if let [one] = n.props.as_slice() {
+        let arr = match one {
+            WP::Ds(v) => Some((
+                v.len(),
+                v.iter().map(|x| format!("{x}")).collect::<Vec<_>>(),
+            )),
+            WP::Is(v) => Some((v.len(), v.iter().map(|x| x.to_string()).collect())),
+            _ => None,
+        };
+        if let Some((len, items)) = arr {
+            let _ = writeln!(o, "{ind}{}: *{len} {{", n.name);
+            let _ = writeln!(o, "{ind}\ta: {}", items.join(","));
+            let _ = writeln!(o, "{ind}}}");
+            return;
+        }
+    }
+    let props: Vec<String> = n
+        .props
+        .iter()
+        .map(|p| match p {
+            WP::C(b) => (if *b { "T" } else { "F" }).to_string(),
+            WP::I(v) => v.to_string(),
+            WP::L(v) => v.to_string(),
+            WP::D(v) => format!("{v}"),
+            WP::S(v) => ascii_str(v),
+            WP::N(name, class) => ascii_str(&format!("{class}::{name}")),
+            WP::R(_) | WP::Ds(_) | WP::Is(_) => "\"\"".to_string(),
+        })
+        .collect();
+    let _ = write!(o, "{ind}{}: {}", n.name, props.join(", "));
+    if n.kids.is_empty() && !n.props.is_empty() {
+        o.push('\n');
+        return;
+    }
+    o.push_str(" {\n");
+    for k in &n.kids {
+        ascii_node(o, k, depth + 1);
+    }
+    let _ = writeln!(o, "{ind}}}");
+}
+
+/// Kleidungsstück als ASCII-FBX 7.4 (Einheit wählbar, y oben).
+pub fn write_garment_fbx(
+    project: &Project,
+    mesh: &GarmentMesh,
+    pos: &[[f32; 4]],
+    unit: ObjUnit,
+) -> String {
+    let mut o = String::new();
+    let _ = writeln!(o, "; FBX 7.4.0 project file");
+    let _ = writeln!(o, "; Garment Studio");
+    let _ = writeln!(
+        o,
+        "; ----------------------------------------------------\n"
+    );
+    for n in garment_tree(project, mesh, pos, unit) {
+        ascii_node(&mut o, &n, 0);
+    }
     o
+}
+
+const BIN_FILE_ID: [u8; 16] = [
+    0x28, 0xb3, 0x2a, 0xeb, 0xb6, 0x24, 0xcc, 0xc2, 0xbf, 0xc8, 0xb0, 0x2a, 0xa9, 0x2b, 0xfc, 0xf1,
+];
+const BIN_FOOT_ID: [u8; 16] = [
+    0xfa, 0xbc, 0xab, 0x09, 0xd0, 0xc8, 0xd4, 0x66, 0xb1, 0x76, 0xfb, 0x83, 0x1c, 0xf7, 0x26, 0x7e,
+];
+const BIN_END_MAGIC: [u8; 16] = [
+    0xf8, 0x5a, 0x8c, 0x6a, 0xde, 0xf5, 0xd9, 0x7e, 0xec, 0xe9, 0x0c, 0xe3, 0x75, 0x8f, 0x29, 0x0b,
+];
+
+fn bin_prop(b: &mut Vec<u8>, p: &WP) {
+    let raw = |b: &mut Vec<u8>, t: u8, d: &[u8]| {
+        b.push(t);
+        b.extend_from_slice(&(d.len() as u32).to_le_bytes());
+        b.extend_from_slice(d);
+    };
+    match p {
+        WP::C(v) => {
+            b.push(b'C');
+            b.push(u8::from(*v));
+        }
+        WP::I(v) => {
+            b.push(b'I');
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        WP::L(v) => {
+            b.push(b'L');
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        WP::D(v) => {
+            b.push(b'D');
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        WP::S(v) => raw(b, b'S', v.as_bytes()),
+        WP::N(name, class) => {
+            let mut d = name.as_bytes().to_vec();
+            d.extend_from_slice(b"\x00\x01");
+            d.extend_from_slice(class.as_bytes());
+            raw(b, b'S', &d);
+        }
+        WP::R(v) => raw(b, b'R', v),
+        WP::Ds(v) => {
+            b.push(b'd');
+            b.extend_from_slice(&(v.len() as u32).to_le_bytes());
+            b.extend_from_slice(&0u32.to_le_bytes());
+            b.extend_from_slice(&((v.len() * 8) as u32).to_le_bytes());
+            for x in v {
+                b.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+        WP::Is(v) => {
+            b.push(b'i');
+            b.extend_from_slice(&(v.len() as u32).to_le_bytes());
+            b.extend_from_slice(&0u32.to_le_bytes());
+            b.extend_from_slice(&((v.len() * 4) as u32).to_le_bytes());
+            for x in v {
+                b.extend_from_slice(&x.to_le_bytes());
+            }
+        }
+    }
+}
+
+/// Ein Knoten im Binärformat 7.4 (32-Bit-Versätze).
+fn bin_node(b: &mut Vec<u8>, n: &WN, is_last: bool) {
+    let start = b.len();
+    b.extend_from_slice(&[0u8; 12]);
+    b.push(n.name.len() as u8);
+    b.extend_from_slice(n.name.as_bytes());
+    let pstart = b.len();
+    for p in &n.props {
+        bin_prop(b, p);
+    }
+    let plen = (b.len() - pstart) as u32;
+    if !n.kids.is_empty() {
+        let last = n.kids.len() - 1;
+        for (i, k) in n.kids.iter().enumerate() {
+            bin_node(b, k, i == last);
+        }
+        b.extend_from_slice(&[0u8; 13]);
+    } else if n.props.is_empty() && !is_last {
+        b.extend_from_slice(&[0u8; 13]);
+    }
+    let end = b.len() as u32;
+    b[start..start + 4].copy_from_slice(&end.to_le_bytes());
+    b[start + 4..start + 8].copy_from_slice(&(n.props.len() as u32).to_le_bytes());
+    b[start + 8..start + 12].copy_from_slice(&plen.to_le_bytes());
+}
+
+/// Kleidungsstück als binäres FBX 7.4 (Einheit wählbar, y oben). Diese Form
+/// lesen alle gängigen Programme, auch solche ohne ASCII-Leser.
+pub fn write_garment_fbx_binary(
+    project: &Project,
+    mesh: &GarmentMesh,
+    pos: &[[f32; 4]],
+    unit: ObjUnit,
+) -> Vec<u8> {
+    let mut nodes = garment_tree(project, mesh, pos, unit);
+    // Kopfangaben der Binärform hinter FBXHeaderExtension
+    nodes.insert(1, leaf("FileId", WP::R(BIN_FILE_ID.to_vec())));
+    nodes.insert(2, leaf("CreationTime", s("1970-01-01 10:00:00:000")));
+    nodes.insert(3, leaf("Creator", s("Garment Studio")));
+    let mut b = Vec::new();
+    b.extend_from_slice(b"Kaydara FBX Binary  \x00\x1a\x00");
+    b.extend_from_slice(&7400u32.to_le_bytes());
+    let last = nodes.len() - 1;
+    for (i, n) in nodes.iter().enumerate() {
+        bin_node(&mut b, n, i == last);
+    }
+    b.extend_from_slice(&[0u8; 13]);
+    // Fußzeile
+    b.extend_from_slice(&BIN_FOOT_ID);
+    b.extend_from_slice(&[0u8; 4]);
+    let pad = match b.len() % 16 {
+        0 => 16,
+        r => 16 - r,
+    };
+    b.extend(std::iter::repeat_n(0u8, pad));
+    b.extend_from_slice(&7400u32.to_le_bytes());
+    b.extend(std::iter::repeat_n(0u8, 120));
+    b.extend_from_slice(&BIN_END_MAGIC);
+    b
 }
 
 #[cfg(test)]
