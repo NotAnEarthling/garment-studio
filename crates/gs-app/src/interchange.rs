@@ -3,10 +3,9 @@
 
 use crate::app::GarmentApp;
 use gs_export::cache::{write_mdd, write_pc2};
-use gs_export::collada::read_collada;
 use gs_export::dxf_read::read_dxf;
-use gs_export::fbx::{read_fbx, write_garment_fbx};
-use gs_export::obj::{ObjUnit, avatar_from_mesh, avatar_from_obj, write_garment_obj};
+use gs_export::fbx::write_garment_fbx;
+use gs_export::obj::{ObjUnit, write_garment_obj};
 use gs_export::pattern::{hpgl_to_dxf, pdf_to_dxf};
 use gs_export::pattern_import::project_from_pattern;
 use gs_export::ref_project::project_from_ref;
@@ -312,83 +311,6 @@ impl GarmentApp {
                 frames.len()
             ),
             Err(e) => format!("Ausgabe fehlgeschlagen: {e}"),
-        };
-    }
-
-    /// Figur aus FBX oder COLLADA (Netz in Ruhelage, Knochen nur für die Bezugspunkte).
-    pub fn load_avatar_scene(&mut self, path: &std::path::Path) {
-        let dae = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("dae"));
-        let name = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let res = std::fs::read(path)
-            .map_err(|e| e.to_string())
-            .and_then(|b| {
-                if dae {
-                    read_collada(&String::from_utf8_lossy(&b)).map(|m| (m, vec![]))
-                } else {
-                    read_fbx(&b).map(|sc| (sc.mesh, sc.bones))
-                }
-            })
-            .and_then(|(m, bones)| avatar_from_mesh(&m, &bones, &name));
-        match res {
-            Ok(a) => {
-                let h = a.positions.iter().map(|p| p.y).fold(0.0f32, f32::max);
-                self.status = format!(
-                    "Avatar {}: {} Punkte, {:.2} m ({}, ohne Skelett)",
-                    a.name,
-                    a.positions.len(),
-                    h,
-                    if dae { "COLLADA" } else { "FBX" }
-                );
-                self.set_avatar(a, None);
-            }
-            Err(e) => self.status = e,
-        }
-    }
-
-    /// Figur aus einer OBJ-Datei (ohne Skelett). Die Einheit wird an der
-    /// Körpergröße erkannt.
-    pub fn load_avatar_obj(&mut self, path: &std::path::Path) {
-        let name = path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let text = match std::fs::read(path) {
-            Ok(b) => String::from_utf8_lossy(&b).to_string(),
-            Err(e) => {
-                self.status = e.to_string();
-                return;
-            }
-        };
-        // Einheit, bei der die Figur zwischen 1 und 2,3 m groß ist
-        let mut last_err = String::new();
-        for unit in ObjUnit::ALL {
-            match avatar_from_obj(&text, unit, &name) {
-                Ok(a) => {
-                    let h = a.positions.iter().map(|p| p.y).fold(0.0f32, f32::max);
-                    if (1.0..=2.3).contains(&h) {
-                        self.status = format!(
-                            "Avatar {}: {} Punkte, {:.2} m (OBJ in {}, ohne Skelett)",
-                            a.name,
-                            a.positions.len(),
-                            h,
-                            unit.label()
-                        );
-                        self.set_avatar(a, None);
-                        return;
-                    }
-                }
-                Err(e) => last_err = e,
-            }
-        }
-        self.status = if last_err.is_empty() {
-            "Die Figur hat in keiner Einheit eine menschliche Größe".into()
-        } else {
-            last_err
         };
     }
 }

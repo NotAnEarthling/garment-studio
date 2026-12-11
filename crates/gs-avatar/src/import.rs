@@ -6,8 +6,27 @@ use glam::{Mat4, Vec3, Vec4};
 /// Lädt einen Avatar. Verwendet den Knoten mit dem größten Netz in Ruhelage
 /// (Bind-Pose). Bezugspunkte kommen aus den Knochennamen, sonst aus der Hüllbox.
 pub fn load_avatar_glb(bytes: &[u8], name: &str) -> Result<AvatarData, String> {
-    let (doc, buffers, _) =
-        gltf::import_slice(bytes).map_err(|e| format!("GLB lässt sich nicht lesen: {e}"))?;
+    load_avatar_gltf(bytes, None, name)
+}
+
+/// Wie [`load_avatar_glb`], liest aber auch glTF als Text (`.gltf`) mit
+/// Puffern in eigenen Dateien neben `base` sowie VRM (glTF mit Erweiterungen).
+/// Bilder werden nicht geladen. Erweiterungen, die der Leser nicht kennt,
+/// werden übergangen, solange die Geometrie lesbar bleibt.
+pub fn load_avatar_gltf(
+    bytes: &[u8],
+    base: Option<&std::path::Path>,
+    name: &str,
+) -> Result<AvatarData, String> {
+    let gltf = gltf::Gltf::from_slice(bytes)
+        .or_else(|e| gltf::Gltf::from_slice_without_validation(bytes).map_err(|_| e))
+        .map_err(|e| format!("glTF lässt sich nicht lesen: {e}"))?;
+    let gltf::Gltf {
+        document: doc,
+        blob,
+    } = gltf;
+    let buffers = gltf::import_buffers(&doc, base, blob)
+        .map_err(|e| format!("glTF-Puffer fehlen oder sind kaputt: {e}"))?;
     let nodes: Vec<gltf::Node> = doc.nodes().collect();
     let mut parent = vec![None; nodes.len()];
     for n in &nodes {

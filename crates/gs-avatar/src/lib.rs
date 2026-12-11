@@ -9,7 +9,7 @@ pub mod props;
 mod sdf;
 
 pub use body::{BodyFrames, BodyRing, Limb, body_frames};
-pub use import::{estimate_landmarks, load_avatar_glb};
+pub use import::{estimate_landmarks, load_avatar_glb, load_avatar_gltf};
 pub use mannequin::build_mannequin;
 pub use sdf::{Sdf, SdfGrid, bake_sdf, bake_sdf_on};
 

@@ -20,7 +20,7 @@ use gs_avatar::AvatarData;
 use gs_model::{Fabric, Project};
 use serde::{Deserialize, Serialize};
 
-pub use importers::{AvatarGlbImporter, FabricJsonImporter, TemplateJsonImporter};
+pub use importers::{AvatarFileImporter, FabricJsonImporter, TemplateJsonImporter};
 
 /// Kennung der eingebauten Quelle.
 pub const BUILTIN: &str = "builtin";
@@ -202,7 +202,7 @@ impl Library {
         };
         lib.register(Box::new(FabricJsonImporter));
         lib.register(Box::new(TemplateJsonImporter));
-        lib.register(Box::new(AvatarGlbImporter));
+        lib.register(Box::new(AvatarFileImporter));
         lib.rebuild(&LibraryConfig::default());
         lib
     }

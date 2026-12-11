@@ -1,5 +1,6 @@
 //! Export des Kleidungsstücks als GLB (glTF 2.0, binär).
 
+pub mod avatar_file;
 pub mod cache;
 pub mod collada;
 pub mod dxf_read;

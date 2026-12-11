@@ -63,22 +63,23 @@ impl Importer for TemplateJsonImporter {
     }
 }
 
-/// Figur als glTF-Binärdatei (`*.glb`), gelesen wie im Figurenfenster.
-pub struct AvatarGlbImporter;
+/// Figur in einem der Figurformate von Garment Studio (glTF/GLB, VRM, FBX,
+/// COLLADA, OBJ), gelesen wie über „Avatar laden“.
+pub struct AvatarFileImporter;
 
-impl Importer for AvatarGlbImporter {
+impl Importer for AvatarFileImporter {
     fn id(&self) -> &'static str {
-        "gs.avatar.glb"
+        "gs.avatar"
     }
     fn extensions(&self) -> &[&'static str] {
-        &["glb"]
+        gs_export::avatar_file::AVATAR_EXTENSIONS
     }
     fn default_kind(&self) -> AssetKind {
         AssetKind::Avatar
     }
     fn load(&self, path: &Path, bytes: &[u8], _part: u32) -> Result<Asset, LibraryError> {
-        let a = gs_avatar::load_avatar_glb(bytes, &file_stem(path))
+        let a = gs_export::avatar_file::load_avatar_bytes(path, bytes)
             .map_err(|e| LibraryError::new(format!("{}: {e}", path.display())))?;
-        Ok(Asset::Avatar(Box::new(a)))
+        Ok(Asset::Avatar(Box::new(a.avatar)))
     }
 }

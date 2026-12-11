@@ -86,11 +86,24 @@ impl M {
 }
 
 /// Pfade eines Inhaltsstroms in Punkten (pt), nach der Transformation.
+#[cfg(test)]
 fn paths(content: &[u8]) -> Vec<Vec<P2>> {
+    paths_with(content, M::ID, &mut |_, _| Vec::new())
+}
+
+/// Wie [`paths`], beginnt mit `ctm0` und zeichnet bei `/Name Do` das, was
+/// `on_do` für diesen Namen und die aktuelle Transformation liefert
+/// (Formular-Objekte).
+fn paths_with(
+    content: &[u8],
+    ctm0: M,
+    on_do: &mut dyn FnMut(&str, M) -> Vec<Vec<P2>>,
+) -> Vec<Vec<P2>> {
     let text = String::from_utf8_lossy(content);
     let mut out: Vec<Vec<P2>> = Vec::new();
     let mut stack: Vec<f64> = Vec::new();
-    let mut ctm = M::ID;
+    let mut last_name: Option<String> = None;
+    let mut ctm = ctm0;
     let mut saved: Vec<M> = Vec::new();
     let mut sub: Vec<P2> = Vec::new();
     let mut subs: Vec<Vec<P2>> = Vec::new();
@@ -133,12 +146,15 @@ fn paths(content: &[u8]) -> Vec<Vec<P2>> {
             }
             '[' | ']' | '<' | '>' | '{' | '}' | '/' => {
                 if c == '/' {
-                    while chars
+                    let mut name = String::new();
+                    while let Some((_, d)) = chars
                         .peek()
-                        .is_some_and(|(_, c)| !c.is_whitespace() && !"/[]()<>{}".contains(*c))
+                        .filter(|(_, c)| !c.is_whitespace() && !"/[]()<>{}".contains(*c))
                     {
+                        name.push(*d);
                         chars.next();
                     }
+                    last_name = Some(name);
                 }
                 if c == '<' && chars.peek().is_some_and(|(_, c)| *c != '<') {
                     while chars.peek().is_some_and(|(_, c)| *c != '>') {
@@ -167,7 +183,12 @@ fn paths(content: &[u8]) -> Vec<Vec<P2>> {
                 let arg = |k: usize| stack[n - k];
                 match w {
                     "q" => saved.push(ctm),
-                    "Q" => ctm = saved.pop().unwrap_or(M::ID),
+                    "Q" => ctm = saved.pop().unwrap_or(ctm0),
+                    "Do" => {
+                        if let Some(name) = last_name.take() {
+                            out.extend(on_do(&name, ctm));
+                        }
+                    }
                     "cm" if n >= 6 => {
                         let m = M([arg(6), arg(5), arg(4), arg(3), arg(2), arg(1)]);
                         ctm = m.mul(ctm);
@@ -244,6 +265,299 @@ fn paths(content: &[u8]) -> Vec<Vec<P2>> {
     out
 }
 
+/// Ersatzweg ohne Seitenbaum: jeder Zeichenstrom für sich, ohne
+/// Formular-Objekte aufzulösen.
+fn stream_drawings(bytes: &[u8]) -> Vec<Vec<Vec<P2>>> {
+    streams(bytes)
+        .into_iter()
+        .filter(|(dict, data)| {
+            !data.is_empty()
+                && ![
+                    "/Image",
+                    "/XRef",
+                    "/ObjStm",
+                    "/FontFile",
+                    "/Length1",
+                    "/Type1C",
+                    "/OpenType",
+                    "/Metadata",
+                ]
+                .iter()
+                .any(|k| dict.contains(k))
+        })
+        .map(|(_, data)| paths_with(&data, M::ID, &mut |_, _| Vec::new()))
+        .collect()
+}
+
+/// Ein PDF-Objekt: Wörterbuch-Text und (entpackter) Strom.
+struct Obj {
+    dict: String,
+    data: Vec<u8>,
+}
+
+/// Alle Objekte „n g obj … endobj“ der Datei (ohne Objektströme).
+fn objects(b: &[u8]) -> std::collections::BTreeMap<u32, Obj> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut i = 0;
+    while let Some(off) = find(&b[i..], b" obj") {
+        let at = i + off;
+        i = at + 4;
+        // Objektnummer und Generation davor
+        let head = &b[at.saturating_sub(24)..at];
+        let text = String::from_utf8_lossy(head);
+        let mut nums = text.split_whitespace().rev();
+        let (Some(_gen), Some(num)) = (nums.next(), nums.next()) else {
+            continue;
+        };
+        let Ok(num) = num
+            .trim_start_matches(|c: char| !c.is_ascii_digit())
+            .parse::<u32>()
+        else {
+            continue;
+        };
+        let body = at + 4;
+        let end_obj = find(&b[body..], b"endobj").map_or(b.len(), |e| body + e);
+        let stream_at = find(&b[body..end_obj], b"stream").map(|s| body + s);
+        let (dict, data, next) = match stream_at {
+            Some(s) => {
+                let dict = String::from_utf8_lossy(&b[body..s]).to_string();
+                let mut d = s + 6;
+                if b.get(d) == Some(&b'\r') {
+                    d += 1;
+                }
+                if b.get(d) == Some(&b'\n') {
+                    d += 1;
+                }
+                let e = find(&b[d..], b"endstream").map_or(b.len(), |e| d + e);
+                let mut raw = &b[d..e];
+                while raw.last().is_some_and(|c| *c == b'\n' || *c == b'\r') {
+                    raw = &raw[..raw.len() - 1];
+                }
+                let data = if dict.contains("/FlateDecode") {
+                    miniz_oxide::inflate::decompress_to_vec_zlib(raw).unwrap_or_default()
+                } else if dict.contains("/Filter") {
+                    Vec::new()
+                } else {
+                    raw.to_vec()
+                };
+                let next = find(&b[e..], b"endobj").map_or(b.len(), |x| e + x + 6);
+                (dict, data, next)
+            }
+            None => (
+                String::from_utf8_lossy(&b[body..end_obj]).to_string(),
+                Vec::new(),
+                end_obj + 6,
+            ),
+        };
+        out.insert(num, Obj { dict, data });
+        i = next.max(i);
+    }
+    out
+}
+
+/// Text nach `/Key` (ohne den Schlüssel), bis zum Ende des Wörterbuchs.
+fn after_key<'a>(dict: &'a str, key: &str) -> Option<&'a str> {
+    let mut from = 0;
+    while let Some(p) = dict[from..].find(key) {
+        let s = from + p + key.len();
+        // ganzer Name, nicht nur Anfang eines längeren
+        if dict[s..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        {
+            from = s;
+            continue;
+        }
+        return Some(&dict[s..]);
+    }
+    None
+}
+
+/// Verweis „n 0 R“ am Anfang von `s`.
+fn leading_ref(s: &str) -> Option<u32> {
+    let mut it = s.split_whitespace();
+    let n = it.next()?.parse().ok()?;
+    it.next()?.parse::<u32>().ok()?;
+    (it.next()?.starts_with('R')).then_some(n)
+}
+
+/// Alle Verweise in einem Feld „[a 0 R b 0 R]“ oder ein einzelner.
+fn refs_at(s: &str) -> Vec<u32> {
+    let s = s.trim_start();
+    if let Some(rest) = s.strip_prefix('[') {
+        let body = &rest[..rest.find(']').unwrap_or(rest.len())];
+        let t: Vec<&str> = body.split_whitespace().collect();
+        t.windows(3)
+            .filter(|w| w[2] == "R")
+            .filter_map(|w| w[0].parse().ok())
+            .collect()
+    } else {
+        leading_ref(s).into_iter().collect()
+    }
+}
+
+/// Unterwörterbuch „<< … >>“ am Anfang von `s` (mit Verschachtelung).
+fn sub_dict(s: &str) -> Option<&str> {
+    let s = s.trim_start();
+    if !s.starts_with("<<") {
+        return None;
+    }
+    let mut depth = 0;
+    let b = s.as_bytes();
+    let mut k = 0;
+    while k + 1 < b.len() {
+        if &b[k..k + 2] == b"<<" {
+            depth += 1;
+            k += 2;
+        } else if &b[k..k + 2] == b">>" {
+            depth -= 1;
+            k += 2;
+            if depth == 0 {
+                return Some(&s[2..k - 2]);
+            }
+        } else {
+            k += 1;
+        }
+    }
+    None
+}
+
+/// Wörterbuch unter `key`: direkt oder über einen Verweis.
+fn dict_at<'a>(
+    dict: &'a str,
+    key: &str,
+    objs: &'a std::collections::BTreeMap<u32, Obj>,
+) -> Option<&'a str> {
+    let s = after_key(dict, key)?;
+    if let Some(d) = sub_dict(s) {
+        return Some(d);
+    }
+    let r = leading_ref(s)?;
+    let o = objs.get(&r)?;
+    sub_dict(&o.dict).or(Some(o.dict.as_str()))
+}
+
+/// Namen → Objektnummer aus einem /XObject-Wörterbuch.
+fn xobjects(res: &str, objs: &std::collections::BTreeMap<u32, Obj>) -> Vec<(String, u32)> {
+    let Some(x) = dict_at(res, "/XObject", objs) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for part in x.split('/').skip(1) {
+        let name: String = part
+            .chars()
+            .take_while(|c| !c.is_whitespace() && !"<>[]()".contains(*c))
+            .collect();
+        if let Some(r) = leading_ref(&part[name.len()..]) {
+            out.push((name, r));
+        }
+    }
+    out
+}
+
+/// Zahlenfeld „[a b c d e f]“ als Matrix.
+fn matrix_at(dict: &str) -> M {
+    let Some(s) = after_key(dict, "/Matrix") else {
+        return M::ID;
+    };
+    let s = s.trim_start();
+    let Some(body) = s.strip_prefix('[').and_then(|r| r.split(']').next()) else {
+        return M::ID;
+    };
+    let v: Vec<f64> = body
+        .split_whitespace()
+        .filter_map(|t| t.parse().ok())
+        .collect();
+    if v.len() == 6 {
+        M([v[0], v[1], v[2], v[3], v[4], v[5]])
+    } else {
+        M::ID
+    }
+}
+
+/// Zeichnet einen Inhaltsstrom und löst darin Formular-Objekte auf.
+fn draw(
+    content: &[u8],
+    ctm: M,
+    res: &str,
+    objs: &std::collections::BTreeMap<u32, Obj>,
+    depth: usize,
+) -> Vec<Vec<P2>> {
+    let names = xobjects(res, objs);
+    paths_with(content, ctm, &mut |name, at| {
+        if depth > 12 {
+            return Vec::new();
+        }
+        let Some(o) = names
+            .iter()
+            .find(|(n, _)| n == name)
+            .and_then(|(_, r)| objs.get(r))
+        else {
+            return Vec::new();
+        };
+        if !o.dict.contains("/Form") {
+            return Vec::new();
+        }
+        let own = dict_at(&o.dict, "/Resources", objs).unwrap_or(res);
+        draw(&o.data, matrix_at(&o.dict).mul(at), own, objs, depth + 1)
+    })
+}
+
+/// Zeichnungen aller Seiten in Seitenreihenfolge, mit Formular-Objekten.
+/// `None`, wenn kein Seitenbaum lesbar ist (z. B. in Objektströmen).
+fn page_drawings(bytes: &[u8]) -> Option<Vec<Vec<Vec<P2>>>> {
+    let objs = objects(bytes);
+    let is_type = |d: &str, t: &str| {
+        after_key(d, "/Type").is_some_and(|s| {
+            let s = s.trim_start();
+            s.starts_with(t) && !s[t.len()..].starts_with(|c: char| c.is_ascii_alphanumeric())
+        })
+    };
+    // Wurzeln des Seitenbaums: /Pages ohne /Parent
+    let roots: Vec<u32> = objs
+        .iter()
+        .filter(|(_, o)| is_type(&o.dict, "/Pages") && after_key(&o.dict, "/Parent").is_none())
+        .map(|(n, _)| *n)
+        .collect();
+    let mut pages = Vec::new();
+    let mut todo: Vec<(u32, String)> = roots
+        .into_iter()
+        .rev()
+        .map(|r| (r, String::new()))
+        .collect();
+    let mut guard = 0;
+    while let Some((n, inherited)) = todo.pop() {
+        guard += 1;
+        if guard > 100_000 {
+            break;
+        }
+        let Some(o) = objs.get(&n) else { continue };
+        let res = dict_at(&o.dict, "/Resources", &objs)
+            .map(str::to_string)
+            .unwrap_or(inherited);
+        if is_type(&o.dict, "/Pages") {
+            let kids = after_key(&o.dict, "/Kids").map(refs_at).unwrap_or_default();
+            for k in kids.into_iter().rev() {
+                todo.push((k, res.clone()));
+            }
+        } else if is_type(&o.dict, "/Page") {
+            let mut content = Vec::new();
+            for c in after_key(&o.dict, "/Contents")
+                .map(refs_at)
+                .unwrap_or_default()
+            {
+                if let Some(co) = objs.get(&c) {
+                    content.extend_from_slice(&co.data);
+                    content.push(b'\n');
+                }
+            }
+            pages.push(draw(&content, M::ID, &res, &objs, 0));
+        }
+    }
+    (!pages.is_empty() && pages.iter().any(|p| !p.is_empty())).then_some(pages)
+}
+
 /// Liest die Vektorpfade einer PDF-/AI-Datei als Schnitt-DXF (mm).
 pub fn pdf_to_dxf(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if !bytes.starts_with(b"%PDF") {
@@ -252,27 +566,10 @@ pub fn pdf_to_dxf(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 .into(),
         );
     }
+    let pages = page_drawings(bytes).unwrap_or_else(|| stream_drawings(bytes));
     let mut lines: Vec<Vec<P2>> = Vec::new();
     let mut x_off = 0.0;
-    for (dict, data) in streams(bytes) {
-        // Bilder, Schriften, Querverweise und Objektströme sind keine Zeichnung
-        if [
-            "/Image",
-            "/XRef",
-            "/ObjStm",
-            "/FontFile",
-            "/Length1",
-            "/Type1C",
-            "/OpenType",
-            "/Metadata",
-        ]
-        .iter()
-        .any(|k| dict.contains(k))
-            || data.is_empty()
-        {
-            continue;
-        }
-        let ps = paths(&data);
+    for ps in pages {
         if ps.is_empty() {
             continue;
         }
@@ -341,7 +638,7 @@ pub fn pdf_to_dxf(bytes: &[u8]) -> Result<Vec<u8>, String> {
         .filter(|(k, l)| !frames.contains(k) && !marker(l))
         .map(|(_, l)| l)
         .collect();
-    lines_to_dxf(&kept, &[])
+    lines_to_dxf(&kept, &[], true)
 }
 
 #[cfg(test)]

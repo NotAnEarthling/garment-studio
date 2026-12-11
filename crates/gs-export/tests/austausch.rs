@@ -305,3 +305,134 @@ fn pdf_plotterblatt_hin_und_zurueck() {
         assert!(d < 0.6, "{}: {d:.2} mm", a.name);
     }
 }
+
+/// Rechteck als HP-GL-Linie (mm, 40 Einheiten je mm).
+fn hpgl_rect(x: f64, y: f64, w: f64, h: f64) -> String {
+    let u = |v: f64| (v * 40.0).round() as i64;
+    format!(
+        "PU{},{};PD{},{},{},{},{},{},{},{};",
+        u(x),
+        u(y),
+        u(x + w),
+        u(y),
+        u(x + w),
+        u(y + h),
+        u(x),
+        u(y + h),
+        u(x),
+        u(y)
+    )
+}
+
+#[test]
+fn plotterdatei_mit_rahmen_schrift_und_uebereinanderliegenden_teilen() {
+    use gs_export::pattern::hpgl_to_dxf;
+    let mut plt = String::from("IN;SP1;");
+    // Blattrahmen ab dem Ursprung, größer als jedes Teil
+    plt += &hpgl_rect(0.0, 0.0, 900.0, 2000.0);
+    // Vorderteil mit Nählinie (10 mm)
+    plt += &hpgl_rect(100.0, 100.0, 540.0, 690.0);
+    plt += &hpgl_rect(110.0, 110.0, 520.0, 670.0);
+    // linker und rechter Ärmel genau übereinander, auf dem Vorderteil
+    for _ in 0..2 {
+        plt += &hpgl_rect(200.0, 200.0, 380.0, 295.0);
+        plt += &hpgl_rect(210.0, 210.0, 360.0, 275.0);
+    }
+    // Beschriftung als Strichschrift: kleine Striche und Schleifen
+    for i in 0..20 {
+        let x = 300.0 + i as f64 * 4.0;
+        plt += &format!(
+            "PU{},{};PD{},{};",
+            (x * 40.0) as i64,
+            24000,
+            (x * 40.0) as i64,
+            24200
+        );
+        plt += &hpgl_rect(x, 650.0, 3.0, 4.0);
+    }
+    let pat = read_dxf(&hpgl_to_dxf(&plt).unwrap()).unwrap();
+    assert_eq!(
+        pat.pieces.len(),
+        3,
+        "{:?}",
+        pat.pieces.iter().map(|p| &p.name).collect::<Vec<_>>()
+    );
+    let (p, _) = project_from_pattern(&pat, None, "Shirt");
+    let mut sizes: Vec<(i64, i64)> = p
+        .pieces
+        .iter()
+        .map(|pc| {
+            let b = gs_model::geometry::bounds(&outline_polygon(&pc.outline, 8));
+            (
+                (b.max_x - b.min_x).round() as i64,
+                (b.max_y - b.min_y).round() as i64,
+            )
+        })
+        .collect();
+    sizes.sort();
+    assert_eq!(sizes, [(360, 275), (360, 275), (520, 670)]);
+    for pc in &p.pieces {
+        assert!(
+            (pc.seam_allowance - 10.0).abs() < 0.6,
+            "{}",
+            pc.seam_allowance
+        );
+        assert!(
+            pc.internal_lines.is_empty(),
+            "{}: Schrift als Innenlinie",
+            pc.name
+        );
+    }
+}
+
+#[test]
+fn pdf_mit_formular_objekten_in_millimetern() {
+    use gs_export::pattern::pdf_to_dxf;
+    // Seite zeichnet zwei Formulare; darin Koordinaten in mm, die Seite
+    // skaliert mit 72/25,4 auf Punkte (wie manche Schnittprogramme)
+    let form = |body: &str| {
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 2000 2000] /Length {} >>\nstream\n{}\nendstream",
+            body.len(),
+            body
+        )
+    };
+    let rect = |x: f64, y: f64, w: f64, h: f64| format!("{x} {y} {w} {h} re S ");
+    let a = form(
+        &(String::from("1 1 1 rg ")
+            + &rect(0.0, 0.0, 540.0, 690.0).replace(" S ", " f ")
+            + &rect(0.0, 0.0, 540.0, 690.0)
+            + &rect(10.0, 10.0, 520.0, 670.0)),
+    );
+    let b = form(&(rect(700.0, 0.0, 380.0, 295.0) + &rect(710.0, 10.0, 360.0, 275.0)));
+    let page = "2.83465 0 0 2.83465 0 0 cm q /Fm0 Do Q q /Fm1 Do Q";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 3200 2000] /Resources << /XObject << /Fm0 5 0 R /Fm1 6 0 R >> >> /Contents 4 0 R >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{page}\nendstream", page.len()),
+        a,
+        b,
+    ];
+    let mut pdf = String::from("%PDF-1.4\n");
+    for (i, o) in objs.iter().enumerate() {
+        pdf += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
+    }
+    pdf += "trailer << /Root 1 0 R >>\n%%EOF\n";
+    let pat = read_dxf(&pdf_to_dxf(pdf.as_bytes()).unwrap()).unwrap();
+    assert_eq!(pat.pieces.len(), 2);
+    let (p, _) = project_from_pattern(&pat, None, "Shirt");
+    let mut sizes: Vec<(i64, i64)> = p
+        .pieces
+        .iter()
+        .map(|pc| {
+            let b = gs_model::geometry::bounds(&outline_polygon(&pc.outline, 8));
+            (
+                (b.max_x - b.min_x).round() as i64,
+                (b.max_y - b.min_y).round() as i64,
+            )
+        })
+        .collect();
+    sizes.sort();
+    assert_eq!(sizes, [(360, 275), (520, 670)]);
+}
