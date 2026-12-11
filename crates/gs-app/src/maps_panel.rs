@@ -5,14 +5,16 @@
 
 use crate::app::GarmentApp;
 use egui::{Color32, Rect};
-use glam::Vec3;
 use gs_sim::maps::{
-    DIRECTIONS, Evaluation, FitSummary, MAP_COLORS, MapKind, MapSettings, body_pressure_colors,
-    cloth_colors, evaluate, pressure_on_body,
+    DIRECTIONS, Evaluation, FitSummary, MAP_COLORS, MapKind, MapSettings, MapStyle,
+    body_pressure_colors, cloth_colors, evaluate, pressure_on_body, vertex_colors,
 };
 
 /// Bilder zwischen zwei Auswertungen bei laufender Simulation.
 const EVERY_FRAMES: u64 = 10;
+
+/// Farbe des durchscheinenden Stoffs bei der Druckkarte.
+const GHOST_COLOR: [u8; 3] = [236, 236, 234];
 
 /// Umkreis, in dem der Druck vom Stoff auf die Figur übertragen wird (m).
 const BODY_RADIUS: f32 = 0.015;
@@ -27,6 +29,8 @@ pub struct FitMaps {
     /// Stand, aus dem die Farben stammen: Bild, Simulation, Figur, simulierte Zeit
     stamp: Option<(u64, usize, usize, f32)>,
     applied: Option<MapSettings>,
+    /// Farben je Stoffpunkt für die Schnittansicht, mit Kennung der Simulation
+    pub pattern_colors: Option<(usize, Vec<[u8; 3]>)>,
     /// Zuletzt per Strg+Klick abgefragter Wert
     pub probe: Option<String>,
 }
@@ -36,7 +40,7 @@ impl FitMaps {
         self.settings.kind != MapKind::None
     }
 
-    /// Stoff ausblenden (Druck liegt auf der Figur)?
+    /// Stoff durchscheinend und ohne Zubehör (Druck liegt auf der Figur)?
     pub fn hide_cloth(&self) -> bool {
         self.settings.kind == MapKind::Pressure
     }
@@ -64,9 +68,12 @@ impl FitMaps {
         if s.kind == MapKind::None {
             if app.maps.applied.is_some_and(|a| a.kind != MapKind::None) {
                 sim.cloth.set_colors(&app.ctx.queue, None);
+                sim.cloth.set_ghost(false);
+                sim.cloth.set_overlay(&app.ctx.queue, None);
                 app.avatar_gpu.set_colors(&app.ctx.queue, None);
                 app.avatar_gpu.show_overlay(&app.ctx.queue, true);
             }
+            app.maps.pattern_colors = None;
             app.maps.applied = Some(s);
             app.maps.stamp = None;
             return;
@@ -100,15 +107,34 @@ impl FitMaps {
             app.maps.fit = Some(ev.fit(&sim.prep.setup, &s.fit));
         }
         let ev = app.maps.eval.as_ref().unwrap();
+        app.maps.pattern_colors =
+            vertex_colors(&sim.prep.setup, ev, app.maps.fit.as_ref(), &s).map(|c| (count, c));
         match cloth_colors(&sim.prep.setup, ev, app.maps.fit.as_ref(), &s) {
             Some(c) => {
-                sim.cloth.set_colors(&app.ctx.queue, Some(&c));
+                let style = match s.style {
+                    MapStyle::Surface => 0,
+                    MapStyle::Mesh => 1,
+                    MapStyle::Points => 2,
+                };
+                if style == 0 {
+                    sim.cloth.set_colors(&app.ctx.queue, Some(&c));
+                    sim.cloth.set_overlay(&app.ctx.queue, None);
+                } else {
+                    let n = sim.prep.setup.count;
+                    sim.cloth
+                        .set_colors(&app.ctx.queue, Some(&vec![GHOST_COLOR; n]));
+                    sim.cloth.set_overlay(&app.ctx.queue, Some((&c, style)));
+                }
+                sim.cloth.set_ghost(false);
                 app.avatar_gpu.set_colors(&app.ctx.queue, None);
                 app.avatar_gpu.show_overlay(&app.ctx.queue, true);
             }
             None => {
                 let x = sim.positions();
-                let body = app.avatar_gpu_positions();
+                let body = match &sim.refit {
+                    Some(r) => r.body().to_vec(),
+                    None => app.avatar.positions.clone(),
+                };
                 let p = pressure_on_body(&body, &x, ev, BODY_RADIUS);
                 let c = body_pressure_colors(
                     app.avatar_gpu.base_colors(),
@@ -118,6 +144,11 @@ impl FitMaps {
                 );
                 app.avatar_gpu.set_colors(&app.ctx.queue, Some(&c));
                 app.avatar_gpu.show_overlay(&app.ctx.queue, false);
+                let n = sim.prep.setup.count;
+                sim.cloth
+                    .set_colors(&app.ctx.queue, Some(&vec![GHOST_COLOR; n]));
+                sim.cloth.set_overlay(&app.ctx.queue, None);
+                sim.cloth.set_ghost(true);
             }
         }
         app.maps.applied = Some(s);
@@ -230,7 +261,7 @@ impl FitMaps {
                                 .text("Obergrenze")
                                 .suffix(" kPa"),
                         );
-                        ui.weak("Der Stoff ist ausgeblendet, die Figur zeigt den Druck.");
+                        ui.weak("Der Stoff ist durchscheinend, die Figur zeigt den Druck.");
                     }
                     MapKind::Fit => {
                         ui.label("Eng ab");
@@ -263,6 +294,15 @@ impl FitMaps {
                         ui.weak("Keine Karte gewählt.");
                     }
                 }
+                if matches!(s.kind, MapKind::Strain | MapKind::Stress | MapKind::Fit) {
+                    ui.horizontal(|ui| {
+                        ui.label("Auf dem Stoff:");
+                        ui.selectable_value(&mut s.style, MapStyle::Surface, "Fläche");
+                        ui.selectable_value(&mut s.style, MapStyle::Mesh, "Netz");
+                        ui.selectable_value(&mut s.style, MapStyle::Points, "Punkte");
+                    });
+                }
+                ui.weak("Die Schnittansicht zeigt die Karte auf den Teilen.");
                 ui.separator();
                 ui.weak(
                     "Klick (Auswahl) oder Strg+Klick auf den Stoff zeigt den Wert an der Stelle.",
@@ -392,13 +432,3 @@ pub const KINDS: [(MapKind, &str); 5] = [
     (MapKind::Fit, "Passform"),
     (MapKind::Pressure, "Druck"),
 ];
-
-impl GarmentApp {
-    /// Punktlagen der gezeigten Figur (während eines Figurwechsels die Zwischenform).
-    pub fn avatar_gpu_positions(&self) -> Vec<Vec3> {
-        match self.sim.as_ref().and_then(|s| s.refit.as_ref()) {
-            Some(r) => r.body().to_vec(),
-            None => self.avatar.positions.clone(),
-        }
-    }
-}

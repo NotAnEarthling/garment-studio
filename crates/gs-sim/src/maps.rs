@@ -459,6 +459,20 @@ pub struct MapSettings {
     /// Druck: oberes Ende der Skala (kPa)
     pub pressure_max: f32,
     pub fit: FitThresholds,
+    /// Darstellung auf dem Stoff: Fläche, Netzlinien oder Punkte
+    pub style: MapStyle,
+}
+
+/// Darstellung einer Karte auf dem Stoff.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MapStyle {
+    /// eingefärbte Fläche
+    #[default]
+    Surface,
+    /// Netzlinien in den Farben der Karte über hellem Stoff
+    Mesh,
+    /// Punkte in den Farben der Karte über hellem Stoff
+    Points,
 }
 
 impl Default for MapSettings {
@@ -472,6 +486,7 @@ impl Default for MapSettings {
             stress_max: 100.0,
             pressure_max: 5.0,
             fit: FitThresholds::default(),
+            style: MapStyle::Surface,
         }
     }
 }
@@ -497,9 +512,32 @@ pub fn cloth_colors(
     fit: Option<&FitSummary>,
     s: &MapSettings,
 ) -> Option<Vec<[u8; 3]>> {
+    if s.kind == MapKind::Pressure {
+        return None;
+    }
+    vertex_colors(setup, ev, fit, s)
+}
+
+/// Farben je Stoffpunkt für jede Karte, auch Druck (Wert am Stoffpunkt). Für die
+/// Schnittansicht, Netzlinien und Punkte.
+pub fn vertex_colors(
+    setup: &SimSetup,
+    ev: &Evaluation,
+    fit: Option<&FitSummary>,
+    s: &MapSettings,
+) -> Option<Vec<[u8; 3]>> {
     let n = setup.count;
     let value: Vec<f32> = match s.kind {
-        MapKind::None | MapKind::Pressure => return None,
+        MapKind::None => return None,
+        MapKind::Pressure => {
+            let top = s.pressure_max.max(1e-3);
+            return Some(
+                ev.pressure
+                    .iter()
+                    .map(|p| map_color(p / top, false, 0.08))
+                    .collect(),
+            );
+        }
         MapKind::Strain => (0..setup.triangles.len())
             .map(|t| {
                 let top = s.strain_top(ev.strain_limit[t]);

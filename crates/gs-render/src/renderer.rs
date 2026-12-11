@@ -196,6 +196,15 @@ pub struct ClothGpu {
     normals: wgpu::Buffer,
     colors: wgpu::Buffer,
     base_colors: Vec<[u8; 4]>,
+    /// durchscheinend zeichnen (z. B. Druckkarte, die Figur darunter ist eingefärbt)
+    ghost: std::sync::atomic::AtomicBool,
+    /// Farben für Netzlinien und Punkte über dem Stoff
+    overlay_colors: wgpu::Buffer,
+    /// Netzkanten (je zwei Punktindizes)
+    edges: wgpu::Buffer,
+    edge_index_count: u32,
+    /// 0 = nur Fläche, 1 = Netzlinien, 2 = Punkte
+    style: std::sync::atomic::AtomicU8,
     indices: wgpu::Buffer,
     index_count: u32,
     count: u32,
@@ -298,6 +307,14 @@ impl ClothGpu {
                 .collect::<Vec<_>>(),
         });
         let rgba: Vec<[u8; 4]> = colors.iter().map(|c| [c[0], c[1], c[2], 255]).collect();
+        let mut edge_set: Vec<[u32; 2]> = triangles
+            .iter()
+            .flat_map(|t| [[t[0], t[1]], [t[1], t[2]], [t[2], t[0]]])
+            .map(|[a, b]| [a.min(b), a.max(b)])
+            .collect();
+        edge_set.sort_unstable();
+        edge_set.dedup();
+        let edge_list: Vec<u32> = edge_set.into_iter().flatten().collect();
         Self {
             positions,
             owns_positions,
@@ -308,6 +325,24 @@ impl ClothGpu {
                 wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             ),
             base_colors: rgba,
+            ghost: Default::default(),
+            overlay_colors: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Stoff Netzfarben"),
+                size: (count as u64 * 4).max(4),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            edges: buf(
+                "Stoff Netzkanten",
+                bytemuck::cast_slice(if edge_list.is_empty() {
+                    &[0u32, 0][..]
+                } else {
+                    &edge_list[..]
+                }),
+                wgpu::BufferUsages::INDEX,
+            ),
+            edge_index_count: edge_list.len() as u32,
+            style: Default::default(),
             indices: buf(
                 "Stoff Dreiecke",
                 bytemuck::cast_slice(&flat),
@@ -336,6 +371,25 @@ impl ClothGpu {
             }
             None => queue.write_buffer(&self.colors, 0, bytemuck::cast_slice(&self.base_colors)),
         }
+    }
+
+    /// Netzlinien (`style` 1) oder Punkte (`style` 2) in eigenen Farben über dem
+    /// Stoff zeichnen; `None` schaltet sie ab.
+    pub fn set_overlay(&self, queue: &wgpu::Queue, overlay: Option<(&[[u8; 3]], u8)>) {
+        use std::sync::atomic::Ordering;
+        match overlay.filter(|(c, _)| c.len() == self.base_colors.len()) {
+            Some((c, style)) => {
+                let rgba: Vec<[u8; 4]> = c.iter().map(|c| [c[0], c[1], c[2], 255]).collect();
+                queue.write_buffer(&self.overlay_colors, 0, bytemuck::cast_slice(&rgba));
+                self.style.store(style, Ordering::Relaxed);
+            }
+            None => self.style.store(0, Ordering::Relaxed),
+        }
+    }
+
+    /// Stoff durchscheinend zeichnen (die Figur bleibt sichtbar) oder wieder deckend.
+    pub fn set_ghost(&self, on: bool) {
+        self.ghost.store(on, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn shares_solver_buffer(&self) -> bool {
@@ -488,6 +542,9 @@ pub struct Renderer {
     camera_buf: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     mesh_pipe: wgpu::RenderPipeline,
+    ghost_pipe: wgpu::RenderPipeline,
+    line_pipe: wgpu::RenderPipeline,
+    point_pipe: wgpu::RenderPipeline,
     ground_pipe: wgpu::RenderPipeline,
     normal_pipe: wgpu::ComputePipeline,
     normal_layout: wgpu::BindGroupLayout,
@@ -583,7 +640,18 @@ impl Renderer {
             blend: None,
             write_mask: wgpu::ColorWrites::ALL,
         })];
-        let pipe = |label, vs, fs, bufs: &[Option<wgpu::VertexBufferLayout>]| {
+        let blended = [Some(wgpu::ColorTargetState {
+            format: COLOR_FORMAT,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let pipe_full = |label,
+                         vs,
+                         fs,
+                         bufs: &[Option<wgpu::VertexBufferLayout>],
+                         opaque: bool,
+                         topology: wgpu::PrimitiveTopology| {
+            let targets = if opaque { &target } else { &blended };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -594,10 +662,11 @@ impl Renderer {
                     buffers: bufs,
                 },
                 primitive: wgpu::PrimitiveState {
+                    topology,
                     cull_mode: None,
                     ..Default::default()
                 },
-                depth_stencil: depth(true),
+                depth_stencil: depth(opaque),
                 multisample: wgpu::MultisampleState {
                     count: SAMPLES,
                     ..Default::default()
@@ -606,14 +675,53 @@ impl Renderer {
                     module: &module,
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
-                    targets: &target,
+                    targets,
                 }),
                 multiview_mask: None,
                 cache: None,
             })
         };
+        let tri = wgpu::PrimitiveTopology::TriangleList;
+        let pipe_with = |label, vs, fs, bufs: &[Option<wgpu::VertexBufferLayout>], opaque| {
+            pipe_full(label, vs, fs, bufs, opaque, tri)
+        };
+        let pipe = |label, vs, fs, bufs: &[Option<wgpu::VertexBufferLayout>]| {
+            pipe_with(label, vs, fs, bufs, true)
+        };
         let mesh_pipe = pipe("Netze", "vs_mesh", "fs_mesh", &buffers);
+        // durchscheinender Stoff: ohne Tiefenschreiben, nach allem Deckenden gezeichnet
+        let ghost_pipe = pipe_with(
+            "Stoff durchscheinend",
+            "vs_mesh",
+            "fs_ghost",
+            &buffers,
+            false,
+        );
         let ground_pipe = pipe("Boden", "vs_ground", "fs_ground", &[]);
+        // Netzlinien und Punkte der Auswertungskarten: Lage und Farbe
+        let line_pipe = pipe_full(
+            "Netzlinien",
+            "vs_overlay",
+            "fs_flat",
+            &[buffers[0].clone(), buffers[2].clone()],
+            true,
+            wgpu::PrimitiveTopology::LineList,
+        );
+        let inst = |stride, a: &'static [wgpu::VertexAttribute]| {
+            Some(wgpu::VertexBufferLayout {
+                array_stride: stride,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: a,
+            })
+        };
+        let point_pipe = pipe_full(
+            "Netzpunkte",
+            "vs_point",
+            "fs_flat",
+            &[inst(16, &attrs[0]), inst(4, &attrs[2])],
+            true,
+            tri,
+        );
 
         let e = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -682,6 +790,9 @@ impl Renderer {
             camera_buf,
             camera_group,
             mesh_pipe,
+            ghost_pipe,
+            line_pipe,
+            point_pipe,
             ground_pipe,
             normal_pipe,
             normal_layout,
@@ -704,7 +815,8 @@ impl Renderer {
         let u = CameraUniform {
             view_proj: cam.view_proj(vp.aspect()).to_cols_array_2d(),
             eye: eye.extend(1.0).to_array(),
-            light: light.extend(0.0).to_array(),
+            // w: Seitenverhältnis (für Punkte gleicher Größe in x und y)
+            light: light.extend(vp.aspect()).to_array(),
         };
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
         if let Some(c) = scene.cloth {
@@ -766,7 +878,10 @@ impl Renderer {
             pass.set_index_buffer(a.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..a.index_count, 0, 0..1);
         }
-        if let Some(c) = scene.cloth
+        let ghost = scene
+            .cloth
+            .is_some_and(|c| c.ghost.load(std::sync::atomic::Ordering::Relaxed));
+        if let Some(c) = scene.cloth.filter(|_| !ghost)
             && c.index_count > 0
         {
             pass.set_vertex_buffer(0, c.positions.slice(..));
@@ -784,6 +899,35 @@ impl Renderer {
             pass.set_vertex_buffer(3, t.extra.slice(..));
             pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..t.index_count, 0, 0..1);
+        }
+        if let Some(c) = scene.cloth.filter(|_| !ghost) {
+            match c.style.load(std::sync::atomic::Ordering::Relaxed) {
+                1 if c.edge_index_count > 0 => {
+                    pass.set_pipeline(&self.line_pipe);
+                    pass.set_vertex_buffer(0, c.positions.slice(..));
+                    pass.set_vertex_buffer(1, c.overlay_colors.slice(..));
+                    pass.set_index_buffer(c.edges.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..c.edge_index_count, 0, 0..1);
+                }
+                2 if c.count > 0 => {
+                    pass.set_pipeline(&self.point_pipe);
+                    pass.set_vertex_buffer(0, c.positions.slice(..));
+                    pass.set_vertex_buffer(1, c.overlay_colors.slice(..));
+                    pass.draw(0..6, 0..c.count);
+                }
+                _ => {}
+            }
+        }
+        if let Some(c) = scene.cloth.filter(|_| ghost)
+            && c.index_count > 0
+        {
+            pass.set_pipeline(&self.ghost_pipe);
+            pass.set_vertex_buffer(0, c.positions.slice(..));
+            pass.set_vertex_buffer(1, c.normals.slice(..));
+            pass.set_vertex_buffer(2, c.colors.slice(..));
+            pass.set_vertex_buffer(3, c.colors.slice(..));
+            pass.set_index_buffer(c.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..c.index_count, 0, 0..1);
         }
     }
 

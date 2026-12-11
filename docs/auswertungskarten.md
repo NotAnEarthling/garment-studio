@@ -15,7 +15,12 @@ Oben das T-Shirt der Vorlage, unten dasselbe mit 20 % schmalerem Vorder- und
 Rückenteil (`presets::tight_tshirt(0.8)`), Frau Gr. 38, 150 Bilder. Von links:
 Dehnung (100 bis 120 %), Spannung (0 bis 100 kPa), Passform, Druck (0 bis 5 kPa).
 
-![Dehnungskarte im Programm](bilder/karten-oberflaeche.png)
+![Dehnungskarte im Programm, links auf den Schnittteilen](bilder/karten-oberflaeche.png)
+
+Dehnung, Spannung und Passform lassen sich auf dem Stoff als Fläche, als Netzlinien
+oder als Punkte zeigen; die Schnittansicht zeigt dieselbe Karte auf den Teilen.
+
+![Fläche, Netz, Punkte](bilder/karten-darstellung.png)
 
 ## Karten
 
@@ -24,7 +29,7 @@ Dehnung (100 bis 120 %), Spannung (0 bis 100 kPa), Passform, Druck (0 bis 5 kPa)
 | Dehnung | Länge im Verhältnis zur Ruhelänge je Dreieck, größter Wert der gewählten Richtungen | 100 % bis Obergrenze (Vorgabe 120 %), 8 Farbstufen blau bis rot, nahe 100 % weiß | für alle oder je Stoff (100 % plus doppelte Dehngrenze), fließend oder Stufen, Richtungen Kette, Schuss, schräg rechts, schräg links |
 | Spannung | größte Hauptspannung aus Kette, Schuss und Schub, Zugkraft je Meter geteilt durch die Stoffdicke | 0 bis 100 kPa | Obergrenze, fließend oder Stufen |
 | Passform | drei Stufen je Dreieck: passt, eng (gelb), nicht tragbar (rot), mit Flächenanteil und Zahl der Stellen | – | Schwellen für Druck und Spannung |
-| Druck | Kraft des Stoffs auf die Figur je Fläche | 0 bis 5 kPa, auf der Figur, Stoff ausgeblendet | Obergrenze |
+| Druck | Kraft des Stoffs auf die Figur je Fläche | 0 bis 5 kPa, auf der Figur, Stoff durchscheinend | Obergrenze |
 
 ## Rechnung
 
@@ -61,8 +66,9 @@ Dehnung (100 bis 120 %), Spannung (0 bis 100 kPa), Passform, Druck (0 bis 5 kPa)
 Werte am Beispiel: `cargo run --release -p gs-sim --example karten` (Frau und Mann,
 weit und eng), Bilder: `gs-shots <ordner> karten`.
 
-## Offen
+## Grenzen
 
-- Druckkarte zeigt die Figur ohne den Stoff statt mit durchscheinendem Stoff.
-- Karten in der 2D-Schnittansicht.
-- Darstellung „Netz“ (Dreieckskanten) und „Punkte“.
+- Die Schnittansicht zeigt die Karte nur, wenn die gewählte Größe der Grundgröße
+  entspricht (sonst passen Netz und Kontur nicht übereinander).
+- Der durchscheinende Stoff der Druckkarte wird ohne Tiefensortierung gezeichnet;
+  übereinanderliegende Lagen mischen sich nicht ganz richtig.

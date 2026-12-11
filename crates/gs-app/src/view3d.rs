@@ -244,11 +244,7 @@ impl View3d {
         let scene = Scene {
             avatar: Some(&app.avatar_gpu),
             prop: app.prop_gpu.as_ref(),
-            cloth: app
-                .sim
-                .as_ref()
-                .filter(|_| !app.maps.hide_cloth())
-                .map(|s| &s.cloth),
+            cloth: app.sim.as_ref().map(|s| &s.cloth),
             trims: app
                 .sim
                 .as_ref()

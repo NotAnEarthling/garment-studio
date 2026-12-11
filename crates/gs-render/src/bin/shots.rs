@@ -1259,10 +1259,10 @@ fn map_shots(dir: &str, frames: usize) {
                 kind,
                 ..Default::default()
             };
-            let hide = kind == MapKind::Pressure;
             match cloth_colors(&prep.setup, &ev, Some(&fit), &settings) {
                 Some(c) => {
                     cloth.set_colors(&ctx.queue, Some(&c));
+                    cloth.set_ghost(false);
                     a.set_colors(&ctx.queue, None);
                     a.show_overlay(&ctx.queue, true);
                 }
@@ -1276,6 +1276,8 @@ fn map_shots(dir: &str, frames: usize) {
                     );
                     a.set_colors(&ctx.queue, Some(&c));
                     a.show_overlay(&ctx.queue, false);
+                    cloth.set_colors(&ctx.queue, Some(&vec![[236, 236, 234]; prep.setup.count]));
+                    cloth.set_ghost(true);
                 }
             }
             let img = renderer.capture(
@@ -1285,7 +1287,7 @@ fn map_shots(dir: &str, frames: usize) {
                 &Scene {
                     avatar: Some(&a),
                     prop: None,
-                    cloth: if hide { None } else { Some(&cloth) },
+                    cloth: Some(&cloth),
                     show_avatar: true,
                     trims: None,
                 },
@@ -1298,6 +1300,51 @@ fn map_shots(dir: &str, frames: usize) {
             .iter()
             .fold(shots[0].clone(), |acc, s| side_by_side(&acc, s));
         rows.push(row);
+        if name == "eng" {
+            // Dehnung als Fläche, Netz und Punkte, nah an Brust und Schulter
+            let near = OrbitCamera {
+                target: Vec3::new(0.08, 1.3, 0.0),
+                distance: 0.8,
+                yaw: 0.35,
+                pitch: 0.1,
+                ..OrbitCamera::default()
+            };
+            let settings = MapSettings {
+                kind: MapKind::Strain,
+                ..Default::default()
+            };
+            let c = cloth_colors(&prep.setup, &ev, Some(&fit), &settings).unwrap();
+            a.set_colors(&ctx.queue, None);
+            a.show_overlay(&ctx.queue, true);
+            cloth.set_ghost(false);
+            let mut styles = Vec::new();
+            for (style, label) in [(0u8, "flaeche"), (1, "netz"), (2, "punkte")] {
+                if style == 0 {
+                    cloth.set_colors(&ctx.queue, Some(&c));
+                    cloth.set_overlay(&ctx.queue, None);
+                } else {
+                    cloth.set_colors(&ctx.queue, Some(&vec![[236, 236, 234]; prep.setup.count]));
+                    cloth.set_overlay(&ctx.queue, Some((&c, style)));
+                }
+                let img = renderer.capture(
+                    &ctx,
+                    [520, 700],
+                    &near,
+                    &Scene {
+                        avatar: Some(&a),
+                        prop: None,
+                        cloth: Some(&cloth),
+                        show_avatar: true,
+                        trims: None,
+                    },
+                );
+                img.save(format!("{dir}/karten-eng-dehnung-{label}.png"))
+                    .unwrap();
+                styles.push(img);
+            }
+            let row = side_by_side(&side_by_side(&styles[0], &styles[1]), &styles[2]);
+            row.save(format!("{dir}/karten-darstellung.png")).unwrap();
+        }
     }
     let mut grid = RgbaImage::from_pixel(
         rows[0].width(),
