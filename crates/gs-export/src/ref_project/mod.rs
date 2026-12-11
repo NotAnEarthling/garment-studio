@@ -19,8 +19,8 @@ pub mod zip;
 
 use gs_model::geometry::signed_area;
 use gs_model::{
-    Fabric, OutlinePoint, Piece, PieceState, Placement, PlacementSlot, Project, Seam,
-    SeamDirection, SeamSide,
+    Fabric, InternalShape, OutlinePoint, Piece, PieceState, Placement, PlacementSlot, Project,
+    Seam, SeamDirection, SeamSide,
 };
 use tree::Node;
 
@@ -41,6 +41,20 @@ pub struct RefLine {
     pub end: usize,
     /// Kurvenpunkte (Koordinaten des Teils); leer = gerade.
     pub controls: Vec<[f64; 2]>,
+    /// Netzpunkte entlang der Linie (Koordinaten des Teils, von `start` nach
+    /// `end`), falls die Datei ein Netz enthält. Für Kurven die genaueste
+    /// Quelle, weil sie zeigen, wie das Referenzprogramm die Kurve zeichnet.
+    pub mesh_points: Vec<[f64; 2]>,
+}
+
+/// Innenform eines Teils (z. B. Abnäher als Raute), in Teilkoordinaten.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RefInnerShape {
+    pub name: String,
+    pub points: Vec<[f64; 2]>,
+    pub lines: Vec<RefLine>,
+    /// Wird aus dem Stoff ausgeschnitten.
+    pub hole: bool,
 }
 
 /// Ein Schnittteil, wie es in der Datei steht.
@@ -50,6 +64,8 @@ pub struct RefPiece {
     /// Konturpunkte in Teilkoordinaten (mm, y nach oben).
     pub points: Vec<[f64; 2]>,
     pub lines: Vec<RefLine>,
+    /// Innenformen (Abnäher, Löcher).
+    pub inner: Vec<RefInnerShape>,
     /// Lage auf dem 2D-Blatt als 3×3-Matrix (spaltenweise, Verschiebung in 6/7).
     pub transform: [f64; 9],
     /// Fadenlauf in Grad gegenüber der Senkrechten.
@@ -83,6 +99,9 @@ pub struct RefSeamSide {
     pub ratio_start: f64,
     /// Anteil auf der letzten Linie, an dem die Seite endet.
     pub ratio_end: f64,
+    /// Liegt die Seite auf einer Innenform (Index in [`RefPiece::inner`])
+    /// statt auf der Kontur?
+    pub shape: Option<usize>,
 }
 
 /// Naht: beide Seiten werden gleichlaufend Punkt für Punkt verbunden.
@@ -162,7 +181,93 @@ fn read_line(l: &Node) -> Option<RefLine> {
         start: l.get("uiStartPointIndex")?.as_u32()? as usize,
         end: l.get("uiEndPointIndex")?.as_u32()? as usize,
         controls,
+        mesh_points: vec![],
     })
+}
+
+/// Punkte und Linien einer Form (`mapShape2D` eines Teils oder einer Innenform).
+fn read_contour(shape: &Node) -> (Vec<[f64; 2]>, Vec<RefLine>) {
+    let points = shape
+        .get("listPoint")
+        .map(|l| {
+            l.items()
+                .iter()
+                .filter_map(|q| q.get("v2Position")?.as_vec2())
+                .map(|v| [f64::from(v[0]), f64::from(v[1])])
+                .collect()
+        })
+        .unwrap_or_default();
+    let lines = shape
+        .get("listLine")
+        .map(|l| l.items().iter().filter_map(read_line).collect())
+        .unwrap_or_default();
+    (points, lines)
+}
+
+fn contour_ok(points: &[[f64; 2]], lines: &[RefLine]) -> bool {
+    points.len() >= 3 && lines.len() >= 3 && lines.iter().all(|l| l.start.max(l.end) < points.len())
+}
+
+fn mat(n: Option<&Node>) -> [f64; 9] {
+    n.and_then(Node::as_mat3)
+        .map(|m| m.map(f64::from))
+        .unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])
+}
+
+/// Blattkoordinaten → Teilkoordinaten (Umkehrung der Blattlage).
+fn to_local(t: &[f64; 9], q: [f64; 2]) -> [f64; 2] {
+    let (a, b, c, d) = (t[0], t[3], t[1], t[4]);
+    let det = a * d - b * c;
+    let (x, y) = (q[0] - t[6], q[1] - t[7]);
+    if det.abs() < 1e-12 {
+        return [x, y];
+    }
+    [(d * x - b * y) / det, (a * y - c * x) / det]
+}
+
+/// Netzpunkte entlang jeder Konturlinie aus `listMeshPoint` und der Ruhelage.
+fn attach_mesh_points(
+    shape: &Node,
+    lines: &mut [RefLine],
+    points: &[[f64; 2]],
+    rest: &[[f32; 2]],
+    t: &[f64; 9],
+) {
+    let Some(list) = shape.get("listLine") else {
+        return;
+    };
+    let src: Vec<&Node> = list.items().iter().collect();
+    if src.len() != lines.len() {
+        return;
+    }
+    for (l, n) in lines.iter_mut().zip(src) {
+        let idx: Vec<usize> = n
+            .get("listMeshPoint")
+            .map(|m| {
+                m.items()
+                    .iter()
+                    .filter_map(|q| q.get("uiMeshPointIndex")?.as_u32())
+                    .map(|i| i as usize)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if idx.len() < 3 || idx.iter().any(|&i| i >= rest.len()) {
+            continue;
+        }
+        let mut pts: Vec<[f64; 2]> = idx
+            .iter()
+            .map(|&i| to_local(t, [f64::from(rest[i][0]), f64::from(rest[i][1])]))
+            .collect();
+        let d = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        let (s, e) = (points[l.start], points[l.end]);
+        if d(pts[0], e) + d(pts[pts.len() - 1], s) < d(pts[0], s) + d(pts[pts.len() - 1], e) {
+            pts.reverse();
+        }
+        // nur verwenden, wenn das Netz wirklich auf der Linie anfängt und endet
+        if d(pts[0], s) < 0.5 && d(pts[pts.len() - 1], e) < 0.5 {
+            l.mesh_points = pts;
+        }
+    }
 }
 
 fn read_mesh(p: &Node) -> Option<RefMesh> {
@@ -194,32 +299,55 @@ fn read_piece(p: &Node, k: usize, notes: &mut Vec<String>) -> Option<RefPiece> {
         notes.push(format!("{name}: keine Kontur"));
         return None;
     };
-    let points: Vec<[f64; 2]> = shape
-        .get("listPoint")
-        .map(|l| {
-            l.items()
-                .iter()
-                .filter_map(|q| q.get("v2Position")?.as_vec2())
-                .map(|v| [f64::from(v[0]), f64::from(v[1])])
-                .collect()
-        })
-        .unwrap_or_default();
-    let lines: Vec<RefLine> = shape
-        .get("listLine")
-        .map(|l| l.items().iter().filter_map(read_line).collect())
-        .unwrap_or_default();
-    if points.len() < 3
-        || lines.len() < 3
-        || lines.iter().any(|l| l.start.max(l.end) >= points.len())
-    {
+    let (points, mut lines) = read_contour(shape);
+    if !contour_ok(&points, &lines) {
         notes.push(format!("{name}: Kontur unvollständig, übergangen"));
         return None;
     }
-    let transform = shape
-        .path(&["mapTransformer2D", "m3Matrix"])
-        .and_then(Node::as_mat3)
-        .map(|m| m.map(f64::from))
-        .unwrap_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+    let transform = mat(shape.path(&["mapTransformer2D", "m3Matrix"]));
+    let mesh = read_mesh(p);
+    if let Some(m) = &mesh {
+        attach_mesh_points(shape, &mut lines, &points, &m.rest, &transform);
+    }
+    let mut inner = Vec::new();
+    for (j, s) in p
+        .get("listInnerShape")
+        .map(Node::items)
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+    {
+        let (pts, ls) = read_contour(s);
+        if !contour_ok(&pts, &ls) {
+            notes.push(format!(
+                "{name}: Innenform {} unvollständig, übergangen",
+                j + 1
+            ));
+            continue;
+        }
+        // Innenformen liegen mit eigener Verschiebung im Teil
+        let it = mat(s.path(&["mapTransformer2D", "m3Matrix"]));
+        let place = |v: [f64; 2]| {
+            [
+                it[0] * v[0] + it[3] * v[1] + it[6],
+                it[1] * v[0] + it[4] * v[1] + it[7],
+            ]
+        };
+        inner.push(RefInnerShape {
+            name: s
+                .text("qsInnerShapeName")
+                .unwrap_or_else(|| format!("Innenform {}", j + 1)),
+            points: pts.into_iter().map(place).collect(),
+            lines: ls
+                .into_iter()
+                .map(|l| RefLine {
+                    controls: l.controls.iter().copied().map(place).collect(),
+                    ..l
+                })
+                .collect(),
+            hole: s.get("bHole").and_then(Node::as_bool).unwrap_or(false),
+        });
+    }
     let fs = p.get("mapFabricShape2D");
     let grain = fs
         .and_then(|s| s.get("listGrainLineInfo"))
@@ -239,12 +367,13 @@ fn read_piece(p: &Node, k: usize, notes: &mut Vec<String>) -> Option<RefPiece> {
         name,
         points,
         lines,
+        inner,
         transform,
         grain,
         fabric,
         layer,
         is_draped: p.get("bDraped").and_then(Node::as_bool).unwrap_or(false),
-        mesh: read_mesh(p),
+        mesh,
     })
 }
 
@@ -256,6 +385,11 @@ fn read_side(n: &Node) -> Option<RefSeamSide> {
         forward: n.get("bDirection")?.as_bool()?,
         ratio_start: f(n.get("fRatioStart"))?,
         ratio_end: f(n.get("fRatioEnd"))?,
+        // Tiefe 1 = Kontur, 2 = Innenform `uiShapeIndex`
+        shape: match n.get("uiDepth").and_then(Node::as_u32) {
+            Some(2) => Some(n.get("uiShapeIndex").and_then(Node::as_u32).unwrap_or(0) as usize),
+            _ => None,
+        },
     })
 }
 
@@ -340,31 +474,75 @@ struct Dense {
     anchors: Vec<(Anchor, usize)>,
 }
 
-/// Kubische Kontrollpunkte einer Linie aus ihren Kurvenpunkten: ein
-/// Kurvenpunkt gilt als quadratische, zwei als kubische Bézierkurve; bei mehr
-/// zählen der erste und der letzte.
+/// Kubische Kontrollpunkte einer Linie aus ihren Kurvenpunkten. Zwei
+/// Kurvenpunkte sind die Griffe einer kubischen Bézierkurve (an eigener Datei
+/// bestätigt). Ein Kurvenpunkt liegt auf der Kurve; ohne Netz wird dafür eine
+/// quadratische Kurve durch den Punkt genommen (Näherung). Bei mehr zählen der
+/// erste und der letzte.
 fn line_curve(p0: [f64; 2], p1: [f64; 2], c: &[[f64; 2]]) -> Option<[[f64; 2]; 4]> {
     let lerp =
         |a: [f64; 2], b: [f64; 2], t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
     match c {
         [] => None,
-        [q] => Some([p0, lerp(p0, *q, 2.0 / 3.0), lerp(p1, *q, 2.0 / 3.0), p1]),
+        [q] => {
+            // quadratischer Kontrollpunkt, damit die Kurve bei t = 1/2 durch q läuft
+            let k = [
+                2.0 * q[0] - (p0[0] + p1[0]) / 2.0,
+                2.0 * q[1] - (p0[1] + p1[1]) / 2.0,
+            ];
+            Some([p0, lerp(p0, k, 2.0 / 3.0), lerp(p1, k, 2.0 / 3.0), p1])
+        }
         [q0, .., q1] => Some([p0, *q0, *q1, p1]),
     }
 }
 
-/// Punkte einer Linie (ohne Endpunkt) und Lage der gewünschten Anteile darin.
-fn sample_line(pc: &RefPiece, k: usize, ratios: &[f64]) -> (Vec<[f64; 2]>, Vec<usize>) {
-    let l = &pc.lines[k];
-    let (p0, p1) = (pc.points[l.start], pc.points[l.end]);
-    let curve = line_curve(p0, p1, &l.controls);
-    let at = |t: f64| match &curve {
-        Some(c) => gs_model::geometry::bezier(c, t),
-        None => [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t],
+/// Eine geschlossene Form aus Punkten und Linien (Kontur oder Innenform).
+struct Contour<'a> {
+    name: &'a str,
+    points: &'a [[f64; 2]],
+    lines: &'a [RefLine],
+}
+
+/// Punkt bei Bogenlängenanteil `t` einer Polylinie (`cum`: kumulierte Längen).
+fn along(poly: &[[f64; 2]], cum: &[f64], t: f64) -> [f64; 2] {
+    let s = t * cum[cum.len() - 1];
+    let k = cum.partition_point(|&c| c < s).clamp(1, poly.len() - 1);
+    let span = cum[k] - cum[k - 1];
+    let u = if span > 1e-12 {
+        (s - cum[k - 1]) / span
+    } else {
+        0.0
     };
-    // Kurven fein abtasten, gerade Linien nur an den Enden
-    let steps = if curve.is_some() { 24 } else { 1 };
-    let mut ts: Vec<f64> = (0..steps).map(|i| i as f64 / steps as f64).collect();
+    let (a, b) = (poly[k - 1], poly[k]);
+    [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]
+}
+
+/// Punkte einer Linie (ohne Endpunkt) und Lage der gewünschten Anteile darin.
+fn sample_line(c: &Contour, k: usize, ratios: &[f64]) -> (Vec<[f64; 2]>, Vec<usize>) {
+    let l = &c.lines[k];
+    let (p0, p1) = (c.points[l.start], c.points[l.end]);
+    let curve = line_curve(p0, p1, &l.controls);
+    // Kurven: Netzpunkte der Datei, sonst Bézierkurve; gerade Linien nur die Enden
+    let mesh = (!l.controls.is_empty() && l.mesh_points.len() >= 3).then(|| {
+        let mut cum = vec![0.0];
+        for w in l.mesh_points.windows(2) {
+            cum.push(cum[cum.len() - 1] + (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]));
+        }
+        cum
+    });
+    let at = |t: f64| match (&mesh, &curve) {
+        (Some(cum), _) => along(&l.mesh_points, cum, t),
+        (None, Some(c)) => gs_model::geometry::bezier(c, t),
+        (None, None) => [p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t],
+    };
+    let mut ts: Vec<f64> = match (&mesh, &curve) {
+        (Some(cum), _) => {
+            let total = cum[cum.len() - 1].max(1e-12);
+            cum[..cum.len() - 1].iter().map(|c| c / total).collect()
+        }
+        (None, Some(_)) => (0..24).map(|i| i as f64 / 24.0).collect(),
+        (None, None) => vec![0.0],
+    };
     ts.extend(
         ratios
             .iter()
@@ -377,14 +555,18 @@ fn sample_line(pc: &RefPiece, k: usize, ratios: &[f64]) -> (Vec<[f64; 2]>, Vec<u
         .iter()
         .map(|r| ts.iter().position(|t| (t - r).abs() < 1e-6).unwrap_or(0))
         .collect();
-    (ts.into_iter().map(at).collect(), idx)
+    let mut pts: Vec<[f64; 2]> = ts.into_iter().map(at).collect();
+    if let Some(first) = pts.first_mut() {
+        *first = p0; // Anfang exakt auf dem Konturpunkt
+    }
+    (pts, idx)
 }
 
-fn densify(pc: &RefPiece, anchors: &[Anchor]) -> Result<Dense, String> {
-    let n = pc.lines.len();
-    for (k, l) in pc.lines.iter().enumerate() {
-        if pc.lines[(k + 1) % n].start != l.end {
-            return Err(format!("{}: Kontur nicht geschlossen", pc.name));
+fn densify(c: &Contour, anchors: &[Anchor]) -> Result<Dense, String> {
+    let n = c.lines.len();
+    for (k, l) in c.lines.iter().enumerate() {
+        if c.lines[(k + 1) % n].start != l.end {
+            return Err(format!("{}: Kontur nicht geschlossen", c.name));
         }
     }
     let mut poly = Vec::new();
@@ -396,7 +578,7 @@ fn densify(pc: &RefPiece, anchors: &[Anchor]) -> Result<Dense, String> {
             .filter(|a| a.0 == k && a.1 < 1.0 - 1e-6)
             .map(|a| a.1)
             .collect();
-        let (pts, idx) = sample_line(pc, k, &ratios);
+        let (pts, idx) = sample_line(c, k, &ratios);
         line_start.push(poly.len());
         for (r, i) in ratios.iter().zip(idx) {
             inner.push(((k, *r), poly.len() + i));
@@ -430,26 +612,63 @@ struct Outline {
     reversed: bool,
 }
 
-fn build_outline(pc: &RefPiece, anchors: &[Anchor]) -> Result<Outline, String> {
-    let d = densify(pc, anchors)?;
+/// Punkte der Datei, an denen die Kontur sichtbar abknickt. Die Anpassung
+/// glättet sonst flache Ecken (unter 30°) zwischen langen geraden Linien;
+/// dichte Polylinien (DXF-Import im Referenzprogramm, Linien um 10 mm) bleiben
+/// davon unberührt und werden weiter als Kurve angepasst.
+fn file_corners(c: &Contour) -> Vec<[f64; 2]> {
+    let n = c.lines.len();
+    let sub = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    let len = |v: [f64; 2]| v[0].hypot(v[1]);
+    (0..n)
+        .filter_map(|k| {
+            let prev = &c.lines[(k + n - 1) % n];
+            let next = &c.lines[k];
+            let p = c.points[next.start];
+            let from = prev
+                .controls
+                .last()
+                .copied()
+                .unwrap_or(c.points[prev.start]);
+            let to = next.controls.first().copied().unwrap_or(c.points[next.end]);
+            let (a, b) = (sub(p, from), sub(to, p));
+            let short = |l: &RefLine| len(sub(c.points[l.end], c.points[l.start])) < 20.0;
+            if short(prev) || short(next) || len(a) < 1e-9 || len(b) < 1e-9 {
+                return None;
+            }
+            let cos = (a[0] * b[0] + a[1] * b[1]) / (len(a) * len(b));
+            (cos.clamp(-1.0, 1.0).acos().to_degrees() > 10.0).then_some(p)
+        })
+        .collect()
+}
+
+fn build_outline(c: &Contour, anchors: &[Anchor]) -> Result<Outline, String> {
+    let d = densify(c, anchors)?;
     let n = d.poly.len();
     let reversed = signed_area(&d.poly) < 0.0;
     // gegen den Uhrzeigersinn, Punkt 0 bleibt Punkt 0
     let map = |i: usize| if reversed { (n - i) % n } else { i };
     let poly: Vec<[f64; 2]> = (0..n).map(|j| d.poly[map(j)]).collect();
-    let marks: Vec<[f64; 2]> = d.anchors.iter().map(|a| d.poly[a.1]).collect();
+    // Nahtenden und echte Ecken der Datei bleiben Ecken
+    let marks: Vec<[f64; 2]> = d
+        .anchors
+        .iter()
+        .map(|a| d.poly[a.1])
+        .chain(file_corners(c))
+        .collect();
     let (points, support) = crate::pattern_import::fit_outline(&poly, &marks);
-    let anchors =
-        d.anchors
-            .iter()
-            .map(|&(a, i)| {
-                let j = map(i);
-                let k = support.iter().position(|&s| s == j).ok_or_else(|| {
-                    format!("{}: Nahtende geht beim Verdichten verloren", pc.name)
-                })?;
-                Ok((a, k))
-            })
-            .collect::<Result<_, String>>()?;
+    let anchors = d
+        .anchors
+        .iter()
+        .map(|&(a, i)| {
+            let j = map(i);
+            let k = support
+                .iter()
+                .position(|&s| s == j)
+                .ok_or_else(|| format!("{}: Nahtende geht beim Verdichten verloren", c.name))?;
+            Ok((a, k))
+        })
+        .collect::<Result<_, String>>()?;
     Ok(Outline {
         points,
         anchors,
@@ -587,10 +806,15 @@ pub fn import_ref_project(file: &RefFile, base_fabric: &Fabric) -> RefImport {
             .seams
             .iter()
             .flat_map(|s| [&s.a, &s.b])
-            .filter(|s| s.piece == k)
+            .filter(|s| s.piece == k && s.shape.is_none())
             .flat_map(side_anchors)
             .collect();
-        let mut o = match build_outline(pc, &anchors) {
+        let contour = Contour {
+            name: &pc.name,
+            points: &pc.points,
+            lines: &pc.lines,
+        };
+        let mut o = match build_outline(&contour, &anchors) {
             Ok(o) => o,
             Err(e) => {
                 notes.push(e);
@@ -623,6 +847,52 @@ pub fn import_ref_project(file: &RefFile, base_fabric: &Fabric) -> RefImport {
             p.x = round(p.x - origin[0], 0.001);
             p.y = round(p.y - origin[1], 0.001);
         }
+        // Innenformen: gleiche Drehung und Verschiebung wie die Kontur
+        let mut internal_shapes = Vec::new();
+        for (j, sh) in pc.inner.iter().enumerate() {
+            let sewn = file.seams.iter().any(|s| {
+                [&s.a, &s.b]
+                    .iter()
+                    .any(|x| x.piece == k && x.shape == Some(j))
+            });
+            let c = Contour {
+                name: &sh.name,
+                points: &sh.points,
+                lines: &sh.lines,
+            };
+            let mut so = match build_outline(&c, &[]) {
+                Ok(so) => so.points,
+                Err(e) => {
+                    notes.push(e);
+                    continue;
+                }
+            };
+            for p in &mut so {
+                let q = if rotated {
+                    apply([p.x, p.y])
+                } else {
+                    [p.x, p.y]
+                };
+                p.x = round(q[0] - origin[0], 0.001);
+                p.y = round(q[1] - origin[1], 0.001);
+                if rotated {
+                    p.handle_in = p.handle_in.map(apply);
+                    p.handle_out = p.handle_out.map(apply);
+                }
+            }
+            if sewn {
+                notes.push(format!(
+                    "{}: Abnäher im Teil (Naht an einer Innenform) wird noch nicht genäht, nur als Innenform übernommen",
+                    pc.name
+                ));
+            }
+            internal_shapes.push(InternalShape {
+                id: format!("{id}-f{}", j + 1),
+                outline: so,
+                // Ein vernähter Abnäher bliebe ohne Naht ein offenes Loch
+                hole: sh.hole && !sewn,
+            });
+        }
         let h = max_y - min_y;
         let fabric_id = fabrics
             .get(pc.fabric)
@@ -651,7 +921,7 @@ pub fn import_ref_project(file: &RefFile, base_fabric: &Fabric) -> RefImport {
                 round(t[7] + origin[1], 0.001),
             ]),
             internal_lines: vec![],
-            internal_shapes: vec![],
+            internal_shapes,
             state: PieceState::Active,
             seam_allowance: 0.0,
             elastics: vec![],
@@ -662,6 +932,9 @@ pub fn import_ref_project(file: &RefFile, base_fabric: &Fabric) -> RefImport {
     }
     let mut seams = Vec::new();
     for (k, s) in file.seams.iter().enumerate() {
+        if s.a.shape.is_some() || s.b.shape.is_some() {
+            continue; // Naht an Innenform: oben vermerkt
+        }
         let (Some(Some((ia, oa))), Some(Some((ib, ob)))) =
             (outlines.get(s.a.piece), outlines.get(s.b.piece))
         else {
@@ -681,12 +954,14 @@ pub fn import_ref_project(file: &RefFile, base_fabric: &Fabric) -> RefImport {
             direction: SeamDirection::Same,
         });
     }
-    if file
-        .pieces
-        .iter()
-        .any(|p| p.lines.iter().any(|l| !l.controls.is_empty()))
-    {
-        notes.push("Kurvenlinien als Bézierkurven übernommen (bisher ungeprüft)".into());
+    let approx = file.pieces.iter().any(|p| {
+        p.lines
+            .iter()
+            .chain(p.inner.iter().flat_map(|i| &i.lines))
+            .any(|l| l.controls.len() == 1 && l.mesh_points.is_empty())
+    });
+    if approx {
+        notes.push("Kurve mit einem Kurvenpunkt ohne Netz in der Datei: genähert".into());
     }
     RefImport {
         pieces,
