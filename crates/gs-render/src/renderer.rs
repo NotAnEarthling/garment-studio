@@ -1149,7 +1149,11 @@ impl Renderer {
         let light = (Vec3::new(0.45, 0.9, 0.65) + (eye - cam.target).normalize() * 0.4).normalize();
         // Schattenkarte: Parallellicht, ausgerichtet auf die Figur (steht im Ursprung)
         let center = Vec3::new(cam.target.x, 0.9, cam.target.z);
-        let up = if light.y.abs() > 0.95 { Vec3::Z } else { Vec3::Y };
+        let up = if light.y.abs() > 0.95 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
         let light_view = crate::camera::look_at_rh(center + light * 4.0, center, up);
         let r = SHADOW_RADIUS;
         let light_proj = crate::camera::orthographic_rh(-r, r, -r, r, 0.5, 8.0);
