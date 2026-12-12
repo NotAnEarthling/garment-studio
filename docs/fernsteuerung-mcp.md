@@ -78,6 +78,7 @@ stdin/stdout (eine JSON-RPC-Nachricht je Zeile). Unterstützt sind die Protokoll
 | `simulieren` | feste Anzahl Bilder oder bis der Stoff ruht; Rechenweg GPU oder CPU |
 | `simulation_zuruecksetzen` | Stoff neu anlegen |
 | `kennzahlen` | Nahtabstand, Dehnung, Punkte in der Figur, Abstand zur Figur |
+| `karte` | Auswertungskarte Dehnung, Spannung, Passform oder Druck: Zahlen gesamt und je Teil, dazu ein eingefärbtes Bild |
 | `bild` | PNG der 3D-Ansicht (benannte Ansicht oder eigene Kamera), optional als Datei |
 | `exportieren` | Projekt, GLB, OBJ, FBX, USDA, DXF, DXF-AAMA, PLT, PDF (A4/Plotter), SVG |
 | `app_verbinden`, `app_trennen` | zwischen offener App und Studio ohne Fenster wechseln |

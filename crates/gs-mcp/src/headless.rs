@@ -53,11 +53,19 @@ impl Sim {
     }
 }
 
+/// Eine GPU für alle Studios eines Prozesses: Mehrere wgpu-Instanzen nebeneinander
+/// vertragen nicht alle Treiber (Software-Vulkan stürzte in parallelen Tests ab).
+fn shared_gpu() -> Result<GpuContext, String> {
+    static GPU: std::sync::OnceLock<Result<GpuContext, String>> = std::sync::OnceLock::new();
+    GPU.get_or_init(GpuContext::new_headless).clone()
+}
+
 pub struct Studio {
     history: History,
     path: Option<PathBuf>,
     gpu: Option<GpuContext>,
     gpu_error: Option<String>,
+    /// erst beim ersten Bild angelegt
     renderer: Option<Renderer>,
     use_gpu: bool,
     human: Option<Human>,
@@ -74,11 +82,15 @@ impl Studio {
     /// T-Shirt mit Größensatz auf der Frau Gr. 38, wie beim Start der App. `gpu`: wenn
     /// möglich auf der GPU rechnen (sonst CPU, bitgleich wiederholbar).
     pub fn new(gpu: bool) -> Self {
-        let (ctx, gpu_error) = match GpuContext::new_headless() {
-            Ok(c) => (Some(c), None),
-            Err(e) => (None, Some(e)),
+        // Auf der CPU braucht es die GPU erst für Bilder
+        let (ctx, gpu_error) = if gpu {
+            match shared_gpu() {
+                Ok(c) => (Some(c), None),
+                Err(e) => (None, Some(e)),
+            }
+        } else {
+            (None, None)
         };
-        let renderer = ctx.as_ref().map(|c| Renderer::new(&c.device));
         let params = HumanParams::default();
         let human = build_human(&params);
         let avatar = human.avatar.clone();
@@ -89,7 +101,7 @@ impl Studio {
             use_gpu: gpu && ctx.is_some(),
             gpu: ctx,
             gpu_error,
-            renderer,
+            renderer: None,
             human: Some(human),
             with_prop: true,
             avatar,
@@ -107,6 +119,17 @@ impl Studio {
             (None, Some(e)) => format!("keine GPU: {e}"),
             (None, None) => "keine GPU".into(),
         }
+    }
+
+    /// GPU bei Bedarf holen (einmal versucht, Fehler bleibt gemerkt).
+    fn ensure_gpu(&mut self) -> bool {
+        if self.gpu.is_none() && self.gpu_error.is_none() {
+            match shared_gpu() {
+                Ok(c) => self.gpu = Some(c),
+                Err(e) => self.gpu_error = Some(e),
+            }
+        }
+        self.gpu.is_some()
     }
 
     fn sim_project(&self) -> Project {
@@ -343,7 +366,7 @@ impl Host for Studio {
     }
 
     fn set_backend(&mut self, gpu: bool) -> Result<String, String> {
-        if gpu && self.gpu.is_none() {
+        if gpu && !self.ensure_gpu() {
             return Err(format!("GPU nicht verfügbar ({})", self.adapter()));
         }
         if gpu != self.use_gpu {
@@ -423,6 +446,13 @@ impl Host for Studio {
         if self.sim.is_none() {
             self.sync()?;
         }
+        if !self.ensure_gpu() {
+            return Err(format!("Bilder brauchen eine GPU ({})", self.adapter()));
+        }
+        if self.renderer.is_none() {
+            let device = &self.gpu.as_ref().expect("eben geholt").device;
+            self.renderer = Some(Renderer::new(device));
+        }
         let (Some(ctx), Some(renderer)) = (&self.gpu, &self.renderer) else {
             return Err(format!("Bilder brauchen eine GPU ({})", self.adapter()));
         };
@@ -451,6 +481,20 @@ impl Host for Studio {
             &build_trim_mesh(&sim.project, mesh),
         );
         let avatar = AvatarGpu::new(&ctx.device, &self.avatar);
+        if let Some(paint) = &view.paint {
+            cloth.set_colors(&ctx.queue, paint.cloth.as_deref());
+            cloth.set_ghost(paint.ghost);
+            if let Some((p, max)) = &paint.body_pressure {
+                let c = gs_sim::maps::body_pressure_colors(
+                    avatar.base_colors(),
+                    self.avatar.overlay.as_deref(),
+                    p,
+                    *max,
+                );
+                avatar.set_colors(&ctx.queue, Some(&c));
+                avatar.show_overlay(&ctx.queue, false);
+            }
+        }
         let prop = self
             .prop
             .as_ref()
@@ -463,7 +507,7 @@ impl Host for Studio {
                 avatar: Some(&avatar),
                 prop: prop.as_ref(),
                 cloth: Some(&cloth),
-                trims: Some(&trims),
+                trims: (!view.paint.as_ref().is_some_and(|p| p.ghost)).then_some(&trims),
                 show_avatar: view.show_avatar,
             },
         ))

@@ -15,10 +15,11 @@ pub mod bridge;
 pub mod files;
 pub mod headless;
 mod host;
+pub mod maps;
 pub mod rpc;
 pub mod tools;
 
-pub use host::{FigureInfo, Host, SimSnapshot, View, rest_motion};
+pub use host::{FigureInfo, Host, MapPaint, SimSnapshot, View, rest_motion};
 
 /// Name und Version, wie sie Clients angezeigt werden.
 pub const SERVER_NAME: &str = "garment-studio";

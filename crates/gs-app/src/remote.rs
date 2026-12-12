@@ -176,7 +176,30 @@ impl Host for GarmentApp {
         let Some(sim) = self.sim.as_ref() else {
             return Err(self.status.clone());
         };
-        Ok(self.renderer.capture(
+        let q = &self.ctx.queue;
+        if let Some(paint) = &view.paint {
+            sim.cloth.set_colors(q, paint.cloth.as_deref());
+            sim.cloth.set_overlay(q, None);
+            sim.cloth.set_ghost(paint.ghost);
+            match &paint.body_pressure {
+                Some((p, max)) => {
+                    let c = gs_sim::maps::body_pressure_colors(
+                        self.avatar_gpu.base_colors(),
+                        self.avatar.overlay.as_deref(),
+                        p,
+                        *max,
+                    );
+                    self.avatar_gpu.set_colors(q, Some(&c));
+                    self.avatar_gpu.show_overlay(q, false);
+                }
+                None => {
+                    self.avatar_gpu.set_colors(q, None);
+                    self.avatar_gpu.show_overlay(q, true);
+                }
+            }
+        }
+        let ghost = view.paint.as_ref().is_some_and(|p| p.ghost);
+        let img = self.renderer.capture(
             &self.ctx,
             view.size,
             &view.camera,
@@ -184,9 +207,19 @@ impl Host for GarmentApp {
                 avatar: Some(&self.avatar_gpu),
                 prop: self.prop_gpu.as_ref(),
                 cloth: Some(&sim.cloth),
-                trims: Some(&sim.trims),
+                trims: (!ghost).then_some(&sim.trims),
                 show_avatar: view.show_avatar,
             },
-        ))
+        );
+        if view.paint.is_some() {
+            // eigene Darstellung wiederherstellen; eine im Fenster gewählte Karte setzt
+            // ihre Farben beim nächsten Bild neu
+            sim.cloth.set_colors(q, None);
+            sim.cloth.set_ghost(false);
+            self.avatar_gpu.set_colors(q, None);
+            self.avatar_gpu.show_overlay(q, true);
+            self.maps.invalidate();
+        }
+        Ok(img)
     }
 }

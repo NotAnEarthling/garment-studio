@@ -15,6 +15,20 @@ pub struct View {
     pub camera: OrbitCamera,
     pub size: [u32; 2],
     pub show_avatar: bool,
+    /// Farben einer Auswertungskarte statt der Teilefarben
+    pub paint: Option<MapPaint>,
+}
+
+/// Farben einer Auswertungskarte für ein Bild.
+#[derive(Clone, Debug, Default)]
+pub struct MapPaint {
+    /// Farbe je Stoffpunkt (Dehnung, Spannung, Passform)
+    pub cloth: Option<Vec<[u8; 3]>>,
+    /// Druck je Figurpunkt (kPa) und oberes Ende der Skala; der Host färbt die Figur
+    /// damit ein (`gs_sim::maps::body_pressure_colors`)
+    pub body_pressure: Option<(Vec<f32>, f32)>,
+    /// Stoff durchscheinend zeigen (Druck)
+    pub ghost: bool,
 }
 
 /// Die aktuelle Figur.

@@ -203,8 +203,49 @@ fn figur_und_bild() {
         eprintln!("ohne GPU kein Bild: {r}");
         return;
     }
-    assert_eq!(r["content"][0]["type"], "image");
-    assert_eq!(r["content"][0]["mimeType"], "image/png");
-    let data = r["content"][0]["data"].as_str().unwrap();
-    assert!(data.starts_with("iVBORw0KGgo"), "PNG-Kennung");
+    assert_png(&r);
+}
+
+/// Die Antwort enthält ein PNG.
+fn assert_png(r: &Value) {
+    let img = r["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["type"] == "image")
+        .expect("Bild in der Antwort");
+    assert_eq!(img["mimeType"], "image/png");
+    assert!(
+        img["data"].as_str().unwrap().starts_with("iVBORw0KGgo"),
+        "PNG-Kennung"
+    );
+}
+
+#[test]
+fn auswertungskarten() {
+    let mut c = Client::new();
+    c.ok("projekt_neu", json!({"vorlage": "rock"}));
+    c.ok("simulieren", json!({"bilder": 60}));
+    for art in ["dehnung", "spannung", "passform", "druck"] {
+        let k = c.json("karte", json!({"art": art, "bild": false}));
+        assert_eq!(k["karte"], art);
+        assert!(k["gesamt"].is_object(), "{k}");
+        assert!(!k["teile"].as_array().unwrap().is_empty(), "{art}: {k}");
+    }
+    let k = c.json(
+        "karte",
+        json!({"art": "dehnung", "bild": false, "richtungen": ["kette"], "skala_max": 10}),
+    );
+    assert!(k["gesamt"]["max_prozent"].as_f64().unwrap() < 100.0, "{k}");
+    assert_eq!(c.call("karte", json!({"art": "farbe"}))["isError"], true);
+    // mit Bild (braucht eine GPU, in der CI Software-Vulkan)
+    let r = c.call(
+        "karte",
+        json!({"art": "druck", "ansicht": "vorn", "breite": 128, "hoehe": 160}),
+    );
+    if r["isError"] == true {
+        eprintln!("ohne GPU kein Bild: {r}");
+        return;
+    }
+    assert_png(&r);
 }

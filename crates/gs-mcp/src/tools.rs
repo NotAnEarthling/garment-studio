@@ -284,6 +284,28 @@ pub fn list() -> Vec<Value> {
             &[],
         ),
         tool(
+            "karte",
+            "Auswertungskarte des simulierten Stoffs: dehnung (gegenüber der Ruhelänge, je \
+             Fadenrichtung), spannung (kPa), passform (eng / nicht tragbar aus Druck und \
+             Spannung an der Figur) oder druck (kPa auf die Figur). Liefert Zahlen gesamt und \
+             je Teil und, wenn gewünscht, ein eingefärbtes Bild.",
+            json!({
+                "art": {"type": "string", "enum": ["dehnung", "spannung", "passform", "druck"]},
+                "bild": {"type": "boolean", "default": true},
+                "ansicht": {"type": "string", "enum": VIEWS, "default": "schraeg"},
+                "breite": {"type": "integer", "minimum": 64, "maximum": 4096, "default": 800},
+                "hoehe": {"type": "integer", "minimum": 64, "maximum": 4096, "default": 1000},
+                "richtungen": {"type": "array",
+                    "items": {"type": "string", "enum": ["kette", "schuss", "schraeg_rechts", "schraeg_links"]},
+                    "description": "Dehnung: nur diese Fadenrichtungen (Vorgabe alle)"},
+                "skala_max": {"type": "number",
+                    "description": "oberes Ende der Farbskala: Dehnung in % (Vorgabe 20), Spannung in kPa (100), Druck in kPa (5)"},
+                "stufen": {"type": "boolean", "default": false, "description": "Farben in Stufen statt fließend"},
+                "pfad": {"type": "string", "description": "Bild zusätzlich als PNG speichern"},
+            }),
+            &["art"],
+        ),
+        tool(
             "exportieren",
             "Schreibt eine Datei: projekt (.garment.json), simulierte Kleidung als glb (mit \
              Skin-Gewichten der Figur), obj (+ .mtl), fbx (binär), usda, oder den Schnitt als \
@@ -369,6 +391,7 @@ pub fn call(host: &mut dyn Host, name: &str, args: &Value) -> ToolResult {
         }
         "kennzahlen" => metrics(host),
         "bild" => picture(host, args),
+        "karte" => crate::maps::map_tool(host, args),
         "exportieren" => export(host, args),
         _ => Err(format!("Unbekanntes Werkzeug: {name}")),
     };
@@ -919,26 +942,41 @@ pub fn view_from_args(a: &Value) -> Result<View, String> {
         camera,
         size: [dim("breite", 800), dim("hoehe", 1000)],
         show_avatar: a.get("figur").and_then(Value::as_bool).unwrap_or(true),
+        paint: None,
     })
 }
 
 fn picture(host: &mut dyn Host, a: &Value) -> R {
     let view = view_from_args(a)?;
-    let img = host.render(&view)?;
+    image_result(host, &view, s(a, "pfad"), String::new())
+}
+
+/// Rendert `view` und liefert das PNG (optional zusätzlich als Datei) mit `text` davor.
+pub(crate) fn image_result(
+    host: &mut dyn Host,
+    view: &View,
+    path: Option<&str>,
+    text: String,
+) -> R {
+    let img = host.render(view)?;
     let mut png = Vec::new();
     image::DynamicImage::ImageRgba8(img)
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
-    let mut text = format!("{}×{} Pixel", view.size[0], view.size[1]);
-    if let Some(p) = s(a, "pfad") {
+    let mut text = if text.is_empty() {
+        format!("{}×{} Pixel", view.size[0], view.size[1])
+    } else {
+        text
+    };
+    if let Some(p) = path {
         let path = PathBuf::from(p);
         write_file(&path, &png)?;
         text.push_str(&format!(", gespeichert: {}", path.display()));
     }
     Ok(ToolResult {
         content: vec![
-            json!({"type": "image", "data": crate::b64::encode(&png), "mimeType": "image/png"}),
             json!({"type": "text", "text": text}),
+            json!({"type": "image", "data": crate::b64::encode(&png), "mimeType": "image/png"}),
         ],
         is_error: false,
     })
