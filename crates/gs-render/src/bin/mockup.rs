@@ -11,7 +11,7 @@
 //! `--motiv BILD` (danach gelten `--teil`, `--x`, `--y`, `--breite`, `--drehung`,
 //! `--deckkraft` für dieses Motiv), `--muster BILD` (Allover, danach `--kachel MM`,
 //! `--musterdrehung GRAD`, `--musterteile front,back`), `--groesse BxH`, `--ansichten vorn,schraeg,seite,hinten`,
-//! `--transparent`, `--bilder N` (Simulationsschritte, Vorgabe 240), `--dreh N`, `-o ORDNER`,
+//! `--transparent`, `--cpu` (auf der CPU rechnen), `--bilder N` (Simulationsschritte, Vorgabe 240), `--dreh N`, `-o ORDNER`,
 //! `--speichern DATEI` (Entwurf als Projektdatei; ohne `-o` nur speichern).
 
 use glam::Vec3;
@@ -22,7 +22,7 @@ use gs_model::presets::*;
 use gs_model::{Print, Project};
 use gs_render::mockup::{VIEWS, frame_camera, turntable};
 use gs_render::*;
-use gs_sim::{GpuContext, GpuSolver, Solver, prepare_simulation};
+use gs_sim::{CpuSolver, GpuContext, GpuSolver, Solver, prepare_simulation};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -56,6 +56,7 @@ fn main() {
     let mut turn = 0usize;
     let mut save: Option<PathBuf> = None;
     let mut out_given = false;
+    let mut cpu = false;
     let mut it = args.iter();
     let next = |it: &mut std::slice::Iter<String>, what: &str| -> String {
         it.next()
@@ -157,6 +158,7 @@ fn main() {
             }
             "--ansichten" => views = next(&mut it, a).split(',').map(String::from).collect(),
             "--transparent" => transparent = true,
+            "--cpu" => cpu = true,
             "--bilder" => frames = next(&mut it, a).parse().expect("Zahl"),
             "--dreh" => turn = next(&mut it, a).parse().expect("Zahl"),
             "-o" => {
@@ -185,9 +187,19 @@ fn main() {
     let sdf = Sdf::for_avatar(&avatar);
     let prep = prepare_simulation(&project, &avatar);
     let t0 = Instant::now();
-    let mut solver = GpuSolver::new(&ctx, prep.setup.clone(), &sdf).expect("GPU-Solver");
-    solver.step(frames, 1.0 / 60.0);
-    let x = solver.positions();
+    // Rechenweg: GPU (Vorgabe) oder CPU (Referenz, bitgleich wiederholbar)
+    let mut gpu_solver = None;
+    let x = if cpu {
+        let mut s = CpuSolver::new(prep.setup.clone(), sdf.clone());
+        s.step(frames, 1.0 / 60.0);
+        s.positions()
+    } else {
+        let mut s = GpuSolver::new(&ctx, prep.setup.clone(), &sdf).expect("GPU-Solver");
+        s.step(frames, 1.0 / 60.0);
+        let x = s.positions();
+        gpu_solver = Some(s);
+        x
+    };
     println!(
         "{}: {} Bilder drapiert in {:.1} s",
         project.name,
@@ -219,12 +231,15 @@ fn main() {
     let mut cloth = ClothGpu::new(
         &renderer,
         &ctx.device,
-        Some(solver.particles_buffer()),
+        gpu_solver.as_ref().map(|s| s.particles_buffer()),
         prep.mesh.vertex_count(),
         &prep.mesh.triangles,
         &prep.mesh.seam_pairs,
         &bake.colors,
     );
+    if gpu_solver.is_none() {
+        cloth.upload(&ctx.queue, &x);
+    }
     cloth.set_surface(&renderer, &ctx.device, &ctx.queue, Some(&bake));
     let trims = TrimGpu::new(
         &renderer,

@@ -53,7 +53,8 @@ pub fn has_layers(setup: &SimSetup) -> bool {
 /// Raster und Ausnahmen für die Selbstkollision, aus der Ruhelage berechnet.
 #[derive(Clone, Debug, Default)]
 pub struct SelfSetup {
-    /// je Punkt: Ruhelage x, y (m), Teil, Naht + 2 · Lage (Naht: 1 = an einer Naht)
+    /// je Punkt: Ruhelage x, y (m), Teil, Naht (1 = an einer Naht, 2 = an einer Naht
+    /// zwischen verschiedenen Lagen, etwa Knopfleiste an Rückenteil und Ärmel)
     pub info: Vec<[f32; 4]>,
     /// Kantenlänge einer Rasterzelle (m)
     pub cell: f32,
@@ -83,6 +84,7 @@ pub fn self_setup(
     piece_of: &[u16],
     triangles: &[[u32; 3]],
     seam_vertices: &[u32],
+    cross_layer: &[u32],
     thickness_max: f32,
 ) -> SelfSetup {
     let n = rest2d_mm.len();
@@ -115,13 +117,32 @@ pub fn self_setup(
             }
         }
     }
+    // dasselbe für Nähte zwischen verschiedenen Lagen
+    let mut cross = vec![false; n];
+    for &v in cross_layer {
+        cross[v as usize] = true;
+    }
+    let mut near_cross = cross.clone();
+    for t in triangles {
+        if t.iter().any(|&v| cross[v as usize]) {
+            for &v in t {
+                near_cross[v as usize] = true;
+            }
+        }
+    }
     let info = (0..n)
         .map(|i| {
             [
                 (rest2d_mm[i][0] / 1000.0) as f32,
                 (rest2d_mm[i][1] / 1000.0) as f32,
                 piece_of[i] as f32,
-                if near[i] { 1.0 } else { 0.0 },
+                if near_cross[i] {
+                    2.0
+                } else if near[i] {
+                    1.0
+                } else {
+                    0.0
+                },
             ]
         })
         .collect();
@@ -300,8 +321,11 @@ fn tri_push(
     }
     // Naht gegen Naht derselben Lage (auch innerhalb eines Teils, etwa die
     // Ärmelnaht). Verschiedene Lagen stoßen sich auch an den Nähten, sobald diese
-    // verschweißt sind (vorher wandern die offenen Nahtkanten durch die andere Lage).
-    if (my_layer == tri_layer || !seams_closed)
+    // verschweißt sind (vorher wandern die offenen Nahtkanten durch die andere Lage),
+    // außer an Nähten, die die beiden Lagen miteinander verbinden: dort sollen sie sich
+    // berühren (Knopfleiste in Lage 1 an Rückenteil und Ärmel in Lage 0).
+    let joined = me[3] > 1.5 || t.iter().any(|&v| s.info[v as usize][3] > 1.5);
+    if (my_layer == tri_layer || !seams_closed || joined)
         && me[3] > 0.0
         && t.iter().any(|&v| s.info[v as usize][3] > 0.0)
     {
@@ -411,4 +435,36 @@ fn barycentric(q: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<[f32; 3]> {
     // kleine Toleranz, damit Punkte genau über Kanten und Ecken nicht durchrutschen
     const EPS: f32 = -0.02;
     (u >= EPS && v >= EPS && w >= EPS).then_some([u, v, w])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nahtpunkte zwischen verschiedenen Lagen (Knopfleiste an Rückenteil) sind
+    /// gekennzeichnet, damit sich die Lagen dort berühren dürfen.
+    #[test]
+    fn naht_zwischen_lagen_ist_gekennzeichnet() {
+        let p = gs_model::presets::shirt_project();
+        let prep = crate::prepare_simulation(&p, &gs_avatar::build_mannequin());
+        let info = &prep.setup.self_col.info;
+        let layer = |v: u32| prep.setup.contact[v as usize][3];
+        let pairs = prep.mesh.weld_pairs();
+        let cross: Vec<&[u32; 2]> = pairs
+            .iter()
+            .filter(|[a, b]| layer(*a) != layer(*b))
+            .collect();
+        assert!(!cross.is_empty(), "Hemd hat Nähte zwischen den Lagen");
+        assert!(
+            cross
+                .iter()
+                .all(|[a, b]| info[*a as usize][3] == 2.0 && info[*b as usize][3] == 2.0)
+        );
+        // Nähte innerhalb einer Lage bleiben einfache Nahtpunkte
+        let same = pairs
+            .iter()
+            .filter(|[a, b]| layer(*a) == layer(*b))
+            .any(|[a, _]| info[*a as usize][3] == 1.0);
+        assert!(same);
+    }
 }
