@@ -181,7 +181,8 @@ Größen. Einzelheiten: [docs/gradierung-und-ausgabe.md](docs/gradierung-und-aus
 **Ansicht → Easy-Design-Modus** (oder Knopf „Easy-Design“) blendet die Schnittkonstruktion aus:
 fertige Vorlage wählen (T-Shirt, Hemd, Jacke, Rock, Kräuselrock), Stoff und Farben setzen,
 Druckmotive (PNG/JPEG mit Transparenz) auflegen und mit Reglern verschieben, drehen,
-skalieren. Ein Motiv liegt auf dem Schnittteil wie ein echter Druck und verzieht sich mit dem
+skalieren, oder direkt in der 3D-Ansicht anklicken und mit der Maus über den Stoff ziehen, auch
+auf ein anderes Teil wie den Ärmel (Umschalt+Rad: Größe, Strg+Rad: Drehung). Ein Motiv liegt auf dem Schnittteil wie ein echter Druck und verzieht sich mit dem
 Stoff. **Bilder speichern** gibt PNG bis 4K aus, aus der aktuellen oder aus festen Ansichten,
 auf Wunsch mit durchsichtigem Hintergrund. Farben und Motive stehen in der Projektdatei
 (`design`) und ändern die Simulation nicht. Ohne Fenster:

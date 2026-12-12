@@ -19,6 +19,8 @@ pub struct View3d {
     viewport: Option<Viewport>,
     texture: Option<egui::TextureId>,
     grab: Option<Grab>,
+    /// Easy-Design: gezogenes Motiv und Abstand seiner Mitte zum Zeiger (mm)
+    print_drag: Option<(String, [f64; 2])>,
 }
 
 impl View3d {
@@ -33,6 +35,7 @@ impl View3d {
             viewport: None,
             texture: None,
             grab: None,
+            print_drag: None,
         }
     }
 
@@ -142,6 +145,91 @@ impl View3d {
         }
     }
 
+    /// Treffer auf dem Stoff unter dem Zeiger: Teilkennung und Punkt im Teil (mm).
+    fn pick_piece(
+        &self,
+        rect: Rect,
+        p: egui::Pos2,
+        app: &mut GarmentApp,
+    ) -> Option<(String, [f64; 2])> {
+        let sim = app.sim.as_mut()?;
+        let pos = sim.positions();
+        let (o, d) = self.ray(rect, p);
+        let (piece, at) = crate::design_panel::pick_surface(o, d, &pos, &sim.prep.mesh)?;
+        Some((sim.built_from.pieces.get(piece)?.id.clone(), at))
+    }
+
+    /// Easy-Design: Klick wählt das Motiv unter dem Zeiger, Ziehen verschiebt es auf dem
+    /// Stoff (auch auf ein anderes Teil), Umschalt- oder Strg+Rad ändert Größe bzw. Drehung.
+    fn drag_prints(
+        &mut self,
+        ui: &egui::Ui,
+        resp: &egui::Response,
+        rect: Rect,
+        app: &mut GarmentApp,
+    ) {
+        let primary = egui::PointerButton::Primary;
+        if resp.clicked_by(primary) || resp.drag_started_by(primary) {
+            let press = ui
+                .input(|i| i.pointer.press_origin())
+                .or(resp.interact_pointer_pos());
+            let hit = press.and_then(|p| self.pick_piece(rect, p, app));
+            let design = app.history.present().design.clone();
+            let found = hit.and_then(|(piece, at)| app.easy.print_at(&design, &piece, at));
+            if resp.clicked_by(primary) {
+                app.easy.select(found.as_ref().map(|f| f.0.clone()));
+            } else if let Some((id, offset)) = found {
+                app.easy.select(Some(id.clone()));
+                app.history.begin_gesture();
+                self.print_drag = Some((id, offset));
+            }
+        }
+        if let Some((id, offset)) = self.print_drag.clone() {
+            if resp.dragged_by(primary)
+                && let Some(p) = resp.interact_pointer_pos()
+                && let Some((piece, at)) = self.pick_piece(rect, p, app)
+            {
+                let mut design = app.history.present().design.clone();
+                if let Some(pr) = design.prints.iter_mut().find(|x| x.id == id) {
+                    if pr.piece_id == piece {
+                        pr.center = [at[0] + offset[0], at[1] + offset[1]];
+                    } else {
+                        // auf ein anderes Teil gewechselt: Mitte unter den Zeiger
+                        pr.piece_id = piece;
+                        pr.center = at;
+                        self.print_drag = Some((id.clone(), [0.0, 0.0]));
+                    }
+                    app.run(gs_model::Command::SetDesign(design));
+                }
+            }
+            if resp.drag_stopped() {
+                app.history.end_gesture();
+                self.print_drag = None;
+            }
+        }
+        // Größe (Umschalt+Rad) und Drehung (Strg+Rad) des gewählten Motivs
+        if resp.hovered()
+            && let Some(id) = app.easy.selected().map(str::to_owned)
+        {
+            let (scroll, shift, ctrl) = ui.input(|i| {
+                let d = i.smooth_scroll_delta;
+                (d.x + d.y, i.modifiers.shift, i.modifiers.command)
+            });
+            if scroll != 0.0 && (shift || ctrl) {
+                let mut design = app.history.present().design.clone();
+                if let Some(pr) = design.prints.iter_mut().find(|x| x.id == id) {
+                    if shift {
+                        pr.width = (pr.width * (scroll as f64 * 0.0006).exp()).clamp(20.0, 2000.0);
+                    } else {
+                        pr.rotation =
+                            (pr.rotation + scroll as f64 * 0.05 + 180.0).rem_euclid(360.0) - 180.0;
+                    }
+                    app.run(gs_model::Command::SetDesign(design));
+                }
+            }
+        }
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -155,10 +243,17 @@ impl View3d {
             Sense::click_and_drag(),
         );
 
+        // Easy-Design: Motive anklicken und auf dem Stoff ziehen
+        if app.easy.on {
+            self.drag_prints(ui, &resp, rect, app);
+        }
+
         // Kamera
-        let grabbing = app.tool == Tool::Grab;
+        let grabbing = app.tool == Tool::Grab && !app.easy.on;
         if resp.dragged_by(egui::PointerButton::Secondary)
-            || (resp.dragged_by(egui::PointerButton::Primary) && !grabbing)
+            || (resp.dragged_by(egui::PointerButton::Primary)
+                && !grabbing
+                && self.print_drag.is_none())
         {
             let d = resp.drag_delta();
             self.camera.orbit(d.x, d.y);
@@ -167,7 +262,10 @@ impl View3d {
             let d = resp.drag_delta();
             self.camera.pan(d.x, d.y);
         }
-        if resp.hovered() {
+        let resize = app.easy.on
+            && app.easy.selected().is_some()
+            && ui.input(|i| i.modifiers.shift || i.modifiers.command);
+        if resp.hovered() && !resize {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 self.camera.zoom((-scroll * 0.002).exp());

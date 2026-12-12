@@ -524,6 +524,94 @@ impl EasyDesign {
     }
 }
 
+/// Vorderster Treffer eines Strahls auf dem Stoff: Projektindex des Teils und Punkt in
+/// der 2D-Ruhelage des Teils (mm), aus den Schwerpunktkoordinaten des Dreiecks.
+pub fn pick_surface(
+    origin: Vec3,
+    dir: Vec3,
+    pos: &[[f32; 4]],
+    mesh: &gs_mesh::GarmentMesh,
+) -> Option<(usize, [f64; 2])> {
+    let p = |i: u32| {
+        let q = pos[i as usize];
+        Vec3::new(q[0], q[1], q[2])
+    };
+    let mut best: Option<(f32, usize, f32, f32)> = None;
+    for (t_i, tri) in mesh.triangles.iter().enumerate() {
+        if tri.iter().any(|&v| v as usize >= pos.len()) {
+            continue;
+        }
+        // Möller–Trumbore
+        let (a, b, c) = (p(tri[0]), p(tri[1]), p(tri[2]));
+        let e1 = b - a;
+        let e2 = c - a;
+        let h = dir.cross(e2);
+        let det = e1.dot(h);
+        if det.abs() < 1e-12 {
+            continue;
+        }
+        let f = 1.0 / det;
+        let s = origin - a;
+        let u = f * s.dot(h);
+        if !(0.0..=1.0).contains(&u) {
+            continue;
+        }
+        let q = s.cross(e1);
+        let v = f * dir.dot(q);
+        if v < 0.0 || u + v > 1.0 {
+            continue;
+        }
+        let t = f * e2.dot(q);
+        if t > 1e-4 && best.is_none_or(|b| t < b.0) {
+            best = Some((t, t_i, u, v));
+        }
+    }
+    let (_, t_i, u, v) = best?;
+    let tri = mesh.triangles[t_i];
+    let r = |k: usize| mesh.rest2d[tri[k] as usize];
+    let (u, v) = (u as f64, v as f64);
+    let w = 1.0 - u - v;
+    let at = [
+        w * r(0)[0] + u * r(1)[0] + v * r(2)[0],
+        w * r(0)[1] + u * r(1)[1] + v * r(2)[1],
+    ];
+    Some((mesh.piece_of[tri[0] as usize] as usize, at))
+}
+
+impl EasyDesign {
+    /// Oberstes Motiv auf Teil `piece_id` an der Stelle `at` (mm): Kennung und Abstand
+    /// der Motivmitte zum Punkt.
+    pub fn print_at(
+        &self,
+        design: &Design,
+        piece_id: &str,
+        at: [f64; 2],
+    ) -> Option<(String, [f64; 2])> {
+        design
+            .prints
+            .iter()
+            .rev()
+            .filter(|p| p.piece_id == piece_id)
+            .find(|p| {
+                let aspect = self
+                    .images
+                    .get(&p.image)
+                    .map_or(1.0, |i| i.height() as f64 / i.width().max(1) as f64);
+                let t = p.uv(at, aspect);
+                (0.0..=1.0).contains(&t[0]) && (0.0..=1.0).contains(&t[1])
+            })
+            .map(|p| (p.id.clone(), [p.center[0] - at[0], p.center[1] - at[1]]))
+    }
+
+    pub fn select(&mut self, id: Option<String>) {
+        self.selected = id;
+    }
+
+    pub fn selected(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+}
+
 /// Ziehen an einem Regler wird ein Schritt beim Rückgängigmachen.
 fn gesture(app: &mut GarmentApp, r: &egui::Response) {
     if r.drag_started() {
@@ -531,5 +619,35 @@ fn gesture(app: &mut GarmentApp, r: &egui::Response) {
     }
     if r.drag_stopped() {
         app.history.end_gesture();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strahl_trifft_teil_an_der_richtigen_stelle() {
+        let mut p = gs_model::presets::empty_project();
+        p.pieces.push(gs_model::presets::rectangle_piece(
+            "t", "Tuch", 400.0, 400.0, 0.0, 0.0,
+        ));
+        let mesh = gs_mesh::build_garment_mesh(&p);
+        // Teil flach in z = 0, 1 mm = 1 mm
+        let pos: Vec<[f32; 4]> = mesh
+            .rest2d
+            .iter()
+            .map(|q| [(q[0] / 1000.0) as f32, (q[1] / 1000.0) as f32, 0.0, 1.0])
+            .collect();
+        let b = gs_model::geometry::bounds(&mesh.rest2d);
+        let want = [b.min_x + 120.0, b.min_y + 250.0];
+        let o = Vec3::new((want[0] / 1000.0) as f32, (want[1] / 1000.0) as f32, 1.0);
+        let (piece, at) = pick_surface(o, Vec3::NEG_Z, &pos, &mesh).expect("Treffer");
+        assert_eq!(piece, 0);
+        assert!(
+            (at[0] - want[0]).abs() < 0.5 && (at[1] - want[1]).abs() < 0.5,
+            "{at:?}"
+        );
+        assert!(pick_surface(o, Vec3::Z, &pos, &mesh).is_none());
     }
 }
