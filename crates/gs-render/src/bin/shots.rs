@@ -1,6 +1,6 @@
 //! Rendert Vorher/Nachher-Bilder einer Vorlage ohne Fenster nach `docs/bilder`.
 //!
-//! Aufruf: `cargo run --release -p gs-render --bin gs-shots [-- Zielordner [tshirt|rock|fall|figur|requisit|stoff-requisit|groessen|durch|verarbeitung|stoffmodell] [Bilder] [frau|mann|puppe]]`
+//! Aufruf: `cargo run --release -p gs-render --bin gs-shots [-- Zielordner [tshirt|rock|fall|figur|karten|requisit|stoff-requisit|groessen|durch|verarbeitung|stoffmodell] [Bilder] [frau|mann|puppe]]`
 //! Beim Rock beginnen die Dateinamen mit `rock-`.
 
 use glam::Vec3;
@@ -1200,12 +1200,177 @@ fn trim_shots(dir: &str, frames: usize, only: Option<&str>) {
     }
 }
 
+/// Auswertungskarten (`karten-*.png`): weites und enges T-Shirt auf der Frau, je
+/// Dehnung, Spannung, Passform und Druck von vorn.
+fn map_shots(dir: &str, frames: usize) {
+    use gs_model::presets::tight_tshirt;
+    use gs_sim::maps::*;
+    let ctx = GpuContext::new_headless().expect("GPU oder Software-Vulkan nötig");
+    let renderer = Renderer::new(&ctx.device);
+    let woman = build_human(&HumanParams::preset(Figure::Woman)).avatar;
+    let sdf = Sdf::for_avatar(&woman);
+    let cam = OrbitCamera {
+        target: Vec3::new(0.0, 1.2, 0.0),
+        distance: 1.9,
+        pitch: 0.05,
+        ..OrbitCamera::default()
+    };
+    let kinds = [
+        (MapKind::Strain, "dehnung"),
+        (MapKind::Stress, "spannung"),
+        (MapKind::Fit, "passform"),
+        (MapKind::Pressure, "druck"),
+    ];
+    let mut rows = Vec::new();
+    for (name, p) in [("weit", tshirt_project()), ("eng", tight_tshirt(0.8))] {
+        let prep = prepare_simulation(&p, &woman);
+        let mut solver = CpuSolver::new(prep.setup.clone(), sdf.clone());
+        solver.step(frames, 1.0 / 60.0);
+        let x = solver.x().to_vec();
+        let ev = evaluate(&prep.setup, &x, &sdf, p.sim.gravity as f32);
+        let fit = ev.fit(&prep.setup, &FitThresholds::default());
+        println!(
+            "{name}: Passform nicht tragbar {:.1} % / {} Stellen, eng {:.1} % / {} Stellen",
+            fit.cant_share * 100.0,
+            fit.cant_spots,
+            fit.tight_share * 100.0,
+            fit.tight_spots
+        );
+        let colors: Vec<[u8; 4]> = prep
+            .mesh
+            .piece_of
+            .iter()
+            .map(|_| [235, 235, 232, 255])
+            .collect();
+        let cloth = ClothGpu::new(
+            &renderer,
+            &ctx.device,
+            None,
+            prep.setup.count,
+            &prep.mesh.triangles,
+            &prep.mesh.seam_pairs,
+            &colors,
+        );
+        cloth.upload(&ctx.queue, &x);
+        let a = AvatarGpu::new(&ctx.device, &woman);
+        let mut shots = Vec::new();
+        for (kind, label) in kinds {
+            let settings = MapSettings {
+                kind,
+                ..Default::default()
+            };
+            match cloth_colors(&prep.setup, &ev, Some(&fit), &settings) {
+                Some(c) => {
+                    cloth.set_colors(&ctx.queue, Some(&c));
+                    cloth.set_ghost(false);
+                    a.set_colors(&ctx.queue, None);
+                    a.show_overlay(&ctx.queue, true);
+                }
+                None => {
+                    let p = pressure_on_body(&woman.positions, &x, &ev, 0.015);
+                    let c = body_pressure_colors(
+                        a.base_colors(),
+                        woman.overlay.as_deref(),
+                        &p,
+                        settings.pressure_max,
+                    );
+                    a.set_colors(&ctx.queue, Some(&c));
+                    a.show_overlay(&ctx.queue, false);
+                    cloth.set_colors(&ctx.queue, Some(&vec![[236, 236, 234]; prep.setup.count]));
+                    cloth.set_ghost(true);
+                }
+            }
+            let img = renderer.capture(
+                &ctx,
+                [520, 700],
+                &cam,
+                &Scene {
+                    avatar: Some(&a),
+                    prop: None,
+                    cloth: Some(&cloth),
+                    show_avatar: true,
+                    trims: None,
+                },
+            );
+            img.save(format!("{dir}/karten-{name}-{label}.png"))
+                .unwrap();
+            shots.push(img);
+        }
+        let row = shots[1..]
+            .iter()
+            .fold(shots[0].clone(), |acc, s| side_by_side(&acc, s));
+        rows.push(row);
+        if name == "eng" {
+            // Dehnung als Fläche, Netz und Punkte, nah an Brust und Schulter
+            let near = OrbitCamera {
+                target: Vec3::new(0.08, 1.3, 0.0),
+                distance: 0.8,
+                yaw: 0.35,
+                pitch: 0.1,
+                ..OrbitCamera::default()
+            };
+            let settings = MapSettings {
+                kind: MapKind::Strain,
+                ..Default::default()
+            };
+            let c = cloth_colors(&prep.setup, &ev, Some(&fit), &settings).unwrap();
+            a.set_colors(&ctx.queue, None);
+            a.show_overlay(&ctx.queue, true);
+            cloth.set_ghost(false);
+            let mut styles = Vec::new();
+            for (style, label) in [(0u8, "flaeche"), (1, "netz"), (2, "punkte")] {
+                if style == 0 {
+                    cloth.set_colors(&ctx.queue, Some(&c));
+                    cloth.set_overlay(&ctx.queue, None);
+                } else {
+                    cloth.set_colors(&ctx.queue, Some(&vec![[236, 236, 234]; prep.setup.count]));
+                    cloth.set_overlay(&ctx.queue, Some((&c, style)));
+                }
+                let img = renderer.capture(
+                    &ctx,
+                    [520, 700],
+                    &near,
+                    &Scene {
+                        avatar: Some(&a),
+                        prop: None,
+                        cloth: Some(&cloth),
+                        show_avatar: true,
+                        trims: None,
+                    },
+                );
+                img.save(format!("{dir}/karten-eng-dehnung-{label}.png"))
+                    .unwrap();
+                styles.push(img);
+            }
+            let row = side_by_side(&side_by_side(&styles[0], &styles[1]), &styles[2]);
+            row.save(format!("{dir}/karten-darstellung.png")).unwrap();
+        }
+    }
+    let mut grid = RgbaImage::from_pixel(
+        rows[0].width(),
+        rows[0].height() * 2 + 16,
+        image::Rgba([255, 255, 255, 255]),
+    );
+    imageops::overlay(&mut grid, &rows[0], 0, 0);
+    imageops::overlay(&mut grid, &rows[1], 0, (rows[0].height() + 16) as i64);
+    grid.save(format!("{dir}/karten.png")).unwrap();
+    println!("{dir}/karten*.png");
+}
+
 fn main() {
     let dir = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "docs/bilder".into());
     std::fs::create_dir_all(&dir).unwrap();
     let which = std::env::args().nth(2).unwrap_or_else(|| "tshirt".into());
+    if which == "karten" {
+        let frames = std::env::args()
+            .nth(3)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(150);
+        map_shots(&dir, frames);
+        return;
+    }
     if which == "durch" {
         poke_shots(&dir, 120);
         return;

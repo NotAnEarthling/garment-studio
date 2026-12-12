@@ -507,6 +507,7 @@ impl PatternView {
                 app.selected_point.filter(|_| selected),
             );
         }
+        self.draw_map(&painter, rect, app, &project, &offsets);
         for (k, s) in project.seams.iter().enumerate() {
             let col = SEAM_COLORS[k % SEAM_COLORS.len()];
             for side in s.sides() {
@@ -924,6 +925,68 @@ impl PatternView {
             .map(|p| OutlinePoint::corner(p[0], p[1]))
             .collect();
         add_drawn_piece(app, outline);
+    }
+
+    /// Auswertungskarte auf den Teilen: das Simulationsnetz in seiner 2D-Ruhelage,
+    /// je Punkt in der Farbe der Karte. Teile, deren Kontur in der simulierten Größe
+    /// anders aussieht als im Schnitt (Größensatz), bleiben ohne Karte.
+    fn draw_map(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        app: &mut GarmentApp,
+        project: &Project,
+        offsets: &[P2],
+    ) {
+        let Some(sim) = app.sim.as_ref() else { return };
+        let Some((id, colors)) = &app.maps.pattern_colors else {
+            return;
+        };
+        let mesh = &sim.prep.mesh;
+        if *id != sim.prep.setup.particles.as_ptr() as usize || colors.len() != mesh.rest2d.len() {
+            return;
+        }
+        // Teil der Simulation -> Versatz im Schnitt
+        let place: Vec<Option<P2>> = sim
+            .built_from
+            .pieces
+            .iter()
+            .map(|sp| {
+                let idx = project.piece_index(&sp.id)?;
+                (project.pieces[idx].outline == sp.outline).then_some(offsets[idx])
+            })
+            .collect();
+        let mut out = egui::Mesh::default();
+        for t in &mesh.triangles {
+            let Some(off) = place
+                .get(mesh.piece_of[t[0] as usize] as usize)
+                .copied()
+                .flatten()
+            else {
+                continue;
+            };
+            let base = out.vertices.len() as u32;
+            for &v in t {
+                let c = colors[v as usize];
+                out.colored_vertex(
+                    self.to_screen(rect, add(mesh.rest2d[v as usize], off)),
+                    Color32::from_rgb(c[0], c[1], c[2]),
+                );
+            }
+            out.add_triangle(base, base + 1, base + 2);
+        }
+        painter.add(Shape::mesh(out));
+        for (sp, off) in sim.built_from.pieces.iter().zip(&place) {
+            let Some(off) = off else { continue };
+            let line: Vec<Pos2> = outline_polygon(&sp.outline, 16)
+                .iter()
+                .map(|p| self.to_screen(rect, add(*p, *off)))
+                .collect();
+            painter.add(Shape::closed_line(
+                line,
+                Stroke::new(1.2, Color32::from_gray(60)),
+            ));
+        }
     }
 
     fn draw_grid(&self, painter: &egui::Painter, rect: Rect) {

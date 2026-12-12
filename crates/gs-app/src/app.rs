@@ -134,6 +134,8 @@ pub struct GarmentApp {
     /// Gewählte Figur in Sitz- oder Fahrradhaltung, während der Stoff noch in der A-Pose
     /// angezogen wird; danach folgt er ihr in Stufen.
     pub(crate) pose_after_dressing: Option<(AvatarData, Option<Prop>)>,
+    /// Auswertungskarten (Dehnung, Spannung, Passform, Druck)
+    pub maps: crate::maps_panel::FitMaps,
     /// Steuerkanal für KI-Assistenten (MCP), wenn erlaubt
     pub remote: Option<gs_mcp::bridge::ControlServer>,
 }
@@ -186,6 +188,7 @@ impl GarmentApp {
             recorded: None,
             size_moves_figure: true,
             pose_after_dressing: None,
+            maps: Default::default(),
             remote: None,
         };
         if std::env::args().any(|a| a == "--steuerung") {
@@ -803,6 +806,19 @@ impl GarmentApp {
                 if ui.button("Schnitt einpassen").clicked() {
                     self.pattern.fit_next = true;
                 }
+                ui.separator();
+                ui.menu_button("Auswertungskarten", |ui| {
+                    for (kind, label) in crate::maps_panel::KINDS.into_iter().skip(1) {
+                        let on = self.maps.settings.kind == kind;
+                        if ui.selectable_label(on, label).clicked() {
+                            self.maps.select(kind);
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Einstellungen …").clicked() {
+                        self.maps.open = true;
+                    }
+                });
             });
         });
     }
@@ -1349,6 +1365,7 @@ impl eframe::App for GarmentApp {
             self.advance_frame();
             ctx.request_repaint();
         }
+        crate::maps_panel::FitMaps::update(self);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1366,6 +1383,7 @@ impl eframe::App for GarmentApp {
         }
         self.pattern_export_window(ui.ctx());
         self.library_window(ui.ctx());
+        crate::maps_panel::FitMaps::window(self, ui.ctx());
         egui::Panel::right("eigenschaften")
             .default_size(340.0)
             .size_range(240.0..=420.0)

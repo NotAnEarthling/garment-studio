@@ -8,6 +8,7 @@ mod cpu;
 pub mod drape;
 pub mod finishing;
 mod gpu;
+pub mod maps;
 mod placement;
 pub mod refit;
 pub mod selfcol;
