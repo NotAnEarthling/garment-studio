@@ -210,6 +210,25 @@ pub struct ClothGpu {
     count: u32,
     normal_group: wgpu::BindGroup,
     _keep: Vec<wgpu::Buffer>,
+    /// Gebackene Oberfläche (Farben und Motive), wenn gesetzt
+    surface: Option<SurfaceGpu>,
+    /// Farben beim Anlegen (ohne Oberfläche)
+    piece_colors: Vec<[u8; 4]>,
+    /// Farben gerade von einer Auswertungskarte überschrieben
+    colors_overridden: std::sync::atomic::AtomicBool,
+}
+
+/// Texturkoordinaten und Atlas einer gebackenen Oberfläche.
+struct SurfaceGpu {
+    uv: wgpu::Buffer,
+    group: wgpu::BindGroup,
+}
+
+/// Wie gezeichnet wird (für Bildausgaben).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RenderOptions {
+    /// Hintergrund durchsichtig und ohne Boden (für Mockups)
+    pub transparent: bool,
 }
 
 impl ClothGpu {
@@ -324,6 +343,7 @@ impl ClothGpu {
                 bytemuck::cast_slice(&rgba),
                 wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             ),
+            piece_colors: rgba.clone(),
             base_colors: rgba,
             ghost: Default::default(),
             overlay_colors: device.create_buffer(&wgpu::BufferDescriptor {
@@ -352,7 +372,105 @@ impl ClothGpu {
             count: count as u32,
             normal_group,
             _keep: vec![tris, adj_off_buf, adj_buf, params],
+            surface: None,
+            colors_overridden: Default::default(),
         }
+    }
+
+    /// Setzt die gebackene Oberfläche (Farben und Druckmotive) oder nimmt sie zurück.
+    /// Die Farben der Bake werden zur Grundfarbe (Innenseite, Netz ohne Textur).
+    pub fn set_surface(
+        &mut self,
+        renderer: &Renderer,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bake: Option<&crate::SurfaceBake>,
+    ) {
+        let Some(bake) = bake.filter(|b| b.uv.len() == self.count as usize) else {
+            if self.surface.take().is_some() {
+                self.base_colors = self.piece_colors.clone();
+                if !self
+                    .colors_overridden
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    queue.write_buffer(&self.colors, 0, bytemuck::cast_slice(&self.base_colors));
+                }
+            }
+            return;
+        };
+        self.base_colors = bake.colors.clone();
+        if !self
+            .colors_overridden
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            queue.write_buffer(&self.colors, 0, bytemuck::cast_slice(&self.base_colors));
+        }
+        let uv = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Stoff Texturkoordinaten"),
+            contents: bytemuck::cast_slice(if bake.uv.is_empty() {
+                &[[0.0f32; 2]][..]
+            } else {
+                &bake.uv[..]
+            }),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let mips = crate::surface::mip_chain(&bake.atlas);
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Stoff Oberfläche"),
+            size: wgpu::Extent3d {
+                width: bake.atlas.width(),
+                height: bake.atlas.height(),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mips.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for (level, m) in mips.iter().enumerate() {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &tex,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                m.as_raw(),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(m.width() * 4),
+                    rows_per_image: Some(m.height()),
+                },
+                wgpu::Extent3d {
+                    width: m.width(),
+                    height: m.height(),
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        let view = tex.create_view(&Default::default());
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Stoff Oberfläche"),
+            layout: &renderer.surface_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&renderer.surface_sampler),
+                },
+            ],
+        });
+        self.surface = Some(SurfaceGpu { uv, group });
+    }
+
+    /// Hat der Stoff eine gebackene Oberfläche?
+    pub fn has_surface(&self) -> bool {
+        self.surface.is_some()
     }
 
     /// Schreibt Positionen vom CPU-Solver in den eigenen Puffer.
@@ -364,7 +482,10 @@ impl ClothGpu {
     /// Färbt den Stoff je Punkt ein (Auswertungskarten); `None` stellt die Farben
     /// der Teile wieder her.
     pub fn set_colors(&self, queue: &wgpu::Queue, colors: Option<&[[u8; 3]]>) {
-        match colors.filter(|c| c.len() == self.base_colors.len()) {
+        let colors = colors.filter(|c| c.len() == self.base_colors.len());
+        self.colors_overridden
+            .store(colors.is_some(), std::sync::atomic::Ordering::Relaxed);
+        match colors {
             Some(c) => {
                 let rgba: Vec<[u8; 4]> = c.iter().map(|c| [c[0], c[1], c[2], 255]).collect();
                 queue.write_buffer(&self.colors, 0, bytemuck::cast_slice(&rgba));
@@ -550,6 +671,9 @@ pub struct Renderer {
     normal_layout: wgpu::BindGroupLayout,
     trim_pipe: wgpu::ComputePipeline,
     trim_layout: wgpu::BindGroupLayout,
+    print_pipe: wgpu::RenderPipeline,
+    surface_layout: wgpu::BindGroupLayout,
+    surface_sampler: wgpu::Sampler,
 }
 
 impl Renderer {
@@ -723,6 +847,80 @@ impl Renderer {
             tri,
         );
 
+        let surface_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Stoff Oberfläche"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let surface_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Stoff Oberfläche"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+        let print_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Bedruckter Stoff"),
+            bind_group_layouts: &[Some(&camera_layout), Some(&surface_layout)],
+            immediate_size: 0,
+        });
+        let uv_attr: &'static [wgpu::VertexAttribute] =
+            Box::leak(Box::new([wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 0,
+                shader_location: 3,
+            }]));
+        let print_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Bedruckter Stoff"),
+            layout: Some(&print_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_print"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    buffers[0].clone(),
+                    buffers[1].clone(),
+                    buffers[2].clone(),
+                    vb(8, uv_attr),
+                ],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: tri,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: depth(true),
+            multisample: wgpu::MultisampleState {
+                count: SAMPLES,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_print"),
+                compilation_options: Default::default(),
+                targets: &target,
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let e = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
@@ -798,6 +996,9 @@ impl Renderer {
             normal_layout,
             trim_pipe,
             trim_layout,
+            print_pipe,
+            surface_layout,
+            surface_sampler,
         }
     }
 
@@ -809,6 +1010,19 @@ impl Renderer {
         vp: &Viewport,
         cam: &OrbitCamera,
         scene: &Scene,
+    ) {
+        self.render_with(queue, enc, vp, cam, scene, RenderOptions::default());
+    }
+
+    /// Wie [`Renderer::render`], mit Optionen (durchsichtiger Hintergrund).
+    pub fn render_with(
+        &self,
+        queue: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
+        vp: &Viewport,
+        cam: &OrbitCamera,
+        scene: &Scene,
+        opts: RenderOptions,
     ) {
         let eye = cam.eye();
         let light = (Vec3::new(0.45, 0.9, 0.65) + (eye - cam.target).normalize() * 0.4).normalize();
@@ -844,11 +1058,15 @@ impl Renderer {
                 depth_slice: None,
                 resolve_target: Some(&vp.color_view),
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.74,
-                        g: 0.76,
-                        b: 0.79,
-                        a: 1.0,
+                    load: wgpu::LoadOp::Clear(if opts.transparent {
+                        wgpu::Color::TRANSPARENT
+                    } else {
+                        wgpu::Color {
+                            r: 0.74,
+                            g: 0.76,
+                            b: 0.79,
+                            a: 1.0,
+                        }
                     }),
                     store: wgpu::StoreOp::Discard,
                 },
@@ -866,8 +1084,10 @@ impl Renderer {
             multiview_mask: None,
         });
         pass.set_bind_group(0, &self.camera_group, &[]);
-        pass.set_pipeline(&self.ground_pipe);
-        pass.draw(0..6, 0..1);
+        if !opts.transparent {
+            pass.set_pipeline(&self.ground_pipe);
+            pass.draw(0..6, 0..1);
+        }
         pass.set_pipeline(&self.mesh_pipe);
         let figure = scene.avatar.filter(|_| scene.show_avatar);
         for a in figure.into_iter().chain(scene.prop) {
@@ -881,7 +1101,24 @@ impl Renderer {
         let ghost = scene
             .cloth
             .is_some_and(|c| c.ghost.load(std::sync::atomic::Ordering::Relaxed));
-        if let Some(c) = scene.cloth.filter(|_| !ghost)
+        let printed = scene.cloth.filter(|c| {
+            !ghost
+                && c.index_count > 0
+                && !c
+                    .colors_overridden
+                    .load(std::sync::atomic::Ordering::Relaxed)
+        });
+        if let Some((c, s)) = printed.and_then(|c| c.surface.as_ref().map(|s| (c, s))) {
+            pass.set_pipeline(&self.print_pipe);
+            pass.set_bind_group(1, &s.group, &[]);
+            pass.set_vertex_buffer(0, c.positions.slice(..));
+            pass.set_vertex_buffer(1, c.normals.slice(..));
+            pass.set_vertex_buffer(2, c.colors.slice(..));
+            pass.set_vertex_buffer(3, s.uv.slice(..));
+            pass.set_index_buffer(c.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..c.index_count, 0, 0..1);
+            pass.set_pipeline(&self.mesh_pipe);
+        } else if let Some(c) = scene.cloth.filter(|_| !ghost)
             && c.index_count > 0
         {
             pass.set_vertex_buffer(0, c.positions.slice(..));
@@ -939,9 +1176,21 @@ impl Renderer {
         cam: &OrbitCamera,
         scene: &Scene,
     ) -> image::RgbaImage {
+        self.capture_with(ctx, size, cam, scene, RenderOptions::default())
+    }
+
+    /// Wie [`Renderer::capture`], mit Optionen (durchsichtiger Hintergrund).
+    pub fn capture_with(
+        &self,
+        ctx: &GpuContext,
+        size: [u32; 2],
+        cam: &OrbitCamera,
+        scene: &Scene,
+        opts: RenderOptions,
+    ) -> image::RgbaImage {
         let vp = Viewport::new(&ctx.device, size);
         let mut enc = ctx.device.create_command_encoder(&Default::default());
-        self.render(&ctx.queue, &mut enc, &vp, cam, scene);
+        self.render_with(&ctx.queue, &mut enc, &vp, cam, scene, opts);
         let bpr = (size[0] * 4).next_multiple_of(256);
         let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Bild"),

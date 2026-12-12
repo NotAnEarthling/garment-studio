@@ -568,12 +568,20 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
     let (hinges_sorted, hinge_color_offsets) = color_hinges(&hinge_list, |h| h.0, n);
     let (weld_members, weld_offsets) = weld_groups(&mesh.weld_pairs(), n);
     let self_thickness_max = contact.iter().map(|c| c[0]).fold(0.0, f32::max);
+    // Nahtpunkte, die Teile verschiedener Lagen verbinden
+    let cross_layer: Vec<u32> = mesh
+        .weld_pairs()
+        .iter()
+        .filter(|[a, b]| contact[*a as usize][3] != contact[*b as usize][3])
+        .flat_map(|&[a, b]| [a, b])
+        .collect();
     let self_col = if project.sim.self_collision {
         self_setup(
             &mesh.rest2d,
             &mesh.piece_of,
             &mesh.triangles,
             &weld_members,
+            &cross_layer,
             self_thickness_max,
         )
     } else {

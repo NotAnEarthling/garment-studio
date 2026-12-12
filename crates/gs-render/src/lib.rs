@@ -4,10 +4,15 @@
 //! oder die als PNG gespeichert wird.
 
 mod camera;
+pub mod mockup;
 mod renderer;
+mod surface;
 
 pub use camera::OrbitCamera;
-pub use renderer::{AvatarGpu, COLOR_FORMAT, ClothGpu, Renderer, Scene, TrimGpu, Viewport};
+pub use renderer::{
+    AvatarGpu, COLOR_FORMAT, ClothGpu, RenderOptions, Renderer, Scene, TrimGpu, Viewport,
+};
+pub use surface::{SurfaceBake, bake_surface, load_print_images};
 
 /// Farbe je Schnittteil (sRGB), in der Reihenfolge der Teile.
 pub fn piece_color(i: usize) -> [u8; 4] {

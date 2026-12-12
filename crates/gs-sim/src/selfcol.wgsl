@@ -73,7 +73,9 @@ fn triPush(i: u32, xi: vec3f, pi: vec3f, wi: f32, t: u32) -> vec4f {
   let me = info[i];
   // Naht gegen Naht derselben Lage; verschiedene Lagen erst, wenn die Nähte verschweißt sind
   let sameLayer = contact[tri.x].w == contact[i].w;
-  if ((sameLayer || SG.layersOnly != 2u) && me.w > 0.0
+  // an Nähten, die verschiedene Lagen verbinden (info.w = 2), berühren sie sich
+  let joined = me.w > 1.5 || info[tri.x].w > 1.5 || info[tri.y].w > 1.5 || info[tri.z].w > 1.5;
+  if ((sameLayer || SG.layersOnly != 2u || joined) && me.w > 0.0
       && (info[tri.x].w > 0.0 || info[tri.y].w > 0.0 || info[tri.z].w > 0.0)) {
     return vec4f(0.0);
   }

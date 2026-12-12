@@ -136,6 +136,8 @@ pub struct GarmentApp {
     pub(crate) pose_after_dressing: Option<(AvatarData, Option<Prop>)>,
     /// Auswertungskarten (Dehnung, Spannung, Passform, Druck)
     pub maps: crate::maps_panel::FitMaps,
+    /// Easy-Design: Vorlage, Farben, Druckmotive, Bildausgabe
+    pub easy: crate::design_panel::EasyDesign,
     /// Steuerkanal für KI-Assistenten (MCP), wenn erlaubt
     pub remote: Option<gs_mcp::bridge::ControlServer>,
 }
@@ -189,12 +191,21 @@ impl GarmentApp {
             size_moves_figure: true,
             pose_after_dressing: None,
             maps: Default::default(),
+            easy: Default::default(),
             remote: None,
         };
         if std::env::args().any(|a| a == "--steuerung") {
             app.set_remote(true, &cc.egui_ctx);
         }
         app.rebuild_sim();
+        // Startargumente: Projektdatei öffnen, `--easy` startet im Easy-Design-Modus
+        for arg in std::env::args().skip(1) {
+            if arg == "--easy" {
+                app.easy.on = true;
+            } else if arg.ends_with(".json") {
+                app.open_path(arg.into());
+            }
+        }
         Ok(app)
     }
 
@@ -415,6 +426,11 @@ impl GarmentApp {
         else {
             return;
         };
+        self.open_path(path);
+    }
+
+    /// Öffnet eine Projektdatei (auch beim Start: `garment-studio datei.garment.json`).
+    pub fn open_path(&mut self, path: std::path::PathBuf) {
         match std::fs::read_to_string(&path)
             .map_err(|e| e.to_string())
             .and_then(|s| parse_project(&s).map_err(|e| e.to_string()))
@@ -799,6 +815,8 @@ impl GarmentApp {
                 }
             });
             ui.menu_button("Ansicht", |ui| {
+                ui.checkbox(&mut self.easy.on, "Easy-Design-Modus")
+                    .on_hover_text("Vorlage, Farben und Druckmotive ohne Schnittkonstruktion");
                 ui.checkbox(&mut self.show_avatar, "Avatar zeigen");
                 if ui.button("Kamera zurücksetzen").clicked() {
                     self.view3d.reset_camera();
@@ -825,11 +843,17 @@ impl GarmentApp {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            for (tool, label, key) in Tool::ALL {
-                ui.selectable_value(&mut self.tool, tool, label)
-                    .on_hover_text(format!("Taste {key}"));
-            }
+            ui.toggle_value(&mut self.easy.on, "Easy-Design")
+                .on_hover_text("Vorlage, Farben und Druckmotive ohne Schnittkonstruktion");
             ui.separator();
+            // Im Easy-Design-Modus gibt es keine Schnittwerkzeuge
+            if !self.easy.on {
+                for (tool, label, key) in Tool::ALL {
+                    ui.selectable_value(&mut self.tool, tool, label)
+                        .on_hover_text(format!("Taste {key}"));
+                }
+                ui.separator();
+            }
             let running = self.sim.as_ref().is_some_and(|s| s.running);
             if ui
                 .button(if running { "Pause" } else { "Simulieren" })
@@ -1366,6 +1390,7 @@ impl eframe::App for GarmentApp {
             ctx.request_repaint();
         }
         crate::maps_panel::FitMaps::update(self);
+        crate::design_panel::EasyDesign::update(self);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1389,10 +1414,24 @@ impl eframe::App for GarmentApp {
             .size_range(240.0..=420.0)
             .resizable(true)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.properties(ui));
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    if self.easy.on {
+                        crate::design_panel::EasyDesign::ui(self, ui);
+                    } else {
+                        self.properties(ui);
+                    }
+                });
             });
         egui::CentralPanel::default().show(ui, |ui| {
             let full = ui.available_rect_before_wrap();
+            let rs = frame.wgpu_render_state().expect("wgpu");
+            if self.easy.on {
+                // nur die 3D-Ansicht
+                let mut view = std::mem::replace(&mut self.view3d, View3d::placeholder());
+                view.show(ui, full, self, rs);
+                self.view3d = view;
+                return;
+            }
             let half = full.width() / 2.0;
             let left = egui::Rect::from_min_size(full.min, egui::vec2(half - 2.0, full.height()));
             let right =
@@ -1400,7 +1439,6 @@ impl eframe::App for GarmentApp {
             let mut pattern = std::mem::take(&mut self.pattern);
             pattern.show(ui, left, self);
             self.pattern = pattern;
-            let rs = frame.wgpu_render_state().expect("wgpu");
             let mut view = std::mem::replace(&mut self.view3d, View3d::placeholder());
             view.show(ui, right, self, rs);
             self.view3d = view;

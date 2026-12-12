@@ -280,6 +280,7 @@ pub fn tshirt_project() -> Project {
         pins: vec![],
         grading: None,
         trims: Default::default(),
+        design: Default::default(),
     }
 }
 

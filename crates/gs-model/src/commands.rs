@@ -228,6 +228,8 @@ pub enum Command {
         piece_id: String,
         id: String,
     },
+    /// Farben und Druckmotive (schneller Entwurf) ersetzen.
+    SetDesign(crate::design::Design),
     /// Setzt oder entfernt den Größensatz.
     SetGrading(Option<crate::grading::Grading>),
     /// Wählt die Größe, die simuliert und angezeigt wird.
@@ -498,6 +500,8 @@ impl Command {
                 next.seams.retain(|s| !s.touches(id));
                 next.pins.retain(|x| &x.piece_id != id);
                 next.trims.remove_piece(id);
+                next.design.prints.retain(|x| &x.piece_id != id);
+                next.design.colors.retain(|x| &x.piece_id != id);
                 Ok(next)
             }
             Command::RenamePiece { id, name } => map_piece(p, id, |pc| {
@@ -830,6 +834,23 @@ impl Command {
                 pt.allowance = width.map(clean_width);
                 Ok(())
             }),
+            Command::SetDesign(d) => {
+                let mut d = d.clone();
+                d.prints.retain(|pr| p.piece(&pr.piece_id).is_some());
+                for pr in &mut d.prints {
+                    pr.width = pr.width.clamp(5.0, 2000.0);
+                    pr.opacity = pr.opacity.clamp(0.0, 1.0);
+                }
+                for m in &mut d.patterns {
+                    m.tile = m.tile.clamp(5.0, 2000.0);
+                    m.opacity = m.opacity.clamp(0.0, 1.0);
+                    m.pieces.retain(|id| p.piece(id).is_some());
+                }
+                Ok(Project {
+                    design: d,
+                    ..p.clone()
+                })
+            }
             Command::SetGrading(g) => Ok(Project {
                 grading: g.clone().and_then(|g| g.sanitized()),
                 ..p.clone()

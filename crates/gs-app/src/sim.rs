@@ -39,6 +39,8 @@ impl AnySolver {
 pub fn structure_key(project: &Project) -> String {
     let mut p = project.clone();
     p.pins.clear();
+    // Farben und Druckmotive ändern nur die Darstellung
+    p.design = Default::default();
     p.trims = sim_trims(project);
     for pc in &mut p.pieces {
         if pc.state == PieceState::Frozen {

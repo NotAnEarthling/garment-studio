@@ -710,6 +710,9 @@ pub struct Project {
     /// Steppnähte, Knöpfe, Knopflöcher, Reißverschlüsse.
     #[serde(default, skip_serializing_if = "crate::trims::Trims::is_empty")]
     pub trims: crate::trims::Trims,
+    /// Farben und Druckmotive (schneller Entwurf); nur Darstellung.
+    #[serde(default, skip_serializing_if = "crate::design::Design::is_empty")]
+    pub design: crate::design::Design,
 }
 
 impl Project {

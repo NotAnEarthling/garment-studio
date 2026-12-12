@@ -134,6 +134,46 @@ fn fs_mesh(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   return vec4f(shade(base, i.nrm, i.world, code == 255u && !front), 1.0);
 }
 
+// Bedruckter Stoff (schneller Entwurf): Farbe und Motive aus dem Atlas, Innenseite in
+// der Teilfarbe. Leichter Stoffglanz am Rand, damit Jersey nicht wie Kunststoff wirkt.
+@group(1) @binding(0) var surf_tex: texture_2d<f32>;
+@group(1) @binding(1) var surf_samp: sampler;
+
+struct PrintOut {
+  @builtin(position) clip: vec4f,
+  @location(0) world: vec3f,
+  @location(1) nrm: vec3f,
+  @location(2) col: vec4f,
+  @location(3) uv: vec2f,
+};
+
+@vertex
+fn vs_print(@location(0) pos: vec4f, @location(1) nrm: vec4f, @location(2) col: vec4f, @location(3) uv: vec2f) -> PrintOut {
+  var o: PrintOut;
+  o.clip = cam.view_proj * vec4f(pos.xyz, 1.0);
+  o.world = pos.xyz;
+  o.nrm = nrm.xyz;
+  o.col = col;
+  o.uv = uv;
+  return o;
+}
+
+@fragment
+fn fs_print(i: PrintOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  // Textur ist sRGB: der Wert kommt schon linear an
+  let t = textureSample(surf_tex, surf_samp, i.uv).rgb;
+  let inner = pow(i.col.rgb, vec3f(2.2));
+  let n = normalize(i.nrm);
+  let v = normalize(cam.eye.xyz - i.world);
+  var base = t;
+  if (!front) { base = inner; }
+  var c = shade(base, i.nrm, i.world, !front);
+  // Stoffglanz: flach gesehene Fasern streuen etwas Licht zurück
+  let sheen = pow(1.0 - abs(dot(n, v)), 4.0) * 0.08;
+  c = c + base * sheen;
+  return vec4f(c, 1.0);
+}
+
 // Durchscheinender Stoff: hell, an flach gesehenen Rändern dichter wie dünner Tüll.
 @fragment
 fn fs_ghost(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
