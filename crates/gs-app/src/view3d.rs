@@ -36,6 +36,11 @@ impl View3d {
         }
     }
 
+    /// Aktuelle Kamera (für Bildausgaben).
+    pub fn camera(&self) -> OrbitCamera {
+        self.camera
+    }
+
     pub fn reset_camera(&mut self) {
         self.camera = OrbitCamera::default();
     }

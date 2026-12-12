@@ -28,5 +28,9 @@ path = "src/bin/shots.rs"
 name = "gs-avatar-shots"
 path = "src/bin/avatar_shots.rs"
 
+[[bin]]
+name = "gs-mockup"
+path = "src/bin/mockup.rs"
+
 [lints]
 workspace = true

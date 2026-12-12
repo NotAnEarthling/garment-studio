@@ -1447,6 +1447,7 @@ dependencies = [
  "gs-model",
  "gs-render",
  "gs-sim",
+ "image",
  "log",
  "rfd",
  "serde_json",

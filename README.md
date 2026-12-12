@@ -176,6 +176,26 @@ Größen. Einzelheiten: [docs/gradierung-und-ausgabe.md](docs/gradierung-und-aus
 | --- |
 | ![Größen 34, 38, 46](docs/bilder/gradierung-34-38-46.png) |
 
+## Easy-Design (schneller Entwurf)
+
+**Ansicht → Easy-Design-Modus** (oder Knopf „Easy-Design“) blendet die Schnittkonstruktion aus:
+fertige Vorlage wählen (T-Shirt, Hemd, Jacke, Rock, Kräuselrock), Stoff und Farben setzen,
+Druckmotive (PNG/JPEG mit Transparenz) auflegen und mit Reglern verschieben, drehen,
+skalieren. Ein Motiv liegt auf dem Schnittteil wie ein echter Druck und verzieht sich mit dem
+Stoff. **Bilder speichern** gibt PNG bis 4K aus, aus der aktuellen oder aus festen Ansichten,
+auf Wunsch mit durchsichtigem Hintergrund. Farben und Motive stehen in der Projektdatei
+(`design`) und ändern die Simulation nicht. Ohne Fenster:
+
+```
+gs-mockup --vorlage tshirt --farbe 1f3a5f --motiv logo.png \
+          --motiv ruecken.png --teil back --y 500 --breite 300 \
+          --groesse 3840x2160 --ansichten vorn,schraeg,hinten -o bilder
+```
+
+`--transparent` lässt den Hintergrund weg, `--dreh 72` schreibt Bilder für eine Drehung,
+`--speichern entwurf.garment.json` legt den Entwurf als Projekt ab. Die App öffnet ihn mit
+`garment-studio entwurf.garment.json --easy`.
+
 ## Starten
 
 Rust installieren (<https://rustup.rs>), dann im Projektordner:
@@ -214,7 +234,7 @@ als Download ab.
 | `gs-avatar` | Menschenfigur (Maße, Skelett, Posen), Schaufensterpuppe, GLB-Import, Körperzylinder (`body`), Abstandsfeld |
 | `gs-sim` | Simulation: Aufbau, CPU-Solver, GPU-Solver (`xpbd.wgsl`) |
 | `gs-export` | UV-Layout, Gewichtsübertragung, GLB-Ausgabe |
-| `gs-render` | 3D-Darstellung mit wgpu, Bilder ohne Fenster (`gs-shots`) |
+| `gs-render` | 3D-Darstellung mit wgpu, Druckmotive, Bilder ohne Fenster (`gs-shots`, `gs-mockup`) |
 | `gs-app` | Desktop-Programm |
 
 ## Prüfen
