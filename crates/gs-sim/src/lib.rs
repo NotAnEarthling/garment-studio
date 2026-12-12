@@ -14,6 +14,7 @@ pub mod refit;
 pub mod selfcol;
 mod setup;
 pub mod transfer;
+pub mod wind;
 
 pub use cpu::CpuSolver;
 pub use gpu::{GpuContext, GpuSolver};
@@ -24,6 +25,7 @@ pub use setup::{
     grain_angle_of, gravity_scale, hinge_measure_at, hinge_weights, membrane_rest, pinned_vertices,
     seam_scale, settle_damping, weld_groups, weld_strength,
 };
+pub use wind::{Wind, wind_at};
 
 use glam::Vec3;
 use gs_avatar::{AvatarData, BodyFrames, Sdf, body_frames};
@@ -66,6 +68,8 @@ pub trait Solver {
     fn set_body(&mut self, sdf: &Sdf) -> bool;
     /// Setzt die simulierte Zeit (z. B. nach dem Nähen, damit die Nähte geschlossen bleiben).
     fn set_time(&mut self, t: f32);
+    /// Wind für die Vorschau (Vorgabe: windstill).
+    fn set_wind(&mut self, wind: Wind);
 }
 
 /// Datenmodell -> Netz -> Ausgangslage -> Solver-Eingabe.

@@ -263,6 +263,34 @@ impl Poser<'_> {
     }
 }
 
+/// Gehen auf der Stelle in Phase `phase` (0…1, ein Doppelschritt): Beine schwingen
+/// gegengleich, das Knie beugt sich in der Schwungphase, die Arme pendeln gegen die Beine.
+/// Bei Phase 0,25 entspricht die Haltung etwa der Pose „Gehen“.
+pub(crate) fn apply_walk(p: &mut Poser, b: &PoseBones, phase: f32) {
+    let v = |s: f32, x: f32, y: f32, z: f32| Vec3::new(s * x, y, z);
+    let tau = std::f32::consts::TAU;
+    for (k, s, shift) in [(0, 1.0, 0.0), (1, -1.0, 0.5)] {
+        let a = (phase + shift) * tau;
+        let swing = a.sin();
+        // Schwungphase: Bein bewegt sich nach vorn (cos > 0), Knie am stärksten gebeugt,
+        // kurz nachdem der Fuß hinten abhebt
+        let flex = (a + 0.6).cos().max(0.0);
+        let thigh = 0.1 + 0.32 * swing;
+        p.aim(b.thigh[k], v(s, 0.05, -1.0, thigh));
+        p.aim(b.calf[k], v(s, 0.03, -1.0, thigh - 0.12 - 0.8 * flex));
+        p.restore(b.foot[k]);
+        p.rotate(
+            b.foot[k],
+            Quat::from_rotation_x(0.1 - 0.35 * swing + 0.3 * flex),
+        );
+        // Arm derselben Seite schwingt gegen das Bein
+        let z = -0.3 * swing;
+        p.aim(b.upperarm[k], v(s, 0.15, -1.0, z));
+        p.aim(b.lowerarm[k], v(s, 0.1, -1.0, z * 1.6 + 0.25));
+        p.aim(b.hand[k], v(s, 0.05, -1.0, z * 1.6 + 0.2));
+    }
+}
+
 /// Posiert die Figur; bei „Sitzen“ und „Radfahren“ kommt dazu, wo sie sitzt.
 pub(crate) fn apply_pose(p: &mut Poser, b: &PoseBones, pose: Pose) -> Option<SeatFit> {
     // Seite 0 = links (+x), 1 = rechts (−x)

@@ -440,6 +440,44 @@ impl RefitPlan {
         })
     }
 
+    /// Gehzyklus: erst in Stufen von `from` zur ersten Phase von `cycle`, danach durch alle
+    /// Phasen und zurück zur ersten. Liefert den Plan und die Stufe, ab der sich der Zyklus
+    /// wiederholt (dort ist die Form gleich der letzten). `new` liefert Netz und Körperteile.
+    pub fn cycle(from: &[Vec3], cycle: &[Vec<Vec3>], new: &AvatarData) -> Option<(Self, usize)> {
+        let first = cycle.first()?;
+        if from.len() != first.len() || cycle.iter().any(|c| c.len() != first.len()) {
+            return None;
+        }
+        let max_move = from
+            .iter()
+            .zip(first)
+            .map(|(a, b)| a.distance(*b))
+            .fold(0.0f32, f32::max);
+        let lead = ((max_move / REFIT_STEP).ceil() as usize).clamp(1, REFIT_MAX_STAGES);
+        let mut bodies: Vec<Vec<Vec3>> = (0..=lead)
+            .map(|k| {
+                let t = k as f32 / lead as f32;
+                from.iter().zip(first).map(|(a, b)| a.lerp(*b, t)).collect()
+            })
+            .collect();
+        bodies.extend(cycle[1..].iter().cloned());
+        bodies.push(first.clone());
+        let mut shapes: Vec<&[Vec3]> = vec![from];
+        shapes.extend(cycle.iter().map(|c| c.as_slice()));
+        let grid = SdfGrid::around(&shapes, Sdf::AVATAR_CELL, Sdf::AVATAR_MARGIN);
+        Some((
+            Self {
+                indices: new.indices.clone(),
+                parts: body_parts(new),
+                bodies,
+                grid,
+                prop: None,
+                lifts: Vec::new(),
+            },
+            lead,
+        ))
+    }
+
     /// Mit Requisit: nach den Körperstufen wird es um [`Prop::lift`] abgesenkt eingesetzt und
     /// in Schritten von [`PROP_STEP`] angehoben, so dass es den Stoff unter dem
     /// Körper nach oben drückt (wie beim Hinsetzen).
@@ -492,10 +530,21 @@ impl RefitPlan {
             // Hebestufe: der Körper bewegt sich nicht mehr
             return x.to_vec();
         }
+        self.carry_between(&self.bodies[k - 1], &self.bodies[k], x, neighbors)
+    }
+
+    /// Führt die Stoffpunkte `x` von Körperform `from` zu `to` mit (beide mit dem Netz des
+    /// Plans, etwa Zwischenformen zweier Stufen).
+    pub fn carry_between(
+        &self,
+        from: &[Vec3],
+        to: &[Vec3],
+        x: &[[f32; 4]],
+        neighbors: &[Vec<u32>],
+    ) -> Vec<[f32; 4]> {
         let old: Vec<Vec3> = x.iter().map(|p| Vec3::from_slice(p)).collect();
-        let binding =
-            BodyBinding::bind(&self.bodies[k - 1], &self.indices, Some(&self.parts), &old);
-        let mut new = binding.apply(&self.bodies[k], &self.indices);
+        let binding = BodyBinding::bind(from, &self.indices, Some(&self.parts), &old);
+        let mut new = binding.apply(to, &self.indices);
         smooth_displacement(&old, &mut new, neighbors, &binding.distance(), 12);
         // Festgehaltene Punkte (Pins, eingefrorene Teile) bleiben stehen.
         new.iter()
@@ -537,6 +586,13 @@ pub struct RefitRun {
     frames_left: usize,
     settle_left: usize,
     frames_per_stage: usize,
+    /// Wiederholung (Gehzyklus): nach der letzten Stufe weiter ab dieser Stufe; die Felder
+    /// des Zyklus bleiben dafür erhalten
+    looping: Option<usize>,
+    /// im Zyklus: aktuelle Stufe, deren Bilder den Körper schrittweise bewegen
+    walking_stage: Option<usize>,
+    /// gezeigte Zwischenform des Körpers im Zyklus
+    shown: Option<Vec<Vec3>>,
 }
 
 impl RefitRun {
@@ -564,12 +620,61 @@ impl RefitRun {
             frames_left: 0,
             settle_left: settle_frames,
             frames_per_stage: frames_per_stage.max(1),
+            looping: None,
+            walking_stage: None,
+            shown: None,
         }
+    }
+
+    /// Endloser Durchlauf eines Plans aus [`RefitPlan::cycle`] (Stufe `loop_from` hat die
+    /// Form der letzten Stufe).
+    pub fn looping(
+        plan: RefitPlan,
+        setup: &SimSetup,
+        frames_per_stage: usize,
+        loop_from: usize,
+    ) -> Self {
+        let mut run = Self::start(plan, setup, frames_per_stage, 0);
+        run.looping = Some(loop_from.min(run.plan.stages().saturating_sub(1)));
+        run
+    }
+
+    /// Läuft ein Zyklus (statt eines Übergangs mit Ende)?
+    pub fn is_looping(&self) -> bool {
+        self.looping.is_some()
     }
 
     /// Körperform der aktuellen Stufe.
     pub fn body(&self) -> &[Vec3] {
-        self.plan.body_at(self.next.saturating_sub(1))
+        match &self.shown {
+            Some(b) => b,
+            None => self.plan.body_at(self.next.saturating_sub(1)),
+        }
+    }
+
+    /// Im Zyklus: Körper in Stufe `k` auf Bild `j` (von `frames_per_stage`) stellen. Der
+    /// Stoff wird dabei nicht verschoben: das Abstandsfeld wandert stetig zwischen den
+    /// Formen der Stufe (lineare Mischung der Felder), und der Stoff folgt allein durch
+    /// Kollision, Reibung und seine eigene Trägheit, wie bei einer echten Bewegung.
+    /// (Jedes Bild mitgeschobener Stoff bekam Beulen.)
+    fn sub_move(&mut self, solver: &mut dyn Solver, k: usize, j: usize) {
+        let t = j as f32 / self.frames_per_stage as f32;
+        let (Some(a), Some(b)) = (self.ready.get(&(k - 1)), self.ready.get(&k)) else {
+            return;
+        };
+        let mut sdf = a.clone();
+        for (x, y) in sdf.data.iter_mut().zip(&b.data) {
+            *x += (*y - *x) * t;
+        }
+        solver.set_body(&sdf);
+        self.shown = Some(
+            self.plan
+                .body_at(k - 1)
+                .iter()
+                .zip(self.plan.body_at(k))
+                .map(|(p, q)| p.lerp(*q, t))
+                .collect(),
+        );
     }
 
     /// Absenkung des Requisits in der aktuellen Stufe (`None`: noch nicht da).
@@ -607,17 +712,40 @@ impl RefitRun {
         }
         if self.frames_left > 0 {
             self.frames_left -= 1;
+            if let Some(k) = self.walking_stage {
+                let j = self.frames_per_stage - self.frames_left;
+                self.sub_move(solver, k, j);
+                return RefitStep::Stage(k);
+            }
             return RefitStep::Step;
+        }
+        if let Some(from) = self.looping
+            && self.next > self.plan.stages()
+        {
+            self.next = from + 1;
         }
         let k = self.next;
         if k <= self.plan.stages() {
-            let Some(sdf) = self.ready.remove(&k) else {
+            let keep = self.looping.is_some_and(|from| k > from);
+            let Some(sdf) = self.ready.get(&k) else {
                 return RefitStep::Wait;
             };
-            let x = solver.positions();
-            let moved = self.plan.carry(k, &x, &self.neighbors);
-            solver.set_body(&sdf);
-            solver.set_positions(&moved);
+            if keep {
+                // Körper über die Bilder der Stufe stetig bewegen
+                self.walking_stage = Some(k);
+                self.sub_move(solver, k, 1);
+            } else {
+                let x = solver.positions();
+                let moved = self.plan.carry(k, &x, &self.neighbors);
+                solver.set_body(sdf);
+                solver.set_positions(&moved);
+                // die erste Form des Zyklus braucht der Zyklus wieder
+                if self.looping != Some(k) {
+                    self.ready.remove(&k);
+                }
+                self.walking_stage = None;
+                self.shown = None;
+            }
             self.frames_left = self.frames_per_stage - 1;
             self.next += 1;
             return RefitStep::Stage(k);
@@ -739,4 +867,24 @@ pub fn body_through_cloth(
             best.is_some_and(|(_, depth, side)| depth < -margin && side < (-depth).max(0.004))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gehzyklus_kehrt_zur_ersten_phase_zurueck() {
+        let a = gs_avatar::build_mannequin();
+        let shift =
+            |d: f32| -> Vec<Vec3> { a.positions.iter().map(|p| *p + Vec3::X * d).collect() };
+        let cycle = vec![shift(0.04), shift(0.05), shift(0.06)];
+        let (plan, from) = RefitPlan::cycle(&a.positions, &cycle, &a).unwrap();
+        // Übergang in Stufen bis zur ersten Phase, dann die übrigen Phasen und zurück
+        assert_eq!(from, 2);
+        assert_eq!(plan.stages(), from + cycle.len());
+        assert_eq!(plan.body_at(from), plan.body_at(plan.stages()));
+        assert_eq!(plan.body_at(0), a.positions.as_slice());
+        assert!(RefitPlan::cycle(&a.positions[1..], &cycle, &a).is_none());
+    }
 }

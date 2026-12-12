@@ -45,6 +45,7 @@ pub struct CpuSolver {
     weld_ref: Vec<[f32; 4]>,
     /// Beruhigung nach dem Nähen möglich; endet, sobald die Figur wechselt
     settling: bool,
+    wind: crate::Wind,
 }
 
 impl CpuSolver {
@@ -57,6 +58,7 @@ impl CpuSolver {
         let mut s = Self {
             weld_ref: vec![[0.0; 4]; n],
             settling: true,
+            wind: Default::default(),
             layered,
             setup,
             sdf,
@@ -91,7 +93,7 @@ impl CpuSolver {
             let sew = seam_scale(self.time, sew_time);
             // Während des Nähens wirkt die Schwerkraft erst allmählich, damit die
             // Teile nicht vom Körper rutschen, bevor die Nähte geschlossen sind.
-            self.predict(dt, gravity * gravity_scale(sew));
+            self.predict(dt, gravity * gravity_scale(sew), gravity_scale(sew));
             self.solve_constraints(dt, sew);
             self.weld(weld_strength(self.time, sew_time));
             if self_active(sew) {
@@ -123,10 +125,17 @@ impl CpuSolver {
         }
     }
 
-    fn predict(&mut self, dt: f32, gravity: f32) {
+    /// `wind_scale`: Anteil des Winds (während des Nähens wie die Schwerkraft gedämpft).
+    fn predict(&mut self, dt: f32, gravity: f32, wind_scale: f32) {
         if let Some((i, t)) = self.grabbed {
             self.x[i] = [t.x, t.y, t.z, 0.0];
         }
+        let (wind, time) = (self.wind, self.time);
+        let windy = !wind.is_calm() && wind_scale > 0.0;
+        let wind = crate::Wind {
+            velocity: wind.velocity.map(|c| c * wind_scale),
+            gust: wind.gust,
+        };
         let body = |(x, (prev, v)): (&mut [f32; 4], (&mut [f32; 4], &mut [f32; 4]))| {
             prev[0] = x[0];
             prev[1] = x[1];
@@ -135,6 +144,13 @@ impl CpuSolver {
                 return;
             }
             v[1] -= gravity * dt;
+            if windy {
+                let air = crate::wind::wind_at(&wind, Vec3::new(x[0], x[1], x[2]), time);
+                let k = (crate::wind::WIND_DRAG * dt).min(1.0);
+                v[0] += (air.x - v[0]) * k;
+                v[1] += (air.y - v[1]) * k;
+                v[2] += (air.z - v[2]) * k;
+            }
             x[0] += v[0] * dt;
             x[1] += v[1] * dt;
             x[2] += v[2] * dt;
@@ -459,6 +475,9 @@ impl Solver for CpuSolver {
     }
     fn set_time(&mut self, t: f32) {
         self.time = t;
+    }
+    fn set_wind(&mut self, wind: crate::Wind) {
+        self.wind = wind;
     }
     fn set_fixed(&mut self, index: usize, at: Option<Vec3>) {
         if index >= self.setup.count {

@@ -419,6 +419,60 @@ impl GarmentApp {
         true
     }
 
+    /// Figur geht auf der Stelle, der Stoff folgt (Vorschau). Braucht eine Menschenfigur
+    /// und schon drapierten Stoff.
+    pub fn start_walk(&mut self) -> Result<(), String> {
+        let up_to_date = self.built_revision == Some(self.history.revision());
+        let Some(sim) = &mut self.sim else {
+            return Err("Noch keine Simulation".into());
+        };
+        if sim.walking() {
+            return Ok(());
+        }
+        if !up_to_date || !sim.draped() {
+            return Err("Erst anziehen lassen, dann gehen".into());
+        }
+        let cycle = self
+            .avatar_panel
+            .walk_cycle(&self.avatar, crate::sim::WALK_PHASES)
+            .ok_or("Gehen geht nur mit einer Menschenfigur")?;
+        let from: Vec<glam::Vec3> = match &sim.refit {
+            Some(r) => r.body().to_vec(),
+            None => self.avatar.positions.clone(),
+        };
+        let (plan, loop_from) =
+            RefitPlan::cycle(&from, &cycle, &self.avatar).ok_or("Gehzyklus passt nicht")?;
+        let x: Vec<glam::Vec3> = sim
+            .positions()
+            .iter()
+            .map(|p| glam::Vec3::from_slice(p))
+            .collect();
+        let time = sim.time();
+        let placeholder = Sdf::far(&plan.grid);
+        let avatar = self.avatar.clone();
+        let mut s = self
+            .build_sim(&avatar, &placeholder, Some(&x))
+            .ok_or("Simulation ließ sich nicht aufbauen")?;
+        s.start_walk(plan, loop_from, time);
+        self.sim = Some(s);
+        self.built_revision = Some(self.history.revision());
+        self.upload_prop(None);
+        self.status = "Figur geht".into();
+        Ok(())
+    }
+
+    /// Gehen beenden: die Figur kehrt in ihre Haltung zurück, der Stoff folgt.
+    pub fn stop_walk(&mut self) {
+        if !self.sim.as_ref().is_some_and(|s| s.walking()) {
+            return;
+        }
+        let avatar = self.avatar.clone();
+        let prop = self.prop.clone();
+        if !self.follow_avatar(&avatar, prop) {
+            self.reset_sim();
+        }
+    }
+
     fn open_project(&mut self) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Garment Studio", &["json"])
@@ -1338,14 +1392,17 @@ impl GarmentApp {
             ui.label(&self.status);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(s) = &mut self.sim {
-                    if let Some(r) = &s.refit {
+                    if s.walking() {
+                        ui.label("Figur geht");
+                        ui.separator();
+                    } else if let Some(r) = &s.refit {
                         let (k, n) = r.progress();
                         ui.label(format!("Figur wechselt: Stufe {k} von {n}"));
                         ui.separator();
                     }
                     let kind = s.solver.as_dyn().kind();
                     let t = s.time();
-                    if let Some(m) = s.metrics {
+                    if let Some(m) = s.metrics.filter(|_| !s.walking()) {
                         ui.label(format!(
                             "Naht {:.2} mm · Dehnung {:.1} % · in Figur {}",
                             m.seam_mean * 1000.0,

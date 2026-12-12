@@ -232,7 +232,7 @@ struct GroundOut {
 @vertex
 fn vs_ground(@builtin(vertex_index) vi: u32) -> GroundOut {
   var corners = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
-  let c = corners[vi] * 3.0;
+  let c = corners[vi] * 60.0;
   var o: GroundOut;
   o.world = vec3f(c.x, 0.0, c.y);
   o.clip = cam.view_proj * vec4f(o.world, 1.0);
@@ -247,7 +247,10 @@ fn fs_ground(i: GroundOut) -> @location(0) vec4f {
   let fade = clamp(1.0 - r / 2.6, 0.0, 1.0);
   let base = vec3f(0.80, 0.81, 0.83);
   let c = mix(base, vec3f(0.70, 0.71, 0.74), line * 0.6 * fade);
-  return vec4f(mix(vec3f(0.86, 0.87, 0.89), c, fade), 1.0);
+  let near = mix(vec3f(0.86, 0.87, 0.89), c, fade);
+  // in der Ferne weich in den Hintergrund (Farbe wie beim Löschen), ohne sichtbare Bodenkante
+  let far = clamp((r - 3.0) / 25.0, 0.0, 1.0);
+  return vec4f(mix(near, vec3f(0.74, 0.76, 0.79), far), 1.0);
 }
 
 // Normalen des Stoffs aus den aktuellen Positionen: je Punkt Summe der Flächennormalen

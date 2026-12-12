@@ -22,7 +22,7 @@ use crate::{AvatarData, Bone, Skin, SurfaceKind, SurfacePart, bake_sdf, estimate
 use data::{Model, model};
 use glam::{Mat4, Vec3};
 use measure::{Body, Levels, Regions};
-use pose::{PoseBones, Poser, apply_pose, bone_frame, skin_dq};
+use pose::{PoseBones, Poser, apply_pose, apply_walk, bone_frame, skin_dq};
 use serde::{Deserialize, Serialize};
 use shape::{Controls, LocalPair, ShapeBase, compose, macro_mix};
 use std::cell::Cell;
@@ -479,7 +479,7 @@ pub fn build_human(params: &HumanParams) -> Human {
         tails,
         underwear,
     };
-    let (avatar, seat) = pose_avatar(params, &rest);
+    let (avatar, seat) = pose_avatar(params, &rest, None);
     Human {
         params: params.clone(),
         avatar,
@@ -498,7 +498,48 @@ impl Human {
         self.params.hair_rgb = params.hair_rgb;
         self.params.hair = params.hair;
         self.params.name = params.name.clone();
-        (self.avatar, self.seat) = pose_avatar(&self.params, &self.rest);
+        (self.avatar, self.seat) = pose_avatar(&self.params, &self.rest, None);
+    }
+
+    /// Gehzyklus als Folge von Körperformen (`phases` Stufen eines Doppelschritts, gehen
+    /// auf der Stelle wie auf einem Laufband). Alle Formen haben das Netz von `avatar`.
+    pub fn walk_cycle(&self, phases: usize) -> Vec<Vec<Vec3>> {
+        let n = phases.max(2);
+        let posed: Vec<(Vec<Vec3>, f32)> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..n)
+                .map(|k| {
+                    scope.spawn(move || {
+                        let (a, _, floor) =
+                            pose_avatar_floor(&self.params, &self.rest, Some(k as f32 / n as f32));
+                        (a.positions, floor)
+                    })
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|j| j.join().expect("Gehphase"))
+                .collect()
+        });
+        // Jede Phase steht für sich auf dem Boden; von Phase zu Phase springt die Figur dabei
+        // um mehrere Zentimeter. Die Höhe deshalb über den Zyklus glätten und das Auf und Ab
+        // halbieren (die Füße sinken dabei höchstens etwa einen Zentimeter ein).
+        let floors: Vec<f32> = posed.iter().map(|p| p.1).collect();
+        let mean = floors.iter().sum::<f32>() / n as f32;
+        posed
+            .into_iter()
+            .enumerate()
+            .map(|(k, (mut pos, floor))| {
+                let smooth = (-2i32..=2)
+                    .map(|d| floors[(k as i32 + d).rem_euclid(n as i32) as usize])
+                    .sum::<f32>()
+                    / 5.0;
+                let target = mean + 0.5 * (smooth - mean);
+                let lift = floor - target;
+                for p in &mut pos {
+                    p.y += lift;
+                }
+                pos
+            })
+            .collect()
     }
 
     /// Muss die Form neu eingepasst werden, um `params` zu erreichen?
@@ -517,7 +558,22 @@ impl Human {
     }
 }
 
-fn pose_avatar(params: &HumanParams, rest: &Rest) -> (AvatarData, Option<SeatFit>) {
+fn pose_avatar(
+    params: &HumanParams,
+    rest: &Rest,
+    walk: Option<f32>,
+) -> (AvatarData, Option<SeatFit>) {
+    let (a, seat, _) = pose_avatar_floor(params, rest, walk);
+    (a, seat)
+}
+
+/// Wie [`pose_avatar`], liefert dazu, um wie viel die Figur abgesenkt wurde, damit sie auf
+/// dem Boden steht.
+fn pose_avatar_floor(
+    params: &HumanParams,
+    rest: &Rest,
+    walk: Option<f32>,
+) -> (AvatarData, Option<SeatFit>, f32) {
     let m = model();
     let parents: Vec<Option<usize>> = m.bones.iter().map(|b| b.parent).collect();
     let mut poser = Poser::new(&parents, &rest.heads, &rest.tails);
@@ -542,7 +598,13 @@ fn pose_avatar(params: &HumanParams, rest: &Rest) -> (AvatarData, Option<SeatFit
         fingers: [finger("l"), finger("r")],
         height,
     };
-    let mut seat = apply_pose(&mut poser, &pb, params.pose);
+    let mut seat = match walk {
+        Some(phase) => {
+            apply_walk(&mut poser, &pb, phase);
+            None
+        }
+        None => apply_pose(&mut poser, &pb, params.pose),
+    };
 
     let rest_normals = vertex_normals(&rest.positions, &m.indices);
     let (mut positions, _) = skin_dq(
@@ -720,7 +782,7 @@ fn pose_avatar(params: &HumanParams, rest: &Rest) -> (AvatarData, Option<SeatFit
         parts,
         overlay: Some(overlay),
     };
-    (avatar, seat)
+    (avatar, seat, floor)
 }
 
 /// Gesicht und Kopfhaar, in der Grundhaltung vermessen: Augenmitten, Mundlinie und

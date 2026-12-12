@@ -32,10 +32,18 @@ pub struct Print {
     /// Deckkraft 0…1
     #[serde(default = "one")]
     pub opacity: f64,
+    /// An den Kanten des Teils abschneiden; sonst läuft das Motiv über Nähte auf die
+    /// angenähten Teile weiter (Schriftzug von der Brust auf den Ärmel).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clip: bool,
 }
 
 fn one() -> f64 {
     1.0
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 impl Print {
@@ -166,6 +174,7 @@ mod tests {
             width: 200.0,
             rotation: 0.0,
             opacity: 1.0,
+            clip: false,
         };
         assert_eq!(p.uv([0.0, 400.0], 0.5), [0.5, 0.5]);
         // links oben im Teil = links oben im Bild

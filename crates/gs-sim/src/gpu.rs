@@ -83,6 +83,12 @@ struct Step {
     color_count: u32,
     friction: f32,
     weld: f32,
+    /// Luftgeschwindigkeit (m/s) und Böigkeit
+    wind: [f32; 4],
+    /// simulierte Zeit (für die Böen), Wind an (1) oder aus (0)
+    time: f32,
+    wind_on: f32,
+    _pad: [f32; 2],
 }
 
 #[repr(C)]
@@ -149,6 +155,7 @@ pub struct GpuSolver {
     /// Beruhigung nach dem Nähen möglich; endet, sobald die Figur wechselt
     settling: bool,
     _keep: Vec<wgpu::Buffer>,
+    wind: crate::Wind,
 }
 
 impl GpuSolver {
@@ -247,7 +254,10 @@ impl GpuSolver {
             wgpu::BufferUsages::UNIFORM,
         );
 
-        let align = d.limits().min_uniform_buffer_offset_alignment.max(32) as u64;
+        let align = d
+            .limits()
+            .min_uniform_buffer_offset_alignment
+            .max(std::mem::size_of::<Step>() as u32) as u64;
         let slots = Self::slots_per_frame(&setup) as u64;
         let step_buf = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Schrittparameter"),
@@ -508,6 +518,7 @@ impl GpuSolver {
             grabbed: None,
             pending_grab: None,
             time: 0.0,
+            wind: Default::default(),
             settling: true,
             vel,
             sdf_buf,
@@ -567,7 +578,7 @@ impl GpuSolver {
         let (step_data, slot_size) = (&mut self.step_data, self.slot_size as usize);
         let mut put = |p: Step| {
             let o = slot as usize * slot_size;
-            step_data[o..o + 32].copy_from_slice(bytemuck::bytes_of(&p));
+            step_data[o..o + std::mem::size_of::<Step>()].copy_from_slice(bytemuck::bytes_of(&p));
             slot += 1;
             slot - 1
         };
@@ -580,6 +591,13 @@ impl GpuSolver {
                 damping: damping + settle_damping(t, sew_time, weld_groups > 0 && self.settling),
                 seam_scale: sew,
                 friction: 1.0,
+                wind: {
+                    let k = gravity_scale(sew);
+                    let w = self.wind.velocity;
+                    [w[0] * k, w[1] * k, w[2] * k, self.wind.gust]
+                },
+                time: t,
+                wind_on: if self.wind.is_calm() { 0.0 } else { 1.0 },
                 ..Default::default()
             };
             plan.push((Kernel::Predict, put(base), count.div_ceil(WG)));
@@ -781,6 +799,9 @@ impl Solver for GpuSolver {
     }
     fn set_time(&mut self, t: f32) {
         self.time = t;
+    }
+    fn set_wind(&mut self, wind: crate::Wind) {
+        self.wind = wind;
     }
     fn set_fixed(&mut self, index: usize, at: Option<Vec3>) {
         if index >= self.setup.count {

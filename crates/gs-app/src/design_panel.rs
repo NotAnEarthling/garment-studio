@@ -10,8 +10,10 @@ use gs_model::presets::{
     gathered_skirt_project, jacket_project, shirt_project, skirt_project, tshirt_project,
 };
 use gs_model::{Command, Design, Print, Project};
-use gs_render::mockup::{SIZES, VIEWS, frame_camera};
+use gs_render::mockup::{SIZES, VIEWS, frame_camera, turntable};
+use gs_render::video::Mp4Video;
 use gs_render::{RenderOptions, Scene, bake_surface, load_print_images, piece_color};
+use gs_sim::Wind;
 use image::RgbaImage;
 use std::collections::HashMap;
 
@@ -50,6 +52,15 @@ pub struct EasyDesign {
     size: usize,
     view: usize,
     transparent: bool,
+    /// Wind (Vorschau): an, Richtung in Grad (0 = von vorn), Stärke m/s, Böigkeit 0…1
+    wind_on: bool,
+    wind_dir: f32,
+    wind_speed: f32,
+    wind_gust: f32,
+    /// Video: Länge (s), Bilder je Sekunde, einmal um die Figur drehen
+    video_secs: f32,
+    video_fps: u32,
+    video_spin: bool,
 }
 
 impl Default for EasyDesign {
@@ -64,6 +75,13 @@ impl Default for EasyDesign {
             size: 1,
             view: 5,
             transparent: false,
+            wind_on: false,
+            wind_dir: 20.0,
+            wind_speed: 4.0,
+            wind_gust: 0.5,
+            video_secs: 6.0,
+            video_fps: 30,
+            video_spin: true,
         }
     }
 }
@@ -77,7 +95,20 @@ fn sim_id(app: &GarmentApp) -> Option<usize> {
 impl EasyDesign {
     /// Nach jedem Bild: Oberfläche neu backen, wenn sich Entwurf oder Simulation geändert hat.
     pub fn update(app: &mut GarmentApp) {
+        let wind = app.easy.wind();
+        if let Some(sim) = app.sim.as_mut() {
+            sim.solver.as_dyn().set_wind(wind);
+        }
         Self::apply(app, LIVE_PX_PER_MM);
+    }
+
+    /// Wind der Vorschau (nur im Easy-Design-Modus).
+    fn wind(&self) -> Wind {
+        if self.on && self.wind_on {
+            Wind::from_direction(self.wind_dir, self.wind_speed, self.wind_gust)
+        } else {
+            Wind::default()
+        }
     }
 
     fn apply(app: &mut GarmentApp, px_per_mm: f32) {
@@ -149,6 +180,8 @@ impl EasyDesign {
         Self::prints_ui(app, ui);
         ui.separator();
         Self::patterns_ui(app, ui);
+        ui.separator();
+        Self::motion_ui(app, ui);
         ui.separator();
         Self::export_ui(app, ui);
     }
@@ -329,6 +362,7 @@ impl EasyDesign {
                     width,
                     rotation: 0.0,
                     opacity: 1.0,
+                    clip: false,
                 });
                 app.easy.selected = Some(id);
                 changed = true;
@@ -405,6 +439,10 @@ impl EasyDesign {
                     ui.add(egui::Slider::new(&mut pr.rotation, -180.0..=180.0).text("Drehung (°)"));
                 edit(ui, r);
                 let r = ui.add(egui::Slider::new(&mut pr.opacity, 0.0..=1.0).text("Deckkraft"));
+                edit(ui, r);
+                let r = ui
+                    .checkbox(&mut pr.clip, "An der Naht abschneiden")
+                    .on_hover_text("Aus: das Motiv läuft über Nähte auf angenähte Teile weiter");
                 edit(ui, r);
                 ui.horizontal(|ui| {
                     if ui.button("Mittig setzen").clicked()
@@ -531,6 +569,46 @@ impl EasyDesign {
         }
     }
 
+    fn motion_ui(app: &mut GarmentApp, ui: &mut Ui) {
+        ui.strong("Bewegung");
+        let e = &mut app.easy;
+        let was = e.wind_on;
+        ui.checkbox(&mut e.wind_on, "Wind");
+        ui.add_enabled_ui(e.wind_on, |ui| {
+            ui.add(
+                egui::Slider::new(&mut e.wind_dir, 0.0..=359.0)
+                    .suffix("°")
+                    .text("aus Richtung (0 = von vorn)"),
+            );
+            ui.add(
+                egui::Slider::new(&mut e.wind_speed, 0.0..=15.0)
+                    .suffix(" m/s")
+                    .text("Stärke"),
+            );
+            ui.add(egui::Slider::new(&mut e.wind_gust, 0.0..=1.0).text("Böen"));
+        });
+        if e.wind_on
+            && !was
+            && let Some(s) = &mut app.sim
+        {
+            s.running = true;
+        }
+        let walking = app.sim.as_ref().is_some_and(|s| s.walking());
+        let human = app.avatar_panel.is_human(&app.avatar);
+        if walking {
+            if ui.button("Stehen bleiben").clicked() {
+                app.stop_walk();
+            }
+        } else if ui
+            .add_enabled(human, egui::Button::new("Gehen"))
+            .on_disabled_hover_text("Gehen geht nur mit einer Menschenfigur")
+            .clicked()
+            && let Err(e) = app.start_walk()
+        {
+            app.status = e;
+        }
+    }
+
     fn export_ui(app: &mut GarmentApp, ui: &mut Ui) {
         ui.strong("Bilder ausgeben");
         egui::ComboBox::from_label("Größe")
@@ -556,6 +634,28 @@ impl EasyDesign {
             .clicked()
         {
             Self::export(app);
+        }
+        ui.add_space(4.0);
+        ui.strong("Video (MP4)");
+        ui.add(
+            egui::Slider::new(&mut app.easy.video_secs, 2.0..=30.0)
+                .suffix(" s")
+                .text("Länge"),
+        );
+        egui::ComboBox::from_label("Bilder je Sekunde")
+            .selected_text(app.easy.video_fps.to_string())
+            .show_ui(ui, |ui| {
+                for f in [24, 30, 60] {
+                    ui.selectable_value(&mut app.easy.video_fps, f, f.to_string());
+                }
+            });
+        ui.checkbox(&mut app.easy.video_spin, "Einmal ganz herum (360°)");
+        ui.label("Wind und Gehen laufen im Video weiter.");
+        if ui
+            .add_enabled(app.sim.is_some(), egui::Button::new("Video speichern …"))
+            .clicked()
+        {
+            Self::export_video(app);
         }
     }
 
@@ -623,6 +723,90 @@ impl EasyDesign {
             }
         }
         app.status = format!("{} Bild(er) gespeichert: {}", saved.len(), saved.join(", "));
+    }
+}
+
+impl EasyDesign {
+    /// Video in der gewählten Größe: Kamera dreht einmal um die Figur (oder steht still),
+    /// laufende Simulation (Wind, Gehen) rechnet zwischen den Bildern weiter.
+    fn export_video(app: &mut GarmentApp) {
+        let (_, w, h) = SIZES[app.easy.size];
+        let name = app.history.present().name.clone();
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("MP4-Video", &["mp4"])
+            .set_file_name(format!("{name}.mp4"))
+            .save_file()
+        else {
+            return;
+        };
+        Self::apply(app, EXPORT_PX_PER_MM);
+        let Some(sim) = app.sim.as_mut() else {
+            return;
+        };
+        let x = sim.positions();
+        let aspect = w as f32 / h as f32;
+        let yaw = match app.easy.view {
+            1..=4 => Some(VIEWS[app.easy.view - 1].1),
+            0 => None,
+            _ => Some(0.0),
+        };
+        let cam = match yaw {
+            // ganze Figur im Bild
+            Some(y) => frame_camera(
+                x.iter()
+                    .map(|p| Vec3::new(p[0], p[1], p[2]))
+                    .chain(app.avatar.positions.iter().copied()),
+                y,
+                0.08,
+                aspect,
+                0.08,
+            ),
+            None => app.view3d.camera(),
+        };
+        let fps = app.easy.video_fps.max(1);
+        let n = ((app.easy.video_secs * fps as f32).round() as usize).max(1);
+        let steps = 60.0 / fps as f32;
+        let mut mp4 = match Mp4Video::create(&path, [w, h], fps) {
+            Ok(v) => v,
+            Err(e) => {
+                app.status = format!("Video nicht angelegt: {e}");
+                return;
+            }
+        };
+        let opts = RenderOptions { transparent: false };
+        let mut owed = 0.0f32;
+        for k in 0..n {
+            if k > 0 {
+                owed += steps;
+                while owed >= 1.0 {
+                    owed -= 1.0;
+                    app.advance_frame();
+                }
+            }
+            let view = if app.easy.video_spin {
+                turntable(&cam, k, n)
+            } else {
+                cam
+            };
+            let scene = Scene {
+                avatar: Some(&app.avatar_gpu),
+                prop: app.prop_gpu.as_ref(),
+                cloth: app.sim.as_ref().map(|s| &s.cloth),
+                trims: app.sim.as_ref().map(|s| &s.trims),
+                show_avatar: app.show_avatar,
+            };
+            let img = app
+                .renderer
+                .capture_with(&app.ctx, [w, h], &view, &scene, opts);
+            if let Err(e) = mp4.push(&img) {
+                app.status = format!("Video abgebrochen: {e}");
+                return;
+            }
+        }
+        app.status = match mp4.finish() {
+            Ok(f) => format!("Video gespeichert: {} ({f} Bilder)", path.display()),
+            Err(e) => format!("Video nicht gespeichert: {e}"),
+        };
     }
 }
 

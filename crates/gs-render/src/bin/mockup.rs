@@ -9,10 +9,16 @@
 //! Optionen: `--vorlage tshirt|hemd|jacke|rock|kraeuselrock`, `--projekt DATEI`,
 //! `--figur frau|mann|puppe`, `--farbe RRGGBB` (alle Teile), `--teilfarbe TEIL=RRGGBB`,
 //! `--motiv BILD` (danach gelten `--teil`, `--x`, `--y`, `--breite`, `--drehung`,
-//! `--deckkraft` für dieses Motiv), `--muster BILD` (Allover, danach `--kachel MM`,
+//! `--deckkraft`, `--abschneiden` (nicht über Nähte) für dieses Motiv), `--muster BILD` (Allover, danach `--kachel MM`,
 //! `--musterdrehung GRAD`, `--musterteile front,back`), `--groesse BxH`, `--ansichten vorn,schraeg,seite,hinten`,
 //! `--transparent`, `--cpu` (auf der CPU rechnen), `--bilder N` (Simulationsschritte, Vorgabe 240), `--dreh N`, `-o ORDNER`,
-//! `--speichern DATEI` (Entwurf als Projektdatei; ohne `-o` nur speichern).
+//! `--speichern DATEI` (Entwurf als Projektdatei; ohne `-o` nur speichern),
+//! `--wind GRAD,MS[,BOEEN]` (Wind aus Richtung GRAD, 0 = von vorn, mit MS m/s, Böigkeit 0…1),
+//! `--gehen` (Figur geht auf der Stelle), `--video DATEI.mp4` (360°-Drehvideo, mit Wind und
+//! Gehen in Bewegung), `--sekunden S` (Vorgabe 6), `--fps N` (Vorgabe 30),
+//! `--ohne-drehung` (Video aus fester Ansicht, erste von `--ansichten`).
+//!
+//! `gs-mockup --vorlage hemd --wind 30,6,0.6 --gehen --video hemd.mp4 -o bilder`
 
 use glam::Vec3;
 use gs_avatar::human::{Figure, HumanParams, build_human};
@@ -22,7 +28,8 @@ use gs_model::presets::*;
 use gs_model::{Print, Project};
 use gs_render::mockup::{VIEWS, frame_camera, turntable};
 use gs_render::*;
-use gs_sim::{CpuSolver, GpuContext, GpuSolver, Solver, prepare_simulation};
+use gs_sim::refit::{RefitPlan, RefitRun, RefitStep};
+use gs_sim::{CpuSolver, GpuContext, GpuSolver, Solver, Wind, prepare_simulation};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -43,6 +50,21 @@ fn template(name: &str) -> Project {
     }
 }
 
+fn dyn_solver<'a>(
+    cpu: &'a mut Option<CpuSolver>,
+    gpu: &'a mut Option<GpuSolver>,
+) -> &'a mut dyn Solver {
+    match (cpu, gpu) {
+        (Some(c), _) => c,
+        (None, Some(g)) => g,
+        _ => unreachable!("ein Solver ist immer da"),
+    }
+}
+
+/// Phasen eines Doppelschritts und Bilder je Phase (ein Doppelschritt ≈ 1,2 s).
+const WALK_PHASES: usize = 18;
+const WALK_FRAMES_PER_PHASE: usize = 4;
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut project = tshirt_project();
@@ -57,6 +79,12 @@ fn main() {
     let mut save: Option<PathBuf> = None;
     let mut out_given = false;
     let mut cpu = false;
+    let mut wind = Wind::default();
+    let mut walk = false;
+    let mut video: Option<PathBuf> = None;
+    let mut seconds = 6.0f32;
+    let mut fps = 30u32;
+    let mut spin = true;
     let mut it = args.iter();
     let next = |it: &mut std::slice::Iter<String>, what: &str| -> String {
         it.next()
@@ -102,7 +130,12 @@ fn main() {
                     width,
                     rotation: 0.0,
                     opacity: 1.0,
+                    clip: false,
                 });
+            }
+            "--abschneiden" => {
+                let i = last.unwrap_or_else(|| panic!("{a} gilt für das vorige --motiv"));
+                project.design.prints[i].clip = true;
             }
             "--teil" | "--x" | "--y" | "--breite" | "--drehung" | "--deckkraft" => {
                 let v = next(&mut it, a);
@@ -166,6 +199,19 @@ fn main() {
                 out_given = true;
             }
             "--speichern" => save = Some(PathBuf::from(next(&mut it, a))),
+            "--wind" => {
+                let v: Vec<f32> = next(&mut it, a)
+                    .split(',')
+                    .map(|x| x.trim().parse().expect("Zahl"))
+                    .collect();
+                assert!(v.len() >= 2, "--wind GRAD,MS[,BOEEN]");
+                wind = Wind::from_direction(v[0], v[1], v.get(2).copied().unwrap_or(0.5));
+            }
+            "--gehen" => walk = true,
+            "--video" => video = Some(PathBuf::from(next(&mut it, a))),
+            "--sekunden" => seconds = next(&mut it, a).parse().expect("Zahl"),
+            "--fps" => fps = next(&mut it, a).parse().expect("Zahl"),
+            "--ohne-drehung" => spin = false,
             _ => panic!("unbekannte Option {a}"),
         }
     }
@@ -177,35 +223,86 @@ fn main() {
         }
     }
     std::fs::create_dir_all(&out).expect("Zielordner");
-    let avatar = match figure.as_str() {
-        "puppe" => build_mannequin(),
-        "mann" => build_human(&HumanParams::preset(Figure::Man)).avatar,
-        _ => build_human(&HumanParams::preset(Figure::Woman)).avatar,
+    let human = match figure.as_str() {
+        "puppe" => None,
+        "mann" => Some(build_human(&HumanParams::preset(Figure::Man))),
+        _ => Some(build_human(&HumanParams::preset(Figure::Woman))),
+    };
+    let avatar = match &human {
+        Some(h) => h.avatar.clone(),
+        None => build_mannequin(),
     };
     let ctx = GpuContext::new_headless().expect("GPU oder Software-Vulkan nötig");
     let renderer = Renderer::new(&ctx.device);
-    let sdf = Sdf::for_avatar(&avatar);
     let prep = prepare_simulation(&project, &avatar);
+    // Gehen: Zyklus vorab; der Solver rechnet dann auf dem gemeinsamen Gitter aller Phasen
+    let walk_plan = if walk {
+        let h = human.as_ref().expect("--gehen braucht eine Menschenfigur");
+        let cycle = h.walk_cycle(WALK_PHASES);
+        Some(RefitPlan::cycle(&avatar.positions, &cycle, &avatar).expect("Gehzyklus"))
+    } else {
+        None
+    };
+    let sdf = match &walk_plan {
+        Some((plan, _)) => plan.sdf(0),
+        None => Sdf::for_avatar(&avatar),
+    };
     let t0 = Instant::now();
     // Rechenweg: GPU (Vorgabe) oder CPU (Referenz, bitgleich wiederholbar)
+    let mut cpu_solver = None;
     let mut gpu_solver = None;
-    let x = if cpu {
-        let mut s = CpuSolver::new(prep.setup.clone(), sdf.clone());
-        s.step(frames, 1.0 / 60.0);
-        s.positions()
+    if cpu {
+        cpu_solver = Some(CpuSolver::new(prep.setup.clone(), sdf.clone()));
     } else {
-        let mut s = GpuSolver::new(&ctx, prep.setup.clone(), &sdf).expect("GPU-Solver");
-        s.step(frames, 1.0 / 60.0);
-        let x = s.positions();
-        gpu_solver = Some(s);
-        x
-    };
+        gpu_solver = Some(GpuSolver::new(&ctx, prep.setup.clone(), &sdf).expect("GPU-Solver"));
+    }
+    dyn_solver(&mut cpu_solver, &mut gpu_solver).step(frames, 1.0 / 60.0);
     println!(
         "{}: {} Bilder drapiert in {:.1} s",
         project.name,
         frames,
         t0.elapsed().as_secs_f32()
     );
+    // Wind und Gehen: erst einschwingen lassen (Übergang in den Gang, zwei Doppelschritte)
+    let mut run = walk_plan
+        .map(|(plan, from)| RefitRun::looping(plan, &prep.setup, WALK_FRAMES_PER_PHASE, from));
+    let mut body: Option<Vec<Vec3>> = None;
+    let moving = run.is_some() || !wind.is_calm();
+    dyn_solver(&mut cpu_solver, &mut gpu_solver).set_wind(wind);
+    // ein Simulationsbild (mit Gangstufe); liefert die neue Körperform, wenn sie wechselt
+    let tick = |cpu_s: &mut Option<CpuSolver>,
+                gpu_s: &mut Option<GpuSolver>,
+                run: &mut Option<RefitRun>|
+     -> Option<Vec<Vec3>> {
+        let solver = dyn_solver(cpu_s, gpu_s);
+        let mut changed = None;
+        if let Some(r) = run {
+            loop {
+                match r.tick(solver) {
+                    RefitStep::Wait => std::thread::sleep(std::time::Duration::from_millis(5)),
+                    RefitStep::Stage(_) => {
+                        changed = Some(r.body().to_vec());
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+        }
+        solver.step(1, 1.0 / 60.0);
+        changed
+    };
+    if moving {
+        let lead =
+            run.as_ref().map_or(0, |r| r.plan.stages() - WALK_PHASES) * WALK_FRAMES_PER_PHASE;
+        let warm = lead + 2 * WALK_PHASES * WALK_FRAMES_PER_PHASE;
+        for _ in 0..warm {
+            if let Some(b) = tick(&mut cpu_solver, &mut gpu_solver, &mut run) {
+                body = Some(b);
+            }
+        }
+        println!("Bewegung eingeschwungen ({warm} Bilder)");
+    }
+    let x = dyn_solver(&mut cpu_solver, &mut gpu_solver).positions();
     let (images, errors) = load_print_images(&project, base_dir.as_deref());
     for e in &errors {
         eprintln!("Motiv fehlt: {e}");
@@ -240,6 +337,13 @@ fn main() {
     if gpu_solver.is_none() {
         cloth.upload(&ctx.queue, &x);
     }
+    let shown = |b: &Option<Vec<Vec3>>| {
+        let mut a = avatar.clone();
+        if let Some(b) = b {
+            a.positions = b.clone();
+        }
+        a
+    };
     cloth.set_surface(&renderer, &ctx.device, &ctx.queue, Some(&bake));
     let trims = TrimGpu::new(
         &renderer,
@@ -247,7 +351,7 @@ fn main() {
         &cloth,
         &gs_mesh::build_trim_mesh(&project, &prep.mesh),
     );
-    let avatar_gpu = AvatarGpu::new(&ctx.device, &avatar);
+    let mut avatar_gpu = AvatarGpu::new(&ctx.device, &shown(&body));
     let scene = Scene {
         avatar: Some(&avatar_gpu),
         prop: None,
@@ -281,4 +385,61 @@ fn main() {
         }
         println!("{}/dreh-000.png … dreh-{:03}.png", out.display(), turn - 1);
     }
+    let Some(video) = video else {
+        return;
+    };
+    let video = if video.is_relative() && out_given {
+        out.join(video)
+    } else {
+        video
+    };
+    let n = ((seconds * fps as f32).round() as usize).max(1);
+    let steps_per_frame = (60.0 / fps as f32).max(1.0);
+    let base_yaw = VIEWS
+        .iter()
+        .find(|(n, _)| *n == views.first().map_or("vorn", |v| v.as_str()))
+        .map_or(0.0, |v| v.1);
+    // ganze Figur im Bild (beim Drehen und Gehen wirkt ein abgeschnittener Kopf seltsam)
+    let figure: Vec<Vec3> = shown(&body).positions;
+    let cam = frame_camera(
+        pts().chain(figure.iter().copied()),
+        base_yaw,
+        0.08,
+        aspect,
+        0.08,
+    );
+    let mut mp4 = gs_render::video::Mp4Video::create(&video, size, fps).expect("Video anlegen");
+    let mut done_steps = 0.0f32;
+    let t1 = Instant::now();
+    for k in 0..n {
+        if moving && k > 0 {
+            done_steps += steps_per_frame;
+            while done_steps >= 1.0 {
+                done_steps -= 1.0;
+                if let Some(b) = tick(&mut cpu_solver, &mut gpu_solver, &mut run) {
+                    body = Some(b);
+                }
+            }
+            if let Some(c) = &cpu_solver {
+                cloth.upload(&ctx.queue, c.x());
+            }
+            avatar_gpu = AvatarGpu::new(&ctx.device, &shown(&body));
+        }
+        let scene = Scene {
+            avatar: Some(&avatar_gpu),
+            prop: None,
+            cloth: Some(&cloth),
+            trims: Some(&trims),
+            show_avatar: true,
+        };
+        let view = if spin { turntable(&cam, k, n) } else { cam };
+        let img = renderer.capture_with(&ctx, size, &view, &scene, opts);
+        mp4.push(&img).expect("Videobild");
+    }
+    let frames = mp4.finish().expect("Video abschließen");
+    println!(
+        "{} ({frames} Bilder, {:.1} s gerechnet)",
+        video.display(),
+        t1.elapsed().as_secs_f32()
+    );
 }
