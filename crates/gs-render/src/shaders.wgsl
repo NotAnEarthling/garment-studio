@@ -134,6 +134,55 @@ fn fs_mesh(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   return vec4f(shade(base, i.nrm, i.world, code == 255u && !front), 1.0);
 }
 
+// Durchscheinender Stoff: hell, an flach gesehenen Rändern dichter wie dünner Tüll.
+@fragment
+fn fs_ghost(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let base = pow(i.col.rgb, vec3f(2.2));
+  let n = normalize(i.nrm);
+  let v = normalize(cam.eye.xyz - i.world);
+  let edge = 1.0 - abs(dot(n, v));
+  let c = shade(base, i.nrm, i.world, !front);
+  return vec4f(c, 0.14 + 0.4 * edge * edge);
+}
+
+// Netzlinien und Punkte der Auswertungskarten: unbeleuchtet, leicht zur Kamera
+// versetzt, damit sie nicht mit der Stofffläche flimmern.
+struct OverlayOut {
+  @builtin(position) clip: vec4f,
+  @location(0) col: vec4f,
+};
+
+fn overlay_at(pos: vec4f, col: vec4f) -> OverlayOut {
+  var o: OverlayOut;
+  o.clip = cam.view_proj * vec4f(pos.xyz, 1.0);
+  o.clip.z = o.clip.z - 0.0004 * o.clip.w;
+  o.col = col;
+  return o;
+}
+
+@vertex
+fn vs_overlay(@location(0) pos: vec4f, @location(2) col: vec4f) -> OverlayOut {
+  return overlay_at(pos, col);
+}
+
+@vertex
+fn vs_point(@builtin(vertex_index) k: u32, @location(0) pos: vec4f, @location(2) col: vec4f) -> OverlayOut {
+  var corner = array<vec2f, 6>(
+    vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
+    vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0)
+  );
+  var o = overlay_at(pos, col);
+  let aspect = max(cam.light.w, 0.1);
+  let size = 0.0045;
+  o.clip = o.clip + vec4f(corner[k].x * size / aspect, corner[k].y * size, 0.0, 0.0) * o.clip.w;
+  return o;
+}
+
+@fragment
+fn fs_flat(i: OverlayOut) -> @location(0) vec4f {
+  return vec4f(pow(i.col.rgb, vec3f(2.2)), 1.0);
+}
+
 // Boden: Quadrat bei y = 0 mit feinem Raster, nach außen ausgeblendet.
 struct GroundOut {
   @builtin(position) clip: vec4f,

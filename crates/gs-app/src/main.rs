@@ -9,6 +9,7 @@ mod finishing_panel;
 mod grading_panel;
 mod interchange;
 mod library_panel;
+mod maps_panel;
 mod pattern_panel;
 mod pattern_view;
 mod sim;
