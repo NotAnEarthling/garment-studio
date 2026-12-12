@@ -467,16 +467,6 @@ impl Solver for CpuSolver {
         }
         self.collide(0.0, false);
     }
-    fn move_positions(&mut self, x: &[[f32; 4]]) {
-        for (i, p) in x.iter().enumerate().take(self.setup.count) {
-            self.x[i][..3].copy_from_slice(&p[..3]);
-            self.prev[i] = self.x[i];
-        }
-        if let Some((i, t)) = self.grabbed {
-            self.x[i] = [t.x, t.y, t.z, 0.0];
-        }
-        self.collide(0.0, false);
-    }
     fn set_body(&mut self, sdf: &Sdf) -> bool {
         // Folgt der Stoff einer neuen Figur, darf ihn die Beruhigung nicht ausbremsen.
         self.settling = false;

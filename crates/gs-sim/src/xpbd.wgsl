@@ -32,14 +32,14 @@ struct Step {
   _p1: f32,
 };
 
-const WIND_DRAG: f32 = 2.5;
+const WIND_DRAG: f32 = 0.6;
 
 fn windAt(p: vec3f, t: f32) -> vec3f {
   let v = S.wind.xyz;
   let g = S.wind.w;
   let gust = 1.0 + g * (0.6 * sin(1.3 * t + 2.1 * p.x + 1.7 * p.z) + 0.4 * sin(2.9 * t - 3.1 * p.y + 1.1 * p.x));
   let swirl = vec3f(sin(3.7 * t + 4.1 * p.y + 2.3 * p.z), 0.5 * sin(2.3 * t + 3.3 * p.x), sin(3.1 * t + 2.7 * p.x + 3.9 * p.y));
-  return v * gust + swirl * (g * max(length(v), 0.5) * 0.35);
+  return v * gust + swirl * (g * max(length(v), 0.5) * 0.12);
 }
 
 @group(0) @binding(0) var<uniform> G: Globals;

@@ -786,20 +786,6 @@ impl Solver for GpuSolver {
         q.write_buffer(&self.particles, 0, bytemuck::cast_slice(&data));
         q.write_buffer(&self.vel, 0, &vec![0u8; n * 16]);
     }
-    fn move_positions(&mut self, x: &[[f32; 4]]) {
-        let n = self.setup.count.min(x.len());
-        let mut data: Vec<[f32; 4]> = (0..n)
-            .map(|i| [x[i][0], x[i][1], x[i][2], self.setup.particles[i][3]])
-            .collect();
-        if let Some((i, _)) = self.grabbed
-            && i < n
-        {
-            data[i][3] = 0.0;
-        }
-        self.ctx
-            .queue
-            .write_buffer(&self.particles, 0, bytemuck::cast_slice(&data));
-    }
     fn set_body(&mut self, sdf: &Sdf) -> bool {
         if sdf.grid() != self.grid || sdf.data.len() * 4 > self.sdf_buf.size() as usize {
             return false;

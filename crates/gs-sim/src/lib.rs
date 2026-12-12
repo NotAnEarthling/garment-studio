@@ -63,11 +63,6 @@ pub trait Solver {
     /// Ersetzt die Positionen (x, y, z; die inverse Masse des Solvers bleibt) und setzt die
     /// Geschwindigkeiten auf null.
     fn set_positions(&mut self, x: &[[f32; 4]]);
-    /// Wie [`Solver::set_positions`], behält aber die Geschwindigkeiten (Stoff wird mit einer
-    /// bewegten Figur mitgeführt und schwingt weiter).
-    fn move_positions(&mut self, x: &[[f32; 4]]) {
-        self.set_positions(x);
-    }
     /// Tauscht das Abstandsfeld der Figur. Der GPU-Solver kann das nur bei gleichem Gitter
     /// und liefert sonst `false` (dann neu aufbauen).
     fn set_body(&mut self, sdf: &Sdf) -> bool;

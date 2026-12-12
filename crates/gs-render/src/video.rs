@@ -3,7 +3,7 @@
 
 use image::RgbaImage;
 use openh264::OpenH264API;
-use openh264::encoder::{BitRate, Encoder, EncoderConfig, FrameRate};
+use openh264::encoder::{BitRate, Complexity, Encoder, EncoderConfig, FrameRate};
 use openh264::formats::{RgbaSliceU8, YUVBuffer};
 use std::fs::File;
 use std::io::BufWriter;
@@ -63,11 +63,15 @@ impl Mp4Video {
             return Err("Video zu klein".into());
         }
         let fps = fps.clamp(1, 120);
-        // etwa 0,1 Bit je Bildpunkt und Bild: Full HD mit 30 Bildern ≈ 6 MBit/s
-        let bps = (size[0] as f64 * size[1] as f64 * fps as f64 * 0.1).clamp(1e6, 60e6) as u32;
+        // etwa 0,25 Bit je Bildpunkt und Bild: Full HD mit 30 Bildern ≈ 15 MBit/s. Mit weniger
+        // und der Hintergrunderkennung des Kodierers blieben beim Drehen hautfarbene Punkte
+        // im glatten Hintergrund stehen.
+        let bps = (size[0] as f64 * size[1] as f64 * fps as f64 * 0.25).clamp(1e6, 80e6) as u32;
         let config = EncoderConfig::new()
             .bitrate(BitRate::from_bps(bps))
-            .max_frame_rate(FrameRate::from_hz(fps as f32));
+            .max_frame_rate(FrameRate::from_hz(fps as f32))
+            .complexity(Complexity::High)
+            .background_detection(false);
         let encoder = Encoder::with_api_config(OpenH264API::from_source(), config).map_err(err)?;
         let file = BufWriter::new(File::create(path).map_err(err)?);
         Ok(Self {

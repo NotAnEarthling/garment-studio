@@ -4,8 +4,10 @@
 
 use glam::Vec3;
 
-/// Kehrwert der Zeit, in der der Stoff die Luftgeschwindigkeit annimmt (1/s).
-pub const WIND_DRAG: f32 = 2.5;
+/// Kehrwert der Zeit, in der freier Stoff die Luftgeschwindigkeit annimmt (1/s). Bei 5 m/s
+/// drückt der Wind ruhenden Stoff mit etwa 0,3 g; mehr (vorher 2,5, also 1,3 g) zerknittert
+/// ein anliegendes Shirt, weil der Widerstand auch längs der Stoffbahn zieht.
+pub const WIND_DRAG: f32 = 0.6;
 
 /// Wind: mittlere Geschwindigkeit (m/s) und Böigkeit (0 = gleichmäßig, 1 = stark böig).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -42,7 +44,7 @@ pub fn wind_at(w: &Wind, p: Vec3, t: f32) -> Vec3 {
         0.5 * (2.3 * t + 3.3 * p.x).sin(),
         (3.1 * t + 2.7 * p.x + 3.9 * p.y).sin(),
     );
-    v * gust + swirl * (g * v.length().max(0.5) * 0.35)
+    v * gust + swirl * (g * v.length().max(0.5) * 0.12)
 }
 
 #[cfg(test)]
