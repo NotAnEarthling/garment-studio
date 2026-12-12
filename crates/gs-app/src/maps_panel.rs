@@ -45,6 +45,13 @@ impl FitMaps {
         self.settings.kind == MapKind::Pressure
     }
 
+    /// Farben beim nächsten Bild neu setzen (etwa nachdem ein Bild für die
+    /// Fernsteuerung eigene Farben benutzt hat).
+    pub fn invalidate(&mut self) {
+        self.applied = None;
+        self.stamp = None;
+    }
+
     pub fn select(&mut self, kind: MapKind) {
         self.settings.kind = if self.settings.kind == kind {
             MapKind::None
