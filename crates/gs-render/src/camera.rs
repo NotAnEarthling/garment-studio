@@ -1,7 +1,7 @@
 use glam::{Mat4, Vec3, Vec4};
 
 /// Rechtshändige Blickmatrix (Kamera schaut entlang −z).
-fn look_at_rh(eye: Vec3, center: Vec3, up: Vec3) -> Mat4 {
+pub(crate) fn look_at_rh(eye: Vec3, center: Vec3, up: Vec3) -> Mat4 {
     let f = (center - eye).normalize();
     let s = f.cross(up).normalize();
     let u = s.cross(f);
@@ -10,6 +10,19 @@ fn look_at_rh(eye: Vec3, center: Vec3, up: Vec3) -> Mat4 {
         Vec4::new(s.y, u.y, -f.y, 0.0),
         Vec4::new(s.z, u.z, -f.z, 0.0),
         Vec4::new(-s.dot(eye), -u.dot(eye), f.dot(eye), 1.0),
+    )
+}
+
+/// Rechtshändige Parallelprojektion mit Tiefe 0..1 (wgpu-Konvention).
+pub(crate) fn orthographic_rh(l: f32, r: f32, b: f32, t: f32, near: f32, far: f32) -> Mat4 {
+    let rl = 1.0 / (r - l);
+    let tb = 1.0 / (t - b);
+    let fnr = 1.0 / (near - far);
+    Mat4::from_cols(
+        Vec4::new(2.0 * rl, 0.0, 0.0, 0.0),
+        Vec4::new(0.0, 2.0 * tb, 0.0, 0.0),
+        Vec4::new(0.0, 0.0, fnr, 0.0),
+        Vec4::new(-(r + l) * rl, -(t + b) * tb, near * fnr, 1.0),
     )
 }
 

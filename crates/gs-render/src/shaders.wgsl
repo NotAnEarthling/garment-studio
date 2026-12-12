@@ -4,9 +4,42 @@ struct Camera {
   view_proj: mat4x4f,
   eye: vec4f,
   light: vec4f,
+  // Blick des Hauptlichts (orthografisch) für die Schattenkarte
+  light_vp: mat4x4f,
 };
 
 @group(0) @binding(0) var<uniform> cam: Camera;
+@group(0) @binding(1) var shadow_tex: texture_depth_2d;
+@group(0) @binding(2) var shadow_samp: sampler_comparison;
+
+// Schattenkarte: nur Tiefe aus Sicht des Hauptlichts
+@vertex
+fn vs_shadow(@location(0) pos: vec4f) -> @builtin(position) vec4f {
+  return cam.light_vp * vec4f(pos.xyz, 1.0);
+}
+
+// Anteil des Hauptlichts, der den Punkt erreicht (1 = voll beleuchtet). Weich gefiltert
+// über 5×5 Proben, damit Schattenkanten wie unter einem großen Fenster auslaufen.
+fn shadow_soft(world: vec3f, n: vec3f, spread: f32) -> f32 {
+  let l = normalize(cam.light.xyz);
+  // kleiner Versatz entlang der Normalen gegen Selbstschatten auf dem Stoff
+  let p = cam.light_vp * vec4f(world + n * 0.004 + l * 0.002, 1.0);
+  let ndc = p.xyz / p.w;
+  let uv = vec2f(ndc.x * 0.5 + 0.5, -ndc.y * 0.5 + 0.5);
+  if (any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || ndc.z > 1.0) { return 1.0; }
+  let texel = 1.0 / vec2f(textureDimensions(shadow_tex));
+  var sum = 0.0;
+  for (var y = -2; y <= 2; y = y + 1) {
+    for (var x = -2; x <= 2; x = x + 1) {
+      sum = sum + textureSampleCompareLevel(shadow_tex, shadow_samp, uv + vec2f(f32(x), f32(y)) * texel * spread, ndc.z);
+    }
+  }
+  return sum / 25.0;
+}
+
+fn shadow_at(world: vec3f, n: vec3f) -> f32 {
+  return shadow_soft(world, n, 1.5);
+}
 
 struct VsIn {
   @location(0) pos: vec4f,
@@ -43,13 +76,18 @@ fn shade(base: vec3f, n_in: vec3f, world: vec3f, back: bool) -> vec3f {
   let v = normalize(cam.eye.xyz - world);
   if (dot(n, v) < 0.0) { n = -n; }
   let l = normalize(cam.light.xyz);
-  let key = max(dot(n, l), 0.0);
-  let fill = max(dot(n, normalize(vec3f(-0.6, 0.3, 0.5))), 0.0) * 0.25;
-  let sky = 0.32 + 0.18 * n.y;
+  let ndl = dot(n, l);
+  // Baumwolle streut Licht ein Stück um die Kante herum (weicher Übergang ins Dunkle)
+  let key = clamp((ndl + 0.25) / 1.25, 0.0, 1.0) * shadow_at(world, n);
+  let fill = clamp((dot(n, normalize(vec3f(-0.6, 0.3, 0.5))) + 0.3) / 1.3, 0.0, 1.0) * 0.22;
+  let sky = 0.25 + 0.15 * n.y;
   let h = normalize(l + v);
-  let spec = pow(max(dot(n, h), 0.0), 24.0) * 0.06;
-  let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * 0.12;
-  var c = base * (key * 0.75 + fill + sky) + vec3f(spec + rim);
+  // matte Faser: breiter, schwacher Glanz
+  let spec = pow(max(dot(n, h), 0.0), 10.0) * 0.025 * key;
+  // Faserschimmer an flach gesehenen Stellen in der Stofffarbe
+  let nv = max(dot(n, v), 0.0);
+  let sheen = base * pow(1.0 - nv, 4.0) * 0.18 + vec3f(pow(1.0 - nv, 5.0) * 0.02);
+  var c = base * (key * 0.88 + fill + sky) + vec3f(spec) + sheen;
   if (back) { c = c * 0.62; }
   return c;
 }
@@ -63,7 +101,7 @@ fn shade_skin(albedo: vec3f, n_in: vec3f, world: vec3f, ao: f32) -> vec3f {
   let l = normalize(cam.light.xyz);
   let wrap = vec3f(0.42, 0.2, 0.14);
   let ndl = dot(n, l);
-  let key = clamp((vec3f(ndl) + wrap) / (vec3f(1.0) + wrap), vec3f(0.0), vec3f(1.0));
+  let key = clamp((vec3f(ndl) + wrap) / (vec3f(1.0) + wrap), vec3f(0.0), vec3f(1.0)) * shadow_at(world, n);
   // Streulicht am Schattenrand leicht rötlich
   let edge = clamp(1.0 - abs(ndl) * 2.5, 0.0, 1.0) * step(-0.1, ndl) * vec3f(0.035, 0.008, 0.0);
   let lf = normalize(vec3f(-0.6, 0.3, 0.5));
@@ -104,7 +142,7 @@ fn shade_metal(base: vec3f, n_in: vec3f, world: vec3f) -> vec3f {
   let env = mix(vec3f(0.35, 0.34, 0.33), vec3f(0.95, 0.96, 1.0), clamp(r.y * 0.5 + 0.5, 0.0, 1.0));
   let spec = pow(max(dot(n, h), 0.0), 60.0) * 1.4;
   let f = 0.6 + 0.4 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
-  let diff = max(dot(n, l), 0.0) * 0.25 + 0.12;
+  let diff = max(dot(n, l), 0.0) * 0.25 * shadow_at(world, n) + 0.12;
   return base * (diff + env * f * 0.7) + base * spec + vec3f(spec * 0.25);
 }
 
@@ -163,15 +201,9 @@ fn fs_print(i: PrintOut, @builtin(front_facing) front: bool) -> @location(0) vec
   // Textur ist sRGB: der Wert kommt schon linear an
   let t = textureSample(surf_tex, surf_samp, i.uv).rgb;
   let inner = pow(i.col.rgb, vec3f(2.2));
-  let n = normalize(i.nrm);
-  let v = normalize(cam.eye.xyz - i.world);
   var base = t;
   if (!front) { base = inner; }
-  var c = shade(base, i.nrm, i.world, !front);
-  // Stoffglanz: flach gesehene Fasern streuen etwas Licht zurück
-  let sheen = pow(1.0 - abs(dot(n, v)), 4.0) * 0.08;
-  c = c + base * sheen;
-  return vec4f(c, 1.0);
+  return vec4f(shade(base, i.nrm, i.world, !front), 1.0);
 }
 
 // Durchscheinender Stoff: hell, an flach gesehenen Rändern dichter wie dünner Tüll.
@@ -247,7 +279,9 @@ fn fs_ground(i: GroundOut) -> @location(0) vec4f {
   let fade = clamp(1.0 - r / 2.6, 0.0, 1.0);
   let base = vec3f(0.80, 0.81, 0.83);
   let c = mix(base, vec3f(0.70, 0.71, 0.74), line * 0.6 * fade);
-  let near = mix(vec3f(0.86, 0.87, 0.89), c, fade);
+  // Schatten auf dem Boden: nicht ganz schwarz, der Himmel hellt weiter auf
+  let sh = shadow_soft(i.world, vec3f(0.0, 1.0, 0.0), 5.0);
+  let near = mix(vec3f(0.86, 0.87, 0.89), c, fade) * mix(0.72, 1.0, sh);
   // in der Ferne weich in den Hintergrund (Farbe wie beim Löschen), ohne sichtbare Bodenkante
   let far = clamp((r - 3.0) / 25.0, 0.0, 1.0);
   return vec4f(mix(near, vec3f(0.74, 0.76, 0.79), far), 1.0);
