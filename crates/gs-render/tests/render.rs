@@ -84,8 +84,9 @@ fn zeichnet_druckmotiv_seitenrichtig_und_durchsichtig() {
     let Some(ctx) = gpu() else { return };
     let renderer = Renderer::new(&ctx.device);
     let mut p = gs_model::presets::empty_project();
-    p.pieces
-        .push(gs_model::presets::rectangle_piece("t", "Tuch", 400.0, 400.0, 0.0, 0.0));
+    p.pieces.push(gs_model::presets::rectangle_piece(
+        "t", "Tuch", 400.0, 400.0, 0.0, 0.0,
+    ));
     p.design.set_color("t", Some([20, 20, 200]));
     // Motiv: linke Hälfte rot, rechte grün, nur auf der linken Teilhälfte
     let mut img = image::RgbaImage::from_pixel(2, 1, image::Rgba([230, 20, 20, 255]));
@@ -144,12 +145,21 @@ fn zeichnet_druckmotiv_seitenrichtig_und_durchsichtig() {
             trims: None,
             show_avatar: false,
         };
-        renderer.capture_with(&ctx, [200, 200], &cam, &scene, RenderOptions { transparent })
+        renderer.capture_with(
+            &ctx,
+            [200, 200],
+            &cam,
+            &scene,
+            RenderOptions { transparent },
+        )
     };
     let front = shot(0.0, false);
     let px = |img: &image::RgbaImage, fx: f32, fy: f32| {
-        img.get_pixel((img.width() as f32 * fx) as u32, (img.height() as f32 * fy) as u32)
-            .0
+        img.get_pixel(
+            (img.width() as f32 * fx) as u32,
+            (img.height() as f32 * fy) as u32,
+        )
+        .0
     };
     let l = px(&front, 0.42, 0.5);
     let r = px(&front, 0.58, 0.5);
@@ -159,7 +169,10 @@ fn zeichnet_druckmotiv_seitenrichtig_und_durchsichtig() {
     assert!(top[2] > 2 * top[0], "über dem Motiv Teilfarbe: {top:?}");
     // von hinten: nur Teilfarbe, kein Motiv
     let back = px(&shot(std::f32::consts::PI, false), 0.5, 0.5);
-    assert!(back[2] > 2 * back[0] && back[2] > 2 * back[1], "Innenseite blau: {back:?}");
+    assert!(
+        back[2] > 2 * back[0] && back[2] > 2 * back[1],
+        "Innenseite blau: {back:?}"
+    );
     // durchsichtiger Hintergrund am Bildrand
     let t = shot(0.0, true);
     assert_eq!(px(&t, 0.02, 0.02)[3], 0);
