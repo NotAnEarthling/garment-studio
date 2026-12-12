@@ -1,0 +1,27 @@
+[package]
+name = "gs-mcp"
+description = "Garment Studio über das Model Context Protocol steuern (ohne Fenster oder an der laufenden App)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+gs-model.workspace = true
+gs-mesh.workspace = true
+gs-avatar.workspace = true
+gs-sim.workspace = true
+gs-export.workspace = true
+gs-render.workspace = true
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+
+[[bin]]
+name = "garment-studio-mcp"
+path = "src/bin/garment-studio-mcp.rs"
+
+[lints]
+workspace = true

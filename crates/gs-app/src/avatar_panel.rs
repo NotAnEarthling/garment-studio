@@ -80,6 +80,33 @@ impl AvatarPanel {
         Some(dress.avatar)
     }
 
+    /// Einstellungen der gebauten Figur.
+    pub fn params(&self) -> &HumanParams {
+        &self.human.params
+    }
+
+    /// Ist `avatar` eine Menschenfigur (dasselbe Netz wie die Figur dieses Fensters)?
+    pub fn is_human(&self, avatar: &AvatarData) -> bool {
+        avatar.indices == self.human.avatar.indices
+    }
+
+    /// Übernimmt Einstellungen von außen (Fernsteuerung) und liefert die neue Figur.
+    pub fn apply_params(
+        &mut self,
+        params: HumanParams,
+        with_prop: bool,
+    ) -> (AvatarData, Option<Prop>) {
+        if self.human.needs_refit(&params) {
+            self.human = build_human(&params);
+        } else {
+            self.human.repose(&params);
+        }
+        self.params = params;
+        self.with_prop = with_prop;
+        self.built_with_prop = with_prop;
+        (self.human.avatar.clone(), self.prop())
+    }
+
     /// Die aktuelle Figur.
     pub fn avatar(&self) -> AvatarData {
         self.human.avatar.clone()

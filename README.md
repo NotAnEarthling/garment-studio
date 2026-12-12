@@ -196,6 +196,15 @@ gs-mockup --vorlage tshirt --farbe 1f3a5f --motiv logo.png \
 `--speichern entwurf.garment.json` legt den Entwurf als Projekt ab. Die App öffnet ihn mit
 `garment-studio entwurf.garment.json --easy`.
 
+## Steuerung durch KI-Assistenten (MCP)
+
+`garment-studio-mcp` ist ein Server für das Model Context Protocol. Claude und andere
+Assistenten öffnen damit Projekte, setzen Stoffe, Nähte und Figur, simulieren, sehen sich
+Bilder an und exportieren, entweder in einem Studio ohne Fenster oder direkt in der offenen App
+(**Datei → Steuerung durch KI erlauben**). Eintragen in Claude Code:
+`claude mcp add --scope user garment-studio -- "<Pfad>\garment-studio-mcp.exe"`.
+Werkzeuge, Claude Desktop und Einzelheiten: [docs/fernsteuerung-mcp.md](docs/fernsteuerung-mcp.md).
+
 ## Starten
 
 Rust installieren (<https://rustup.rs>), dann im Projektordner:
@@ -236,6 +245,7 @@ als Download ab.
 | `gs-export` | UV-Layout, Gewichtsübertragung, GLB-Ausgabe |
 | `gs-render` | 3D-Darstellung mit wgpu, Druckmotive, Bilder ohne Fenster (`gs-shots`, `gs-mockup`) |
 | `gs-app` | Desktop-Programm |
+| `gs-mcp` | MCP-Server `garment-studio-mcp`: Werkzeuge ohne Fenster oder für die laufende App |
 
 ## Prüfen
 

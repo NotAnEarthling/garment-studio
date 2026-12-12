@@ -19,6 +19,7 @@ gs-sim.workspace = true
 gs-export.workspace = true
 gs-library.workspace = true
 gs-render.workspace = true
+gs-mcp.workspace = true
 glam.workspace = true
 wgpu.workspace = true
 eframe.workspace = true

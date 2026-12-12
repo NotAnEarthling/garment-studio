@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/gs-model", "crates/gs-mesh", "crates/gs-avatar", "crates/gs-sim", "crates/gs-export", "crates/gs-render", "crates/gs-app", "crates/gs-library"]
+members = ["crates/gs-model", "crates/gs-mesh", "crates/gs-avatar", "crates/gs-sim", "crates/gs-export", "crates/gs-render", "crates/gs-app", "crates/gs-library", "crates/gs-mcp"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,6 +17,7 @@ gs-sim = { path = "crates/gs-sim" }
 gs-export = { path = "crates/gs-export" }
 gs-render = { path = "crates/gs-render" }
 gs-library = { path = "crates/gs-library" }
+gs-mcp = { path = "crates/gs-mcp" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 glam = { version = "0.34", features = ["bytemuck"] }

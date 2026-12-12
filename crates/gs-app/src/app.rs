@@ -133,11 +133,13 @@ pub struct GarmentApp {
     pub size_moves_figure: bool,
     /// Gewählte Figur in Sitz- oder Fahrradhaltung, während der Stoff noch in der A-Pose
     /// angezogen wird; danach folgt er ihr in Stufen.
-    pose_after_dressing: Option<(AvatarData, Option<Prop>)>,
+    pub(crate) pose_after_dressing: Option<(AvatarData, Option<Prop>)>,
     /// Auswertungskarten (Dehnung, Spannung, Passform, Druck)
     pub maps: crate::maps_panel::FitMaps,
     /// Easy-Design: Vorlage, Farben, Druckmotive, Bildausgabe
     pub easy: crate::design_panel::EasyDesign,
+    /// Steuerkanal für KI-Assistenten (MCP), wenn erlaubt
+    pub remote: Option<gs_mcp::bridge::ControlServer>,
 }
 
 impl GarmentApp {
@@ -190,7 +192,11 @@ impl GarmentApp {
             pose_after_dressing: None,
             maps: Default::default(),
             easy: Default::default(),
+            remote: None,
         };
+        if std::env::args().any(|a| a == "--steuerung") {
+            app.set_remote(true, &cc.egui_ctx);
+        }
         app.rebuild_sim();
         // Startargumente: Projektdatei öffnen, `--easy` startet im Easy-Design-Modus
         for arg in std::env::args().skip(1) {
@@ -326,7 +332,7 @@ impl GarmentApp {
 
     /// Ist der Stoff in der A-Pose vernäht und gefallen, wechselt die Figur in die gewählte
     /// Haltung (der Stoff folgt in Stufen).
-    fn pose_when_dressed(&mut self) {
+    pub(crate) fn pose_when_dressed(&mut self) {
         if self.pose_after_dressing.is_none()
             || self.built_revision != Some(self.history.revision())
         {
@@ -340,6 +346,11 @@ impl GarmentApp {
         if dressed && let Some((avatar, prop)) = self.pose_after_dressing.take() {
             self.set_avatar(avatar, prop);
         }
+    }
+
+    /// Gehört die Simulation nicht mehr zum aktuellen Projektstand?
+    pub(crate) fn stale(&self) -> bool {
+        self.built_revision != Some(self.history.revision())
     }
 
     pub(crate) fn reset_sim(&mut self) {
@@ -458,6 +469,75 @@ impl GarmentApp {
                 self.file_path = Some(path);
             }
             Err(e) => self.status = format!("Speichern fehlgeschlagen: {e}"),
+        }
+    }
+
+    /// Projekt an die Simulation angleichen: nur Pins/Einfrieren/Zubehör geändert, dann
+    /// läuft sie weiter, sonst folgt sie dem Schnitt oder wird neu aufgebaut.
+    pub(crate) fn sync_sim(&mut self) {
+        if self.built_revision == Some(self.history.revision()) {
+            return;
+        }
+        let project = self.sim_project();
+        match &mut self.sim {
+            Some(sim)
+                if self.built_revision.is_some() && sim.structure == structure_key(&project) =>
+            {
+                sim.sync_fixed(&project, &self.ctx);
+                sim.sync_trims(&project, &self.ctx, &self.renderer);
+                self.built_revision = Some(self.history.revision());
+            }
+            _ => {
+                if !self.follow_pattern() {
+                    self.rebuild_sim();
+                }
+            }
+        }
+    }
+
+    /// Ein Bild der laufenden Simulation rechnen (samt Figurwechsel in Stufen).
+    pub(crate) fn advance_frame(&mut self) {
+        let Some(s) = &mut self.sim else { return };
+        if !s.running {
+            return;
+        }
+        match s.advance(&self.ctx, &self.sdf) {
+            Advanced::Nothing => {}
+            Advanced::Body => {
+                let mut lift = None;
+                if let Some(r) = &s.refit {
+                    let mut a = self.avatar.clone();
+                    a.positions = r.body().to_vec();
+                    self.avatar_gpu = AvatarGpu::new(&self.ctx.device, &a);
+                    lift = r.prop_lift();
+                }
+                self.upload_prop(lift);
+            }
+            Advanced::RefitDone => {
+                self.avatar_gpu = AvatarGpu::new(&self.ctx.device, &self.avatar);
+                self.upload_prop(Some(0.0));
+                self.status = format!("Stoff sitzt auf {}", self.avatar.name);
+            }
+        }
+    }
+
+    /// Steuerkanal für KI-Assistenten öffnen oder schließen.
+    pub fn set_remote(&mut self, on: bool, ctx: &egui::Context) {
+        if !on {
+            self.remote = None;
+            self.status = "Steuerung durch KI beendet".into();
+            return;
+        }
+        if self.remote.is_some() {
+            return;
+        }
+        let wake = ctx.clone();
+        match gs_mcp::bridge::ControlServer::start(move || wake.request_repaint()) {
+            Ok(s) => {
+                self.status = format!("Steuerung durch KI erlaubt (lokal, Port {})", s.port);
+                self.remote = Some(s);
+            }
+            Err(e) => self.status = format!("Steuerkanal ließ sich nicht öffnen: {e}"),
         }
     }
 
@@ -648,6 +728,18 @@ impl GarmentApp {
                 }
                 if ui.button("Schaufensterpuppe verwenden").clicked() {
                     self.set_avatar(build_mannequin(), None);
+                }
+                ui.separator();
+                let mut remote = self.remote.is_some();
+                if ui
+                    .checkbox(&mut remote, "Steuerung durch KI erlauben")
+                    .on_hover_text(
+                        "Öffnet einen lokalen Kanal, über den ein KI-Assistent \
+                         (MCP-Server garment-studio-mcp) das Programm bedienen kann.",
+                    )
+                    .changed()
+                {
+                    self.set_remote(remote, ui.ctx());
                 }
                 ui.separator();
                 if ui.button("Als GLB exportieren …").clicked() {
@@ -1280,6 +1372,7 @@ impl GarmentApp {
 impl eframe::App for GarmentApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.shortcuts(ctx);
+        crate::remote::serve(self);
         let dragging = ctx.egui_is_using_pointer();
         let stale = self.built_revision != Some(self.history.revision());
         if stale && dragging {
@@ -1289,46 +1382,11 @@ impl eframe::App for GarmentApp {
                 self.pattern.live_at = now;
             }
         } else if stale {
-            // Nur Pins oder Einfrieren geändert: Simulation läuft weiter
-            let project = self.sim_project();
-            match &mut self.sim {
-                Some(sim)
-                    if self.built_revision.is_some()
-                        && sim.structure == structure_key(&project) =>
-                {
-                    sim.sync_fixed(&project, &self.ctx);
-                    sim.sync_trims(&project, &self.ctx, &self.renderer);
-                    self.built_revision = Some(self.history.revision());
-                }
-                _ => {
-                    if !self.follow_pattern() {
-                        self.rebuild_sim();
-                    }
-                }
-            }
+            self.sync_sim();
         }
         self.pose_when_dressed();
-        if let Some(s) = &mut self.sim
-            && s.running
-        {
-            match s.advance(&self.ctx, &self.sdf) {
-                Advanced::Nothing => {}
-                Advanced::Body => {
-                    let mut lift = None;
-                    if let Some(r) = &s.refit {
-                        let mut a = self.avatar.clone();
-                        a.positions = r.body().to_vec();
-                        self.avatar_gpu = AvatarGpu::new(&self.ctx.device, &a);
-                        lift = r.prop_lift();
-                    }
-                    self.upload_prop(lift);
-                }
-                Advanced::RefitDone => {
-                    self.avatar_gpu = AvatarGpu::new(&self.ctx.device, &self.avatar);
-                    self.upload_prop(Some(0.0));
-                    self.status = format!("Stoff sitzt auf {}", self.avatar.name);
-                }
-            }
+        if self.sim.as_ref().is_some_and(|s| s.running) {
+            self.advance_frame();
             ctx.request_repaint();
         }
         crate::maps_panel::FitMaps::update(self);
