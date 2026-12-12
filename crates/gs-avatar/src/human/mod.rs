@@ -22,7 +22,7 @@ use crate::{AvatarData, Bone, Skin, SurfaceKind, SurfacePart, bake_sdf, estimate
 use data::{Model, model};
 use glam::{Mat4, Vec3};
 use measure::{Body, Levels, Regions};
-use pose::{PoseBones, Poser, apply_pose, apply_walk, bone_frame, skin_dq};
+use pose::{PoseBones, Poser, apply_pose, apply_walk, bone_frame, skin_dq, walk_stride};
 use serde::{Deserialize, Serialize};
 use shape::{Controls, LocalPair, ShapeBase, compose, macro_mix};
 use std::cell::Cell;
@@ -519,27 +519,31 @@ impl Human {
                 .map(|j| j.join().expect("Gehphase"))
                 .collect()
         });
-        // Jede Phase steht für sich auf dem Boden; von Phase zu Phase springt die Figur dabei
-        // um mehrere Zentimeter. Die Höhe deshalb über den Zyklus glätten und das Auf und Ab
-        // halbieren (die Füße sinken dabei höchstens etwa einen Zentimeter ein).
-        let floors: Vec<f32> = posed.iter().map(|p| p.1).collect();
-        let mean = floors.iter().sum::<f32>() / n as f32;
+        // Der Standfuß steht in jeder Phase schon genau auf dem Boden (siehe apply_walk),
+        // daraus ergibt sich das natürliche Heben und Senken des Körpers. Gemessen wird der
+        // Boden am geglätteten Körper; die Abweichung dazu ist je Phase etwas anders (je
+        // nachdem, welche Ecke der Sohle aufliegt), deshalb einheitlich der Mittelwert.
+        let floor = posed.iter().map(|p| p.1).sum::<f32>() / n as f32;
         posed
             .into_iter()
-            .enumerate()
-            .map(|(k, (mut pos, floor))| {
-                let smooth = (-2i32..=2)
-                    .map(|d| floors[(k as i32 + d).rem_euclid(n as i32) as usize])
-                    .sum::<f32>()
-                    / 5.0;
-                let target = mean + 0.5 * (smooth - mean);
-                let lift = floor - target;
+            .map(|(mut pos, _)| {
                 for p in &mut pos {
-                    p.y += lift;
+                    p.y -= floor;
                 }
                 pos
             })
             .collect()
+    }
+
+    /// Länge eines Doppelschritts (m) im Gehzyklus von [`Human::walk_cycle`]. Geteilt durch
+    /// die Dauer des Zyklus ergibt das die Gehgeschwindigkeit (für den Fahrtwind).
+    pub fn walk_stride(&self) -> f32 {
+        let m = model();
+        let len = |n: &str| {
+            let b = m.bone(n);
+            (self.rest.tails[b] - self.rest.heads[b]).length()
+        };
+        walk_stride(len("thigh_l"), len("calf_l"))
     }
 
     /// Muss die Form neu eingepasst werden, um `params` zu erreichen?
@@ -583,8 +587,8 @@ fn pose_avatar_floor(
             .map(|f| [1, 2, 3].map(|j| m.bone(&format!("{f}_0{j}_{side}"))))
     };
     let body = &rest.positions[..m.body_vertex_count];
-    let height = body.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max)
-        - body.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    let ground = body.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+    let height = body.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max) - ground;
     let pb = PoseBones {
         pelvis: m.bone("pelvis"),
         spine1: m.bone("spine_01"),
@@ -597,6 +601,22 @@ fn pose_avatar_floor(
         foot: lr("foot"),
         fingers: [finger("l"), finger("r")],
         height,
+        ground,
+        sole: [0, 1].map(|k| {
+            let foot = lr("foot")[k];
+            let mut under = vec![false; m.bones.len()];
+            under[foot] = true;
+            for (i, b) in m.bones.iter().enumerate() {
+                if let Some(par) = b.parent {
+                    under[i] = under[i] || under[par];
+                }
+            }
+            body.iter()
+                .zip(&m.dominant)
+                .filter(|(_, d)| under[**d as usize])
+                .map(|(v, _)| *v)
+                .collect()
+        }),
     };
     let mut seat = match walk {
         Some(phase) => {

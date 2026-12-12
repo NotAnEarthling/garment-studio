@@ -366,3 +366,55 @@ fn figur_ist_bitgleich_wiederholbar() {
         assert!(bits(&build_human(&p).avatar) == first, "Figur weicht ab");
     }
 }
+
+/// Gehen nach gemittelten Messkurven: Schrittlänge wie bei Erwachsenen in normalem Tempo,
+/// die Füße bleiben in jeder Phase am Boden (weder schweben noch tief einsinken).
+#[test]
+fn gang_hat_natuerliche_schrittlaenge_und_bodenkontakt() {
+    for f in [
+        gs_avatar::human::Figure::Woman,
+        gs_avatar::human::Figure::Man,
+    ] {
+        let h = gs_avatar::human::build_human(&gs_avatar::human::HumanParams::preset(f));
+        let stride = h.walk_stride();
+        let cycle = h.walk_cycle(18);
+        let lows: Vec<f32> = cycle
+            .iter()
+            .map(|p| p.iter().map(|v| v.y).fold(f32::INFINITY, f32::min))
+            .collect();
+        println!(
+            "{f:?}: Doppelschritt {:.2} m, tiefster Punkt je Phase {:?} mm",
+            stride,
+            lows.iter()
+                .map(|y| (y * 1000.0).round())
+                .collect::<Vec<_>>()
+        );
+        // Rumpfhöhe: Mittel aller Punkte über dem Becken (hebt und senkt sich zweimal je
+        // Doppelschritt um einige Zentimeter, ohne Sprünge)
+        let trunk: Vec<f32> = cycle
+            .iter()
+            .map(|p| {
+                let top: Vec<f32> = p.iter().map(|v| v.y).filter(|&y| y > 1.0).collect();
+                top.iter().sum::<f32>() / top.len() as f32
+            })
+            .collect();
+        println!(
+            "{f:?}: Rumpfhöhe je Phase {:?} mm",
+            trunk
+                .iter()
+                .map(|y| (y * 1000.0).round())
+                .collect::<Vec<_>>()
+        );
+        let lift = trunk.iter().copied().fold(f32::MIN, f32::max)
+            - trunk.iter().copied().fold(f32::MAX, f32::min);
+        assert!((0.01..0.06).contains(&lift), "Auf und Ab {lift}");
+        for k in 0..trunk.len() {
+            let jump = (trunk[(k + 1) % trunk.len()] - trunk[k]).abs();
+            assert!(jump < 0.015, "Sprung {jump} bei Phase {k}");
+        }
+        assert!((1.0..1.6).contains(&stride), "Doppelschritt {stride}");
+        for y in lows {
+            assert!(y.abs() < 0.02, "Fuß {:.1} mm vom Boden", y * 1000.0);
+        }
+    }
+}

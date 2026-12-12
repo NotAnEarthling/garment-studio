@@ -110,6 +110,8 @@ pub struct Simulation {
     pub frames: u64,
     /// laufender Übergang auf eine neue Figur
     pub refit: Option<RefitRun>,
+    /// Gehgeschwindigkeit (m/s) für den Fahrtwind, solange die Figur geht
+    pub walk_speed: f32,
     /// läuft die Simulation nach dem Übergang weiter?
     resume: bool,
     /// Aufnahme für Animations-Caches: Punktlagen mit 30 Bildern je Sekunde
@@ -126,6 +128,8 @@ pub const REFIT_SETTLE_FRAMES: usize = 30;
 /// Gehen: Phasen eines Doppelschritts und Bilder je Phase (ein Doppelschritt ≈ 1,2 s).
 pub const WALK_PHASES: usize = 18;
 pub const WALK_FRAMES_PER_PHASE: usize = 4;
+/// Dauer eines Doppelschritts (s) bei 60 Simulationsbildern je Sekunde
+pub const WALK_CYCLE_SECONDS: f32 = (WALK_PHASES * WALK_FRAMES_PER_PHASE) as f32 / 60.0;
 
 /// Was ein Bild für die Darstellung der Figur bedeutet.
 pub enum Advanced {
@@ -244,6 +248,7 @@ impl Simulation {
             step_ms: 0.0,
             frames: 0,
             refit: None,
+            walk_speed: 0.0,
             resume: false,
             recording: None,
         })
@@ -270,7 +275,8 @@ impl Simulation {
 
     /// Startet das Gehen auf der Stelle (Plan aus `RefitPlan::cycle`); die Simulation muss
     /// auf dem Gitter des Plans aufgebaut sein.
-    pub fn start_walk(&mut self, plan: RefitPlan, loop_from: usize, time: f32) {
+    pub fn start_walk(&mut self, plan: RefitPlan, loop_from: usize, time: f32, speed: f32) {
+        self.walk_speed = speed;
         self.solver.as_dyn().set_time(time);
         self.refit = Some(RefitRun::looping(
             plan,

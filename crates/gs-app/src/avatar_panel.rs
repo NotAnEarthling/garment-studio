@@ -85,6 +85,11 @@ impl AvatarPanel {
         (avatar.positions == self.human.avatar.positions).then(|| self.human.walk_cycle(phases))
     }
 
+    /// Länge eines Doppelschritts (m) der Figur dieses Fensters.
+    pub fn walk_stride(&self) -> f32 {
+        self.human.walk_stride()
+    }
+
     /// Einstellungen der gebauten Figur.
     pub fn params(&self) -> &HumanParams {
         &self.human.params

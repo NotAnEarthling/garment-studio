@@ -239,6 +239,14 @@ fn main() {
     let walk_plan = if walk {
         let h = human.as_ref().expect("--gehen braucht eine Menschenfigur");
         let cycle = h.walk_cycle(WALK_PHASES);
+        // Fahrtwind: die Figur geht auf der Stelle, die Luft kommt ihr entgegen
+        let seconds = (WALK_PHASES * WALK_FRAMES_PER_PHASE) as f32 / 60.0;
+        let speed = h.walk_stride() / seconds;
+        println!(
+            "Gehen mit {speed:.2} m/s (Doppelschritt {:.2} m in {seconds:.2} s)",
+            h.walk_stride()
+        );
+        wind = wind.with_headwind(speed);
         Some(RefitPlan::cycle(&avatar.positions, &cycle, &avatar).expect("Gehzyklus"))
     } else {
         None
