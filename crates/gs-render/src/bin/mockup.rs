@@ -9,7 +9,8 @@
 //! Optionen: `--vorlage tshirt|hemd|jacke|rock|kraeuselrock`, `--projekt DATEI`,
 //! `--figur frau|mann|puppe`, `--farbe RRGGBB` (alle Teile), `--teilfarbe TEIL=RRGGBB`,
 //! `--motiv BILD` (danach gelten `--teil`, `--x`, `--y`, `--breite`, `--drehung`,
-//! `--deckkraft` für dieses Motiv), `--groesse BxH`, `--ansichten vorn,schraeg,seite,hinten`,
+//! `--deckkraft` für dieses Motiv), `--muster BILD` (Allover, danach `--kachel MM`,
+//! `--musterdrehung GRAD`, `--musterteile front,back`), `--groesse BxH`, `--ansichten vorn,schraeg,seite,hinten`,
 //! `--transparent`, `--bilder N` (Simulationsschritte, Vorgabe 240), `--dreh N`, `-o ORDNER`,
 //! `--speichern DATEI` (Entwurf als Projektdatei; ohne `-o` nur speichern).
 
@@ -124,6 +125,29 @@ fn main() {
                     "--breite" => pr.width = f,
                     "--drehung" => pr.rotation = f,
                     _ => pr.opacity = f,
+                }
+            }
+            "--muster" => {
+                project.design.patterns.push(gs_model::FabricPattern {
+                    image: next(&mut it, a),
+                    tile: 120.0,
+                    rotation: 0.0,
+                    offset: [0.0, 0.0],
+                    opacity: 1.0,
+                    pieces: vec![],
+                });
+            }
+            "--kachel" | "--musterdrehung" | "--musterteile" => {
+                let v = next(&mut it, a);
+                let m = project
+                    .design
+                    .patterns
+                    .last_mut()
+                    .unwrap_or_else(|| panic!("{a} gilt für das vorige --muster"));
+                match a.as_str() {
+                    "--kachel" => m.tile = v.parse().expect("Zahl"),
+                    "--musterdrehung" => m.rotation = v.parse().expect("Zahl"),
+                    _ => m.pieces = v.split(',').map(String::from).collect(),
                 }
             }
             "--groesse" => {

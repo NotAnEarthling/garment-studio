@@ -14,7 +14,7 @@ pub mod trims;
 mod types;
 
 pub use commands::{Command, History, MirrorAxis, Trim};
-pub use design::{Design, PieceColor, Print};
+pub use design::{Design, FabricPattern, PieceColor, Print};
 pub use grading::{GradeSize, Grading};
 pub use serialize::{ProjectError, parse_project, serialize_project};
 pub use trims::{Button, ButtonStyle, Buttonhole, Topstitch, Trims, Zipper};

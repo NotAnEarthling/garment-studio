@@ -53,6 +53,48 @@ impl Print {
     }
 }
 
+/// Allover-Muster: ein Bild, das sich als Kachel über ganze Teile wiederholt, wie bei
+/// bedrucktem Stoff vor dem Zuschnitt. Es folgt dem Fadenlauf des Teils; an Nähten
+/// läuft es (wie in echt) nicht durch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FabricPattern {
+    /// Bilddatei, absolut oder relativ zur Projektdatei
+    pub image: String,
+    /// Breite einer Kachel (mm)
+    pub tile: f64,
+    /// Drehung gegen den Fadenlauf (Grad)
+    #[serde(default)]
+    pub rotation: f64,
+    /// Verschiebung der Kacheln (mm)
+    #[serde(default)]
+    pub offset: Vec2,
+    /// Deckkraft 0…1
+    #[serde(default = "one")]
+    pub opacity: f64,
+    /// Teile mit dem Muster; leer = alle
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pieces: Vec<String>,
+}
+
+impl FabricPattern {
+    pub fn covers(&self, piece_id: &str) -> bool {
+        self.pieces.is_empty() || self.pieces.iter().any(|p| p == piece_id)
+    }
+
+    /// Kachelkoordinaten (0…1, v nach unten) eines Punkts im Teil mit Fadenlauf `grain`
+    /// (Grad). `aspect` ist Höhe / Breite des Bilds.
+    pub fn uv(&self, p: Vec2, grain: f64, aspect: f64) -> [f64; 2] {
+        let (s, c) = (self.rotation + grain).to_radians().sin_cos();
+        let d = [p[0] - self.offset[0], p[1] - self.offset[1]];
+        let x = c * d[0] + s * d[1];
+        let y = -s * d[0] + c * d[1];
+        let w = self.tile.max(1.0);
+        let h = w * aspect.max(1e-6);
+        [(x / w).rem_euclid(1.0), (-y / h).rem_euclid(1.0)]
+    }
+}
+
 /// Farben und Motive eines Entwurfs.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,11 +103,14 @@ pub struct Design {
     pub colors: Vec<PieceColor>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prints: Vec<Print>,
+    /// Allover-Muster unter den Motiven (das letzte liegt oben)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patterns: Vec<FabricPattern>,
 }
 
 impl Design {
     pub fn is_empty(&self) -> bool {
-        self.colors.is_empty() && self.prints.is_empty()
+        self.colors.is_empty() && self.prints.is_empty() && self.patterns.is_empty()
     }
 
     /// Eigene Farbe eines Teils, falls gesetzt.
@@ -127,6 +172,19 @@ mod tests {
         let tl = p.uv([-100.0, 450.0], 0.5);
         assert!((tl[0]).abs() < 1e-9 && tl[1].abs() < 1e-9, "{tl:?}");
         // um 90° gedreht: oben im Bild zeigt nach links (−x)
+        let m = FabricPattern {
+            image: "m.png".into(),
+            tile: 100.0,
+            rotation: 0.0,
+            offset: [0.0, 0.0],
+            opacity: 1.0,
+            pieces: vec![],
+        };
+        // Kacheln wiederholen sich alle 100 mm
+        let a = m.uv([30.0, -20.0], 0.0, 1.0);
+        let b = m.uv([130.0, 80.0], 0.0, 1.0);
+        assert!((a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9);
+        assert!(m.covers("front"));
         let r = Print {
             rotation: 90.0,
             ..p

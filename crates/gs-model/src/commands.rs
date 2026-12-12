@@ -841,6 +841,11 @@ impl Command {
                     pr.width = pr.width.clamp(5.0, 2000.0);
                     pr.opacity = pr.opacity.clamp(0.0, 1.0);
                 }
+                for m in &mut d.patterns {
+                    m.tile = m.tile.clamp(5.0, 2000.0);
+                    m.opacity = m.opacity.clamp(0.0, 1.0);
+                    m.pieces.retain(|id| p.piece(id).is_some());
+                }
                 Ok(Project {
                     design: d,
                     ..p.clone()

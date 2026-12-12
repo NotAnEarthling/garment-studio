@@ -108,15 +108,13 @@ impl EasyDesign {
         let mut project = sim.built_from.clone();
         project.design = design.clone();
         // fehlende Bilder nachladen (relative Pfade ab dem Ordner der Projektdatei)
-        let missing: Vec<&Print> = project
-            .design
-            .prints
-            .iter()
-            .filter(|p| !app.easy.images.contains_key(&p.image))
-            .collect();
-        if !missing.is_empty() {
-            let mut only = project.clone();
-            only.design.prints = missing.into_iter().cloned().collect();
+        let have = &app.easy.images;
+        let mut only = project.clone();
+        only.design.prints.retain(|p| !have.contains_key(&p.image));
+        only.design
+            .patterns
+            .retain(|m| !have.contains_key(&m.image));
+        if !only.design.prints.is_empty() || !only.design.patterns.is_empty() {
             let base = app.file_path.as_ref().and_then(|p| p.parent());
             let (imgs, errs) = load_print_images(&only, base);
             app.easy.images.extend(imgs);
@@ -149,6 +147,8 @@ impl EasyDesign {
         Self::colors_ui(app, ui);
         ui.separator();
         Self::prints_ui(app, ui);
+        ui.separator();
+        Self::patterns_ui(app, ui);
         ui.separator();
         Self::export_ui(app, ui);
     }
@@ -422,6 +422,108 @@ impl EasyDesign {
         }
         if let Some(id) = remove {
             design.prints.retain(|p| p.id != id);
+            changed = true;
+        }
+        if changed {
+            app.run(Command::SetDesign(design));
+        }
+    }
+
+    fn patterns_ui(app: &mut GarmentApp, ui: &mut Ui) {
+        ui.strong("Allover-Muster");
+        let mut design = app.history.present().design.clone();
+        let mut changed = false;
+        if ui
+            .button("Muster hinzufügen …")
+            .on_hover_text(
+                "Ein Bild wiederholt sich als Kachel über die Teile, wie bedruckter Stoff",
+            )
+            .clicked()
+            && let Some(path) = rfd::FileDialog::new()
+                .add_filter("Bild", &["png", "jpg", "jpeg", "webp", "bmp"])
+                .pick_file()
+        {
+            design.patterns.push(gs_model::FabricPattern {
+                image: path.to_string_lossy().into_owned(),
+                tile: 120.0,
+                rotation: 0.0,
+                offset: [0.0, 0.0],
+                opacity: 1.0,
+                pieces: vec![],
+            });
+            changed = true;
+        }
+        let pieces: Vec<(String, String)> = app
+            .history
+            .present()
+            .pieces
+            .iter()
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect();
+        let mut remove = None;
+        for (k, m) in design.patterns.iter_mut().enumerate() {
+            let file = std::path::Path::new(&m.image)
+                .file_name()
+                .map_or(m.image.clone(), |f| f.to_string_lossy().into_owned());
+            egui::CollapsingHeader::new(file)
+                .id_salt(("muster", k))
+                .default_open(true)
+                .show(ui, |ui| {
+                    let mut edit = |r: egui::Response| {
+                        changed |= r.changed();
+                        gesture(app, &r);
+                    };
+                    edit(ui.add(egui::Slider::new(&mut m.tile, 10.0..=600.0).text("Kachel (mm)")));
+                    edit(ui.add(
+                        egui::Slider::new(&mut m.rotation, -180.0..=180.0).text("Drehung (°)"),
+                    ));
+                    edit(ui.add(egui::Slider::new(&mut m.opacity, 0.0..=1.0).text("Deckkraft")));
+                    ui.horizontal(|ui| {
+                        ui.label("Versatz");
+                        edit(
+                            ui.add(
+                                egui::DragValue::new(&mut m.offset[0])
+                                    .speed(1.0)
+                                    .suffix(" mm"),
+                            ),
+                        );
+                        edit(
+                            ui.add(
+                                egui::DragValue::new(&mut m.offset[1])
+                                    .speed(1.0)
+                                    .suffix(" mm"),
+                            ),
+                        );
+                    });
+                    let mut all = m.pieces.is_empty();
+                    if ui.checkbox(&mut all, "Alle Teile").changed() {
+                        m.pieces = if all {
+                            vec![]
+                        } else {
+                            pieces.iter().map(|p| p.0.clone()).collect()
+                        };
+                        changed = true;
+                    }
+                    if !all {
+                        for (id, name) in &pieces {
+                            let mut on = m.pieces.contains(id);
+                            if ui.checkbox(&mut on, name).changed() {
+                                if on {
+                                    m.pieces.push(id.clone());
+                                } else {
+                                    m.pieces.retain(|x| x != id);
+                                }
+                                changed = true;
+                            }
+                        }
+                    }
+                    if ui.button("Entfernen").clicked() {
+                        remove = Some(k);
+                    }
+                });
+        }
+        if let Some(k) = remove {
+            design.patterns.remove(k);
             changed = true;
         }
         if changed {

@@ -31,11 +31,17 @@ pub fn load_print_images(
 ) -> (HashMap<String, RgbaImage>, Vec<String>) {
     let mut images = HashMap::new();
     let mut errors = Vec::new();
-    for pr in &project.design.prints {
-        if images.contains_key(&pr.image) {
+    let names = project
+        .design
+        .prints
+        .iter()
+        .map(|p| &p.image)
+        .chain(project.design.patterns.iter().map(|m| &m.image));
+    for name in names {
+        if images.contains_key(name) {
             continue;
         }
-        let mut path = PathBuf::from(&pr.image);
+        let mut path = PathBuf::from(name);
         if path.is_relative()
             && let Some(b) = base
         {
@@ -43,7 +49,7 @@ pub fn load_print_images(
         }
         match image::open(&path) {
             Ok(img) => {
-                images.insert(pr.image.clone(), img.to_rgba8());
+                images.insert(name.clone(), img.to_rgba8());
             }
             Err(e) => errors.push(format!("{}: {e}", path.display())),
         }
@@ -121,6 +127,57 @@ fn sample(img: &RgbaImage, u: f64, v: f64) -> [f32; 4] {
         out[k] = top + (bot - top) * fy;
     }
     out
+}
+
+/// Bildpunkt (bilinear, wiederholt an den Rändern) für Kacheln; vormultipliziert.
+fn sample_wrap(img: &RgbaImage, u: f64, v: f64) -> [f32; 4] {
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    let x = u * w as f64 - 0.5;
+    let y = v * h as f64 - 0.5;
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = ((x - x0) as f32, (y - y0) as f32);
+    let px = |xi: i64, yi: i64| -> [f32; 4] {
+        let p = img
+            .get_pixel(xi.rem_euclid(w) as u32, yi.rem_euclid(h) as u32)
+            .0;
+        let a = p[3] as f32 / 255.0;
+        [
+            p[0] as f32 / 255.0 * a,
+            p[1] as f32 / 255.0 * a,
+            p[2] as f32 / 255.0 * a,
+            a,
+        ]
+    };
+    let (xi, yi) = (x0 as i64, y0 as i64);
+    let (a, b, c, d) = (
+        px(xi, yi),
+        px(xi + 1, yi),
+        px(xi, yi + 1),
+        px(xi + 1, yi + 1),
+    );
+    let mut out = [0.0; 4];
+    for k in 0..4 {
+        let top = a[k] + (b[k] - a[k]) * fx;
+        let bot = c[k] + (d[k] - c[k]) * fx;
+        out[k] = top + (bot - top) * fy;
+    }
+    out
+}
+
+/// Vormultiplizierte Farbe `s` mit Deckkraft über den Atlaspunkt legen (in sRGB-Werten,
+/// das genügt für Drucke).
+fn blend(d: &mut Rgba<u8>, s: [f32; 4], opacity: f32) {
+    let a = s[3] * opacity;
+    if a <= 0.0 {
+        return;
+    }
+    for k in 0..3 {
+        let under = d.0[k] as f32 / 255.0;
+        let over = s[k] * opacity;
+        d.0[k] = ((over + under * (1.0 - a)) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+    }
 }
 
 /// Ecken eines Motivs im Teil (mm).
@@ -215,6 +272,47 @@ pub fn bake_surface(
             ];
             colors[v] = fill.0;
         }
+        // Allover-Muster über das ganze Teil
+        for m in project
+            .design
+            .patterns
+            .iter()
+            .filter(|m| m.covers(&piece.id))
+        {
+            let Some(src) = images.get(&m.image) else {
+                continue;
+            };
+            if src.width() == 0 || src.height() == 0 {
+                continue;
+            }
+            let aspect = src.height() as f64 / src.width() as f64;
+            let target_w = ((m.tile * scale).round() as u32).clamp(1, 4096);
+            let img = if src.width() > target_w * 3 / 2 {
+                scaled
+                    .entry((m.image.clone(), target_w))
+                    .or_insert_with(|| {
+                        let th = ((target_w as f64 * aspect).round() as u32).max(1);
+                        imageops::resize(src, target_w, th, imageops::FilterType::Lanczos3)
+                    })
+            } else {
+                src
+            };
+            let opacity = m.opacity.clamp(0.0, 1.0) as f32;
+            for y in r.at[1]..(r.at[1] + r.size[1]).min(atlas.height()) {
+                for x in r.at[0]..(r.at[0] + r.size[0]).min(atlas.width()) {
+                    let q = [
+                        r.min[0] + (x as f64 + 0.5 - r.at[0] as f64) / scale,
+                        r.max[1] - (y as f64 + 0.5 - r.at[1] as f64) / scale,
+                    ];
+                    let t = m.uv(q, piece.grain, aspect);
+                    blend(
+                        atlas.get_pixel_mut(x, y),
+                        sample_wrap(img, t[0], t[1]),
+                        opacity,
+                    );
+                }
+            }
+        }
         for pr in project
             .design
             .prints
@@ -282,20 +380,7 @@ pub fn bake_surface(
                     if !(-0.01..=1.01).contains(&t[0]) || !(-0.01..=1.01).contains(&t[1]) {
                         continue;
                     }
-                    let s = sample(img, t[0], t[1]);
-                    let a = s[3] * opacity;
-                    if a <= 0.0 {
-                        continue;
-                    }
-                    // Mischen linear in sRGB-Werten genügt für Drucke
-                    let d = atlas.get_pixel_mut(x, y);
-                    for k in 0..3 {
-                        let under = d.0[k] as f32 / 255.0;
-                        let over = s[k] * opacity;
-                        d.0[k] = ((over + under * (1.0 - a)) * 255.0)
-                            .round()
-                            .clamp(0.0, 255.0) as u8;
-                    }
+                    blend(atlas.get_pixel_mut(x, y), sample(img, t[0], t[1]), opacity);
                 }
             }
         }
@@ -381,6 +466,40 @@ mod tests {
             [128, 128, 128, 255]
         );
         assert_eq!(bake.colors[front.vertex_start], [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn muster_wiederholt_sich_auf_allen_teilen() {
+        let mut p = tshirt_project();
+        p.design.patterns.push(gs_model::FabricPattern {
+            image: "k".into(),
+            tile: 50.0,
+            rotation: 0.0,
+            offset: [0.0, 0.0],
+            opacity: 1.0,
+            pieces: vec![],
+        });
+        let mesh = build_garment_mesh(&p);
+        // Kachel: linke Hälfte schwarz, rechte weiß
+        let mut k = RgbaImage::from_pixel(2, 2, Rgba([0, 0, 0, 255]));
+        k.put_pixel(1, 0, Rgba([255, 255, 255, 255]));
+        k.put_pixel(1, 1, Rgba([255, 255, 255, 255]));
+        let images = HashMap::from([("k".to_string(), k)]);
+        let bake = bake_surface(&p, &mesh, &images, |_| [255, 0, 0], 2.0, 4096);
+        // kein Rot mehr im Inneren der Teile: das Muster deckt alles
+        for info in &mesh.pieces {
+            let v = info.vertex_start + info.vertex_count / 2;
+            let [u, w] = bake.uv[v];
+            let px = bake.atlas.get_pixel(
+                (u * bake.atlas.width() as f32) as u32,
+                (w * bake.atlas.height() as f32) as u32,
+            );
+            assert!(
+                px[0] == px[1] && px[1] == px[2],
+                "{}: {px:?}",
+                info.piece_id
+            );
+        }
     }
 
     #[test]
