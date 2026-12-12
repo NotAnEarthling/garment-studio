@@ -15,7 +15,13 @@ struct CameraUniform {
     view_proj: [[f32; 4]; 4],
     eye: [f32; 4],
     light: [f32; 4],
+    /// Sicht des Hauptlichts (für Schatten)
+    light_vp: [[f32; 4]; 4],
 }
+
+/// Kantenlänge der Schattenkarte (Pixel) und halbe Breite des Bereichs, den sie abdeckt (m).
+const SHADOW_SIZE: u32 = 2048;
+const SHADOW_RADIUS: f32 = 1.4;
 
 /// Zieltextur mit Tiefenpuffer und Kantenglättung.
 pub struct Viewport {
@@ -662,6 +668,10 @@ pub struct Scene<'a> {
 pub struct Renderer {
     camera_buf: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
+    /// Schatten: Tiefenbild aus Sicht des Hauptlichts
+    shadow_view: wgpu::TextureView,
+    shadow_group: wgpu::BindGroup,
+    shadow_pipe: wgpu::RenderPipeline,
     mesh_pipe: wgpu::RenderPipeline,
     ghost_pipe: wgpu::RenderPipeline,
     line_pipe: wgpu::RenderPipeline,
@@ -688,26 +698,134 @@ impl Renderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let uniform_entry = wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Kamera"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                uniform_entry,
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        });
+        let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Schatten"),
+            size: wgpu::Extent3d {
+                width: SHADOW_SIZE,
+                height: SHADOW_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_view = shadow_tex.create_view(&Default::default());
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Schatten"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
         });
         let camera_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Kamera"),
             layout: &camera_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: camera_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&shadow_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+            ],
+        });
+        // Schattendurchgang: nur die Kamera (die Schattenkarte ist dort Ziel, nicht Quelle)
+        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Schatten"),
+            entries: &[uniform_entry],
+        });
+        let shadow_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Schatten"),
+            layout: &shadow_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: camera_buf.as_entire_binding(),
             }],
+        });
+        let shadow_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Schatten"),
+            bind_group_layouts: &[Some(&shadow_layout)],
+            immediate_size: 0,
+        });
+        let pos_attr: &'static [wgpu::VertexAttribute] =
+            Box::leak(Box::new([wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 0,
+                shader_location: 0,
+            }]));
+        let shadow_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Schatten"),
+            layout: Some(&shadow_pl),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: 16,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: pos_attr,
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Darstellung"),
@@ -987,6 +1105,9 @@ impl Renderer {
         Self {
             camera_buf,
             camera_group,
+            shadow_view,
+            shadow_group,
+            shadow_pipe,
             mesh_pipe,
             ghost_pipe,
             line_pipe,
@@ -1026,11 +1147,22 @@ impl Renderer {
     ) {
         let eye = cam.eye();
         let light = (Vec3::new(0.45, 0.9, 0.65) + (eye - cam.target).normalize() * 0.4).normalize();
+        // Schattenkarte: Parallellicht, ausgerichtet auf die Figur (steht im Ursprung)
+        let center = Vec3::new(cam.target.x, 0.9, cam.target.z);
+        let up = if light.y.abs() > 0.95 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
+        let light_view = crate::camera::look_at_rh(center + light * 4.0, center, up);
+        let r = SHADOW_RADIUS;
+        let light_proj = crate::camera::orthographic_rh(-r, r, -r, r, 0.5, 8.0);
         let u = CameraUniform {
             view_proj: cam.view_proj(vp.aspect()).to_cols_array_2d(),
             eye: eye.extend(1.0).to_array(),
             // w: Seitenverhältnis (für Punkte gleicher Größe in x und y)
             light: light.extend(vp.aspect()).to_array(),
+            light_vp: (light_proj * light_view).to_cols_array_2d(),
         };
         queue.write_buffer(&self.camera_buf, 0, bytemuck::bytes_of(&u));
         if let Some(c) = scene.cloth {
@@ -1050,6 +1182,42 @@ impl Renderer {
             pass.set_pipeline(&self.trim_pipe);
             pass.set_bind_group(0, &t.group, &[]);
             pass.dispatch_workgroups(t.count.div_ceil(64), 1, 1);
+        }
+        // Schattenkarte: alles, was Schatten wirft (Figur, Requisit, Stoff, Zubehör)
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Schatten"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.shadow_pipe);
+            pass.set_bind_group(0, &self.shadow_group, &[]);
+            let figure = scene.avatar.filter(|_| scene.show_avatar);
+            for a in figure.into_iter().chain(scene.prop) {
+                pass.set_vertex_buffer(0, a.vertices.slice(..));
+                pass.set_index_buffer(a.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..a.index_count, 0, 0..1);
+            }
+            if let Some(c) = scene.cloth.filter(|c| c.index_count > 0) {
+                pass.set_vertex_buffer(0, c.positions.slice(..));
+                pass.set_index_buffer(c.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..c.index_count, 0, 0..1);
+            }
+            if let Some(t) = scene.trims.filter(|t| t.index_count > 0) {
+                pass.set_vertex_buffer(0, t.positions.slice(..));
+                pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..t.index_count, 0, 0..1);
+            }
         }
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("3D-Ansicht"),
