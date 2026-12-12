@@ -7,6 +7,7 @@ mod camera;
 pub mod mockup;
 mod renderer;
 mod surface;
+pub mod video;
 
 pub use camera::OrbitCamera;
 pub use renderer::{

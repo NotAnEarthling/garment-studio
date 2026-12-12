@@ -123,6 +123,10 @@ pub const MAX_RECORDED_FRAMES: usize = 1800;
 pub const REFIT_FRAMES_PER_STAGE: usize = 6;
 pub const REFIT_SETTLE_FRAMES: usize = 30;
 
+/// Gehen: Phasen eines Doppelschritts und Bilder je Phase (ein Doppelschritt ≈ 1 s).
+pub const WALK_PHASES: usize = 12;
+pub const WALK_FRAMES_PER_PHASE: usize = 5;
+
 /// Was ein Bild für die Darstellung der Figur bedeutet.
 pub enum Advanced {
     Nothing,
@@ -264,6 +268,25 @@ impl Simulation {
         self.running = true;
     }
 
+    /// Startet das Gehen auf der Stelle (Plan aus `RefitPlan::cycle`); die Simulation muss
+    /// auf dem Gitter des Plans aufgebaut sein.
+    pub fn start_walk(&mut self, plan: RefitPlan, loop_from: usize, time: f32) {
+        self.solver.as_dyn().set_time(time);
+        self.refit = Some(RefitRun::looping(
+            plan,
+            &self.prep.setup,
+            WALK_FRAMES_PER_PHASE,
+            loop_from,
+        ));
+        self.resume = true;
+        self.running = true;
+    }
+
+    /// Geht die Figur gerade?
+    pub fn walking(&self) -> bool {
+        self.refit.as_ref().is_some_and(|r| r.is_looping())
+    }
+
     /// Soll die Simulation nach einem laufenden Übergang weiterlaufen?
     pub fn resume_after_refit(&self) -> bool {
         if self.refit.is_some() {
@@ -307,7 +330,8 @@ impl Simulation {
                 r.push(x);
             }
         }
-        if self.frames.is_multiple_of(30) {
+        // beim Gehen passt das Abstandsfeld der stehenden Figur nicht
+        if self.frames.is_multiple_of(30) && !self.walking() {
             self.update_metrics(sdf);
         }
         out

@@ -184,7 +184,11 @@ Druckmotive (PNG/JPEG mit Transparenz) auflegen und mit Reglern verschieben, dre
 skalieren, oder direkt in der 3D-Ansicht anklicken und mit der Maus über den Stoff ziehen, auch
 auf ein anderes Teil wie den Ärmel (Umschalt+Rad: Größe, Strg+Rad: Drehung). **Allover-Muster** wiederholen ein Bild als Kachel über
 alle oder ausgewählte Teile, wie bedruckter Stoff vor dem Zuschnitt. Ein Motiv liegt auf dem Schnittteil wie ein echter Druck und verzieht sich mit dem
-Stoff. **Bilder speichern** gibt PNG bis 4K aus, aus der aktuellen oder aus festen Ansichten,
+Stoff. Reicht es über eine Naht, läuft es auf dem angenähten Teil weiter (Schriftzug von der
+Brust auf den Ärmel); „An der Naht abschneiden“ hält es auf seinem Teil.
+**Bewegung:** Wind (Richtung, Stärke, Böen) und **Gehen** (die Figur geht auf der Stelle, der
+Stoff schwingt mit) als Vorschau. **Video speichern** schreibt ein MP4 (H.264), auf Wunsch
+einmal ganz um die Figur herum, mit laufendem Wind und Gang. **Bilder speichern** gibt PNG bis 4K aus, aus der aktuellen oder aus festen Ansichten,
 auf Wunsch mit durchsichtigem Hintergrund. Farben und Motive stehen in der Projektdatei
 (`design`) und ändern die Simulation nicht. Ohne Fenster:
 
@@ -195,6 +199,8 @@ gs-mockup --vorlage tshirt --farbe 1f3a5f --motiv logo.png \
 ```
 
 `--transparent` lässt den Hintergrund weg, `--dreh 72` schreibt Bilder für eine Drehung,
+`--wind 30,6,0.6` (aus 30°, 6 m/s, Böen 0,6), `--gehen` und `--video dreh.mp4 --sekunden 6`
+geben ein 360°-Video aus, `--abschneiden` hält das vorige Motiv auf seinem Teil,
 `--speichern entwurf.garment.json` legt den Entwurf als Projekt ab. Die App öffnet ihn mit
 `garment-studio entwurf.garment.json --easy`.
 

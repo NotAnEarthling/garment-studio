@@ -778,3 +778,55 @@ fn beruhigung_nur_nach_dem_naehen_genaehter_kleidung() {
     assert_eq!(settle_damping(after, sew, true), 0.0, "danach wieder aus");
     assert!(settle_damping(after - 0.5 * SETTLE_FADE, sew, true) > 0.0);
 }
+
+/// Wind zieht den fertig genähten Stoff in Windrichtung, auf GPU und CPU gleich.
+#[test]
+fn wind_weht_den_stoff_auf_gpu_wie_auf_cpu() {
+    let avatar = build_mannequin();
+    let sdf = Sdf::for_avatar(&avatar);
+    let mut project = tshirt_project();
+    for pc in &mut project.pieces {
+        pc.resolution = 16.0;
+    }
+    project.sim.substeps = 20;
+    let prep = prepare_simulation(&project, &avatar);
+    // erst nähen, dann Wind von vorn (bläst in −z)
+    let mut cpu = CpuSolver::new(prep.setup.clone(), sdf.clone());
+    cpu.step(150, 1.0 / 60.0);
+    let calm = cpu.positions();
+    let start_time = cpu.time();
+    let mut still = CpuSolver::new(prep.setup.clone(), sdf.clone());
+    still.set_positions(&calm);
+    still.set_time(start_time);
+    let mut windy = CpuSolver::new(prep.setup.clone(), sdf.clone());
+    windy.set_positions(&calm);
+    windy.set_time(start_time);
+    windy.set_wind(gs_sim::Wind::from_direction(0.0, 6.0, 0.5));
+    still.step(30, 1.0 / 60.0);
+    windy.step(30, 1.0 / 60.0);
+    let mean_z = |x: &[[f32; 4]]| x.iter().map(|p| p[2]).sum::<f32>() / x.len() as f32;
+    let (a, b) = (mean_z(&still.positions()), mean_z(&windy.positions()));
+    println!("mittleres z ohne Wind {a:.4} m, mit Wind {b:.4} m");
+    assert!(
+        b < a - 0.003,
+        "Wind schiebt den Stoff nach hinten: {a} → {b}"
+    );
+    let Some(ctx) = gpu() else { return };
+    let mut g = GpuSolver::new(&ctx, prep.setup.clone(), &sdf).unwrap();
+    g.set_positions(&calm);
+    g.set_time(start_time);
+    g.set_wind(gs_sim::Wind::from_direction(0.0, 6.0, 0.5));
+    let mut c = CpuSolver::new(prep.setup.clone(), sdf.clone());
+    c.set_positions(&calm);
+    c.set_time(start_time);
+    c.set_wind(gs_sim::Wind::from_direction(0.0, 6.0, 0.5));
+    g.step(1, 1.0 / 60.0);
+    c.step(1, 1.0 / 60.0);
+    let max = g
+        .positions()
+        .iter()
+        .zip(c.positions())
+        .map(|(p, q)| Vec3::from_slice(p).distance(Vec3::from_slice(&q)))
+        .fold(0f32, f32::max);
+    assert!(max < 0.0002, "GPU und CPU nach einem Bild mit Wind: {max}");
+}

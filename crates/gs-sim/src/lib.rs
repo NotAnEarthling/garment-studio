@@ -14,6 +14,7 @@ pub mod refit;
 pub mod selfcol;
 mod setup;
 pub mod transfer;
+pub mod wind;
 
 pub use cpu::CpuSolver;
 pub use gpu::{GpuContext, GpuSolver};
@@ -24,6 +25,7 @@ pub use setup::{
     grain_angle_of, gravity_scale, hinge_measure_at, hinge_weights, membrane_rest, pinned_vertices,
     seam_scale, settle_damping, weld_groups, weld_strength,
 };
+pub use wind::{Wind, wind_at};
 
 use glam::Vec3;
 use gs_avatar::{AvatarData, BodyFrames, Sdf, body_frames};
@@ -61,11 +63,18 @@ pub trait Solver {
     /// Ersetzt die Positionen (x, y, z; die inverse Masse des Solvers bleibt) und setzt die
     /// Geschwindigkeiten auf null.
     fn set_positions(&mut self, x: &[[f32; 4]]);
+    /// Wie [`Solver::set_positions`], behält aber die Geschwindigkeiten (Stoff wird mit einer
+    /// bewegten Figur mitgeführt und schwingt weiter).
+    fn move_positions(&mut self, x: &[[f32; 4]]) {
+        self.set_positions(x);
+    }
     /// Tauscht das Abstandsfeld der Figur. Der GPU-Solver kann das nur bei gleichem Gitter
     /// und liefert sonst `false` (dann neu aufbauen).
     fn set_body(&mut self, sdf: &Sdf) -> bool;
     /// Setzt die simulierte Zeit (z. B. nach dem Nähen, damit die Nähte geschlossen bleiben).
     fn set_time(&mut self, t: f32);
+    /// Wind für die Vorschau (Vorgabe: windstill).
+    fn set_wind(&mut self, wind: Wind);
 }
 
 /// Datenmodell -> Netz -> Ausgangslage -> Solver-Eingabe.

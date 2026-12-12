@@ -80,6 +80,11 @@ impl AvatarPanel {
         Some(dress.avatar)
     }
 
+    /// Gehzyklus der Figur dieses Fensters, wenn `avatar` sie ist.
+    pub fn walk_cycle(&self, avatar: &AvatarData, phases: usize) -> Option<Vec<Vec<glam::Vec3>>> {
+        (avatar.positions == self.human.avatar.positions).then(|| self.human.walk_cycle(phases))
+    }
+
     /// Einstellungen der gebauten Figur.
     pub fn params(&self) -> &HumanParams {
         &self.human.params

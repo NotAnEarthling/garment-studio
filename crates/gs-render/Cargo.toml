@@ -17,6 +17,9 @@ wgpu.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true
 image.workspace = true
+openh264.workspace = true
+mp4.workspace = true
+bytes.workspace = true
 serde_json.workspace = true
 
 [[bin]]

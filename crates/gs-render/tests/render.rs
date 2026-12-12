@@ -102,6 +102,7 @@ fn zeichnet_druckmotiv_seitenrichtig_und_durchsichtig() {
         width: 300.0,
         rotation: 0.0,
         opacity: 1.0,
+        clip: false,
     });
     let images = std::collections::HashMap::from([("m".to_string(), img)]);
     let bake = bake_surface(&p, &mesh, &images, |_| [128; 3], 2.0, 1024);
