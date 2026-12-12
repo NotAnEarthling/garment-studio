@@ -127,6 +127,7 @@ pub(crate) fn bone_frame(head: Vec3, tail: Vec3, roll: f32) -> Mat3 {
 }
 
 /// Baut die Verformungsmatrizen (Weltraum, Ruhe → Pose) je Knochen.
+#[derive(Clone)]
 pub(crate) struct Poser<'a> {
     heads: &'a [Vec3],
     tails: &'a [Vec3],
@@ -208,6 +209,10 @@ pub(crate) struct PoseBones {
     pub fingers: [[[usize; 3]; 5]; 2],
     /// Körpergröße (m), für Kurbellänge und Laufräder
     pub height: f32,
+    /// Boden in Ruhelage (tiefster Körperpunkt)
+    pub ground: f32,
+    /// Sohlenpunkte je Fuß in Ruhelage (für den Bodenkontakt beim Gehen)
+    pub sole: [Vec<Vec3>; 2],
 }
 
 /// Zwei-Glieder-Kette (Oberschenkel–Unterschenkel, Oberarm–Unterarm): Gelenkpunkt, damit
@@ -263,32 +268,160 @@ impl Poser<'_> {
     }
 }
 
-/// Gehen auf der Stelle in Phase `phase` (0…1, ein Doppelschritt): Beine schwingen
-/// gegengleich, das Knie beugt sich in der Schwungphase, die Arme pendeln gegen die Beine.
-/// Bei Phase 0,25 entspricht die Haltung etwa der Pose „Gehen“.
+/// Mittlere Gelenkwinkel beim Gehen in normalem Tempo (Grad, je 10 % des Doppelschritts ab
+/// Fersenaufsatz des Beins). Gerundete Durchschnittswerte aus der klinischen Ganganalyse:
+/// Hüfte (Beugung +), Knie (Beugung +), Sprunggelenk (Fuß zum Schienbein hoch +).
+const GAIT_HIP: [f32; 10] = [30.0, 27.0, 19.0, 9.0, 0.0, -8.0, -5.0, 8.0, 24.0, 32.0];
+const GAIT_KNEE: [f32; 10] = [5.0, 18.0, 15.0, 8.0, 5.0, 8.0, 35.0, 60.0, 50.0, 20.0];
+const GAIT_ANKLE: [f32; 10] = [0.0, -5.0, 2.0, 7.0, 10.0, 8.0, -15.0, -8.0, 0.0, 2.0];
+/// Oberschenkel gegen die Senkrechte = Hüftwinkel minus Beckenkippung nach vorn.
+const PELVIC_TILT: f32 = 5.0;
+
+/// Periodische, glatte Interpolation (Catmull-Rom) einer Tabelle über den Doppelschritt.
+fn gait_curve(t: &[f32; 10], phase: f32) -> f32 {
+    let x = phase.rem_euclid(1.0) * 10.0;
+    let i = x.floor() as usize;
+    let f = x - i as f32;
+    let at = |k: isize| t[(i as isize + k).rem_euclid(10) as usize];
+    let (p0, p1, p2, p3) = (at(-1), at(0), at(1), at(2));
+    0.5 * (2.0 * p1
+        + (p2 - p0) * f
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * f * f
+        + (3.0 * p1 - p0 - 3.0 * p2 + p3) * f * f * f)
+}
+
+/// Winkel (Bogenmaß) eines Beins bei `phase`: Oberschenkel und Unterschenkel gegen die
+/// Senkrechte (nach vorn +) und Fuß gegen den Boden (Zehen hoch +).
+fn leg_angles(phase: f32) -> (f32, f32, f32) {
+    let thigh = (gait_curve(&GAIT_HIP, phase) - PELVIC_TILT).to_radians();
+    let shank = thigh - gait_curve(&GAIT_KNEE, phase).to_radians();
+    let foot = shank + gait_curve(&GAIT_ANKLE, phase).to_radians();
+    (thigh, shank, foot)
+}
+
+/// Schrittlänge eines Doppelschritts (m) bei Ober-/Unterschenkellänge `l1`/`l2`: der
+/// Standfuß wandert vom Fersenaufsatz bis zum Fersenaufsatz des anderen Beins um eine
+/// Schrittlänge nach hinten.
+pub(crate) fn walk_stride(l1: f32, l2: f32) -> f32 {
+    let z = |phase: f32| {
+        let (t, s, _) = leg_angles(phase);
+        l1 * t.sin() + l2 * s.sin()
+    };
+    2.0 * (z(0.0) - z(0.5))
+}
+
+/// Gehen: Phase 0…1 eines Doppelschritts, 0 = Fersenaufsatz links. Beine, Becken, Rumpf und
+/// Arme folgen gemittelten Messkurven normalen Gehens; die Figur bleibt dabei an Ort und
+/// Stelle (wie auf einem Laufband), die Vorwärtsbewegung kommt als Fahrtwind dazu.
+///
+/// Die Kurven sind Mittelwerte und passen für eine bestimmte Figur nicht genau zusammen
+/// (sonst schwebte mal die Ferse, mal sänke die Fußspitze ein). Deshalb hebt und senkt
+/// sich das Becken auf einer glatten Kurve (am tiefsten kurz nach dem Fersenaufsatz, am
+/// höchsten in der Standmitte), und die Beine werden danach so nachgebeugt, dass der
+/// Standfuß genau auf dem Boden steht und der Schwungfuß nicht einsinkt.
 pub(crate) fn apply_walk(p: &mut Poser, b: &PoseBones, phase: f32) {
-    let v = |s: f32, x: f32, y: f32, z: f32| Vec3::new(s * x, y, z);
     let tau = std::f32::consts::TAU;
-    for (k, s, shift) in [(0, 1.0, 0.0), (1, -1.0, 0.5)] {
-        let a = (phase + shift) * tau;
-        let swing = a.sin();
-        // Schwungphase: Bein bewegt sich nach vorn (cos > 0), Knie am stärksten gebeugt,
-        // kurz nachdem der Fuß hinten abhebt
-        let flex = (a + 0.6).cos().max(0.0);
-        let thigh = 0.1 + 0.32 * swing;
-        p.aim(b.thigh[k], v(s, 0.05, -1.0, thigh));
-        p.aim(b.calf[k], v(s, 0.03, -1.0, thigh - 0.12 - 0.8 * flex));
-        p.restore(b.foot[k]);
-        p.rotate(
-            b.foot[k],
-            Quat::from_rotation_x(0.1 - 0.35 * swing + 0.3 * flex),
-        );
-        // Arm derselben Seite schwingt gegen das Bein
-        let z = -0.3 * swing;
-        p.aim(b.upperarm[k], v(s, 0.15, -1.0, z));
-        p.aim(b.lowerarm[k], v(s, 0.1, -1.0, z * 1.6 + 0.25));
-        p.aim(b.hand[k], v(s, 0.05, -1.0, z * 1.6 + 0.2));
+    let w = phase * tau;
+    // Becken: dreht die Hüfte des vorschwingenden Beins mit nach vorn (±4°) und senkt
+    // sich auf der Schwungseite (±4°, am tiefsten kurz nach dem Abheben des Fußes)
+    let yaw = -(4.0f32).to_radians() * w.cos();
+    let roll = (4.0f32).to_radians() * (w + 0.05 * tau).sin();
+    p.rotate(
+        b.pelvis,
+        Quat::from_rotation_y(yaw) * Quat::from_rotation_z(roll),
+    );
+    // Brustkorb dreht gegen das Becken (insgesamt ±3° gegengleich), Schultern bleiben
+    // waagerecht, der Kopf blickt geradeaus
+    let chest_yaw = (3.0f32).to_radians() * w.cos();
+    p.rotate(
+        b.spine1,
+        Quat::from_rotation_y(chest_yaw - yaw) * Quat::from_rotation_z(-roll * 0.8),
+    );
+    p.rotate(
+        b.neck,
+        Quat::from_rotation_y(-chest_yaw) * Quat::from_rotation_z(-roll * 0.2),
+    );
+    let hips = Quat::from_rotation_y(yaw);
+    let chest = Quat::from_rotation_y(chest_yaw);
+    let sides = [(0usize, 1.0f32, 0.0f32), (1, -1.0, 0.5)];
+
+    // Höhe des Beckens: an den Stellen, wo sie Messkurven zufolge am tiefsten und am
+    // höchsten ist, so wie das Standbein es dort verlangt; dazwischen glatt
+    let rest = p.clone();
+    let need = |leg_phase: f32| {
+        let mut q = rest.clone();
+        pose_leg(&mut q, b, 0, 1.0, leg_phase, hips);
+        b.ground - sole_low(&q, b, 0)
+    };
+    let (low, high) = (need(0.05), need(0.3));
+    let lift = 0.5 * (low + high) - 0.5 * (high - low) * (2.0 * (w - 0.05 * tau)).cos();
+
+    for &(k, s, shift) in &sides {
+        pose_leg(p, b, k, s, phase + shift, hips);
     }
+    p.translate_all(Vec3::new(0.0, lift, 0.0));
+    for &(k, s, shift) in &sides {
+        let leg_phase = (phase + shift).rem_euclid(1.0);
+        let dy = b.ground - sole_low(p, b, k);
+        // Standbein (bis etwa 62 % des Doppelschritts) steht genau auf, Schwungbein nur
+        // anheben, wenn es den Boden berühren würde
+        let stance = leg_phase < 0.62;
+        if stance || dy > 0.0 {
+            reach_leg(p, b, k, s, dy, hips);
+            pose_foot(p, b, k, leg_phase, hips);
+        }
+    }
+
+    for &(k, s, shift) in &sides {
+        // Arm schwingt gegen das Bein derselben Seite, etwas verzögert; der Ellbogen beugt
+        // sich beim Vorschwingen stärker
+        let a = (phase + shift - 0.05) * tau;
+        let shoulder = (-4.0 - 14.0 * a.cos()).to_radians();
+        let elbow = (18.0 + 14.0 * (0.5 - 0.5 * a.cos())).to_radians();
+        let arm = |x: f32, a: f32| chest * Vec3::new(s * x, -a.cos(), a.sin());
+        p.aim(b.upperarm[k], arm(0.15, shoulder));
+        p.aim(b.lowerarm[k], arm(0.1, shoulder + elbow));
+        p.aim(b.hand[k], arm(0.05, shoulder + elbow - 0.1));
+    }
+}
+
+/// Bein `k` nach den Messkurven (Oberschenkel, Unterschenkel, Fuß).
+fn pose_leg(p: &mut Poser, b: &PoseBones, k: usize, s: f32, leg_phase: f32, hips: Quat) {
+    let (thigh, shank, _) = leg_angles(leg_phase);
+    let dir = |x: f32, a: f32| hips * Vec3::new(s * x, -a.cos(), a.sin());
+    p.aim(b.thigh[k], dir(0.05, thigh));
+    p.aim(b.calf[k], dir(0.03, shank));
+    pose_foot(p, b, k, leg_phase, hips);
+}
+
+fn pose_foot(p: &mut Poser, b: &PoseBones, k: usize, leg_phase: f32, hips: Quat) {
+    let (_, _, foot) = leg_angles(leg_phase);
+    p.restore(b.foot[k]);
+    p.rotate(b.foot[k], hips * Quat::from_rotation_x(-foot));
+}
+
+/// Tiefster Sohlenpunkt von Fuß `k` in der aktuellen Haltung.
+fn sole_low(p: &Poser, b: &PoseBones, k: usize) -> f32 {
+    let m = p.m[b.foot[k]];
+    b.sole[k]
+        .iter()
+        .map(|&v| m.transform_point3(v).y)
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// Beugt oder streckt Bein `k` so, dass der Knöchel um `dy` höher (negativ: tiefer) liegt;
+/// das Knie zeigt dabei nach vorn.
+fn reach_leg(p: &mut Poser, b: &PoseBones, k: usize, s: f32, dy: f32, hips: Quat) {
+    let hip = p.head(b.thigh[k]);
+    let knee = p.head(b.calf[k]);
+    let ankle = p.head(b.foot[k]);
+    let (l1, l2) = ((knee - hip).length(), (ankle - knee).length());
+    let target = ankle + Vec3::new(0.0, dy, 0.0);
+    let pole = hips * Vec3::new(s * 0.05, 0.0, 1.0);
+    let new_knee = two_bone(hip, target, l1, l2, pole);
+    p.aim(b.thigh[k], new_knee - hip);
+    let knee = p.head(b.calf[k]);
+    p.aim(b.calf[k], target - knee);
 }
 
 /// Posiert die Figur; bei „Sitzen“ und „Radfahren“ kommt dazu, wo sie sitzt.

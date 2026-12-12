@@ -97,6 +97,12 @@ impl EasyDesign {
     pub fn update(app: &mut GarmentApp) {
         let wind = app.easy.wind();
         if let Some(sim) = app.sim.as_mut() {
+            // beim Gehen kommt der Fahrtwind dazu (die Figur geht auf der Stelle)
+            let wind = if sim.walking() {
+                wind.with_headwind(sim.walk_speed)
+            } else {
+                wind
+            };
             sim.solver.as_dyn().set_wind(wind);
         }
         Self::apply(app, LIVE_PX_PER_MM);

@@ -32,6 +32,15 @@ impl Wind {
     }
 }
 
+impl Wind {
+    /// Fahrtwind beim Gehen mit `speed` m/s nach vorn (+z): die Luft strömt der Figur
+    /// entgegen. Böen wirken auf die Summe.
+    pub fn with_headwind(mut self, speed: f32) -> Self {
+        self.velocity[2] -= speed;
+        self
+    }
+}
+
 /// Luftgeschwindigkeit am Ort `p` zur Zeit `t`.
 pub fn wind_at(w: &Wind, p: Vec3, t: f32) -> Vec3 {
     let v = Vec3::from(w.velocity);

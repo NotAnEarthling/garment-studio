@@ -453,7 +453,8 @@ impl GarmentApp {
         let mut s = self
             .build_sim(&avatar, &placeholder, Some(&x))
             .ok_or("Simulation ließ sich nicht aufbauen")?;
-        s.start_walk(plan, loop_from, time);
+        let speed = self.avatar_panel.walk_stride() / crate::sim::WALK_CYCLE_SECONDS;
+        s.start_walk(plan, loop_from, time, speed);
         self.sim = Some(s);
         self.built_revision = Some(self.history.revision());
         self.upload_prop(None);
