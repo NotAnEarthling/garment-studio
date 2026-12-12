@@ -61,9 +61,9 @@ fn dyn_solver<'a>(
     }
 }
 
-/// Phasen eines Doppelschritts und Bilder je Phase (ein Doppelschritt ≈ 1 s).
-const WALK_PHASES: usize = 12;
-const WALK_FRAMES_PER_PHASE: usize = 5;
+/// Phasen eines Doppelschritts und Bilder je Phase (ein Doppelschritt ≈ 1,2 s).
+const WALK_PHASES: usize = 18;
+const WALK_FRAMES_PER_PHASE: usize = 4;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -399,7 +399,15 @@ fn main() {
         .iter()
         .find(|(n, _)| *n == views.first().map_or("vorn", |v| v.as_str()))
         .map_or(0.0, |v| v.1);
-    let cam = frame_camera(pts(), base_yaw, 0.08, aspect, 0.12);
+    // ganze Figur im Bild (beim Drehen und Gehen wirkt ein abgeschnittener Kopf seltsam)
+    let figure: Vec<Vec3> = shown(&body).positions;
+    let cam = frame_camera(
+        pts().chain(figure.iter().copied()),
+        base_yaw,
+        0.08,
+        aspect,
+        0.08,
+    );
     let mut mp4 = gs_render::video::Mp4Video::create(&video, size, fps).expect("Video anlegen");
     let mut done_steps = 0.0f32;
     let t1 = Instant::now();

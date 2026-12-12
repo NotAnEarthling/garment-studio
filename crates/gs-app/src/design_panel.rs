@@ -751,12 +751,15 @@ impl EasyDesign {
             _ => Some(0.0),
         };
         let cam = match yaw {
+            // ganze Figur im Bild
             Some(y) => frame_camera(
-                x.iter().map(|p| Vec3::new(p[0], p[1], p[2])),
+                x.iter()
+                    .map(|p| Vec3::new(p[0], p[1], p[2]))
+                    .chain(app.avatar.positions.iter().copied()),
                 y,
                 0.08,
                 aspect,
-                0.12,
+                0.08,
             ),
             None => app.view3d.camera(),
         };

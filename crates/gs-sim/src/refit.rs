@@ -530,10 +530,21 @@ impl RefitPlan {
             // Hebestufe: der Körper bewegt sich nicht mehr
             return x.to_vec();
         }
+        self.carry_between(&self.bodies[k - 1], &self.bodies[k], x, neighbors)
+    }
+
+    /// Führt die Stoffpunkte `x` von Körperform `from` zu `to` mit (beide mit dem Netz des
+    /// Plans, etwa Zwischenformen zweier Stufen).
+    pub fn carry_between(
+        &self,
+        from: &[Vec3],
+        to: &[Vec3],
+        x: &[[f32; 4]],
+        neighbors: &[Vec<u32>],
+    ) -> Vec<[f32; 4]> {
         let old: Vec<Vec3> = x.iter().map(|p| Vec3::from_slice(p)).collect();
-        let binding =
-            BodyBinding::bind(&self.bodies[k - 1], &self.indices, Some(&self.parts), &old);
-        let mut new = binding.apply(&self.bodies[k], &self.indices);
+        let binding = BodyBinding::bind(from, &self.indices, Some(&self.parts), &old);
+        let mut new = binding.apply(to, &self.indices);
         smooth_displacement(&old, &mut new, neighbors, &binding.distance(), 12);
         // Festgehaltene Punkte (Pins, eingefrorene Teile) bleiben stehen.
         new.iter()
@@ -578,6 +589,10 @@ pub struct RefitRun {
     /// Wiederholung (Gehzyklus): nach der letzten Stufe weiter ab dieser Stufe; die Felder
     /// des Zyklus bleiben dafür erhalten
     looping: Option<usize>,
+    /// im Zyklus: aktuelle Stufe, deren Bilder den Körper schrittweise bewegen
+    walking_stage: Option<usize>,
+    /// gezeigte Zwischenform des Körpers im Zyklus
+    shown: Option<Vec<Vec3>>,
 }
 
 impl RefitRun {
@@ -606,6 +621,8 @@ impl RefitRun {
             settle_left: settle_frames,
             frames_per_stage: frames_per_stage.max(1),
             looping: None,
+            walking_stage: None,
+            shown: None,
         }
     }
 
@@ -629,7 +646,33 @@ impl RefitRun {
 
     /// Körperform der aktuellen Stufe.
     pub fn body(&self) -> &[Vec3] {
-        self.plan.body_at(self.next.saturating_sub(1))
+        match &self.shown {
+            Some(b) => b,
+            None => self.plan.body_at(self.next.saturating_sub(1)),
+        }
+    }
+
+    /// Im Zyklus: Körper in Stufe `k` von Bild `j - 1` zu Bild `j` (von `frames_per_stage`)
+    /// bewegen und den Stoff mitführen, so dass Figur und Stoff gleichmäßig laufen.
+    fn sub_carry(&mut self, solver: &mut dyn Solver, k: usize, j: usize) {
+        let n = self.frames_per_stage as f32;
+        let lerp = |t: f32| -> Vec<Vec3> {
+            self.plan
+                .body_at(k - 1)
+                .iter()
+                .zip(self.plan.body_at(k))
+                .map(|(a, b)| a.lerp(*b, t))
+                .collect()
+        };
+        let from = match self.shown.take() {
+            Some(b) if j > 1 => b,
+            _ => lerp((j - 1) as f32 / n),
+        };
+        let to = lerp(j as f32 / n);
+        let x = solver.positions();
+        let moved = self.plan.carry_between(&from, &to, &x, &self.neighbors);
+        solver.move_positions(&moved);
+        self.shown = Some(to);
     }
 
     /// Absenkung des Requisits in der aktuellen Stufe (`None`: noch nicht da).
@@ -667,6 +710,16 @@ impl RefitRun {
         }
         if self.frames_left > 0 {
             self.frames_left -= 1;
+            if let Some(k) = self.walking_stage {
+                let j = self.frames_per_stage - self.frames_left;
+                if j == self.frames_per_stage / 2 + 1
+                    && let Some(sdf) = self.ready.get(&k)
+                {
+                    solver.set_body(sdf);
+                }
+                self.sub_carry(solver, k, j);
+                return RefitStep::Stage(k);
+            }
             return RefitStep::Step;
         }
         if let Some(from) = self.looping
@@ -680,16 +733,23 @@ impl RefitRun {
             let Some(sdf) = self.ready.get(&k) else {
                 return RefitStep::Wait;
             };
-            let x = solver.positions();
-            let moved = self.plan.carry(k, &x, &self.neighbors);
-            solver.set_body(sdf);
             if keep {
-                solver.move_positions(&moved);
+                // Körper und Stoff über die Bilder der Stufe gleichmäßig bewegen; das Feld
+                // der Zielform gilt ab der Mitte der Stufe (vorher das der letzten), so
+                // weicht es höchstens eine halbe Stufe von der gezeigten Figur ab
+                if self.frames_per_stage == 1 {
+                    solver.set_body(sdf);
+                }
+                self.walking_stage = Some(k);
+                self.sub_carry(solver, k, 1);
             } else {
+                let x = solver.positions();
+                let moved = self.plan.carry(k, &x, &self.neighbors);
+                solver.set_body(sdf);
                 solver.set_positions(&moved);
-            }
-            if !keep {
                 self.ready.remove(&k);
+                self.walking_stage = None;
+                self.shown = None;
             }
             self.frames_left = self.frames_per_stage - 1;
             self.next += 1;

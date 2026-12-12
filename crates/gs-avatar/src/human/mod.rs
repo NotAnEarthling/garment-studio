@@ -505,20 +505,41 @@ impl Human {
     /// auf der Stelle wie auf einem Laufband). Alle Formen haben das Netz von `avatar`.
     pub fn walk_cycle(&self, phases: usize) -> Vec<Vec<Vec3>> {
         let n = phases.max(2);
-        std::thread::scope(|scope| {
+        let posed: Vec<(Vec<Vec3>, f32)> = std::thread::scope(|scope| {
             let jobs: Vec<_> = (0..n)
                 .map(|k| {
                     scope.spawn(move || {
-                        pose_avatar(&self.params, &self.rest, Some(k as f32 / n as f32))
-                            .0
-                            .positions
+                        let (a, _, floor) =
+                            pose_avatar_floor(&self.params, &self.rest, Some(k as f32 / n as f32));
+                        (a.positions, floor)
                     })
                 })
                 .collect();
             jobs.into_iter()
                 .map(|j| j.join().expect("Gehphase"))
                 .collect()
-        })
+        });
+        // Jede Phase steht für sich auf dem Boden; von Phase zu Phase springt die Figur dabei
+        // um mehrere Zentimeter. Die Höhe deshalb über den Zyklus glätten und das Auf und Ab
+        // halbieren (die Füße sinken dabei höchstens etwa einen Zentimeter ein).
+        let floors: Vec<f32> = posed.iter().map(|p| p.1).collect();
+        let mean = floors.iter().sum::<f32>() / n as f32;
+        posed
+            .into_iter()
+            .enumerate()
+            .map(|(k, (mut pos, floor))| {
+                let smooth = (-2i32..=2)
+                    .map(|d| floors[(k as i32 + d).rem_euclid(n as i32) as usize])
+                    .sum::<f32>()
+                    / 5.0;
+                let target = mean + 0.5 * (smooth - mean);
+                let lift = floor - target;
+                for p in &mut pos {
+                    p.y += lift;
+                }
+                pos
+            })
+            .collect()
     }
 
     /// Muss die Form neu eingepasst werden, um `params` zu erreichen?
@@ -542,6 +563,17 @@ fn pose_avatar(
     rest: &Rest,
     walk: Option<f32>,
 ) -> (AvatarData, Option<SeatFit>) {
+    let (a, seat, _) = pose_avatar_floor(params, rest, walk);
+    (a, seat)
+}
+
+/// Wie [`pose_avatar`], liefert dazu, um wie viel die Figur abgesenkt wurde, damit sie auf
+/// dem Boden steht.
+fn pose_avatar_floor(
+    params: &HumanParams,
+    rest: &Rest,
+    walk: Option<f32>,
+) -> (AvatarData, Option<SeatFit>, f32) {
     let m = model();
     let parents: Vec<Option<usize>> = m.bones.iter().map(|b| b.parent).collect();
     let mut poser = Poser::new(&parents, &rest.heads, &rest.tails);
@@ -750,7 +782,7 @@ fn pose_avatar(
         parts,
         overlay: Some(overlay),
     };
-    (avatar, seat)
+    (avatar, seat, floor)
 }
 
 /// Gesicht und Kopfhaar, in der Grundhaltung vermessen: Augenmitten, Mundlinie und

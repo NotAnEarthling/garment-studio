@@ -123,9 +123,9 @@ pub const MAX_RECORDED_FRAMES: usize = 1800;
 pub const REFIT_FRAMES_PER_STAGE: usize = 6;
 pub const REFIT_SETTLE_FRAMES: usize = 30;
 
-/// Gehen: Phasen eines Doppelschritts und Bilder je Phase (ein Doppelschritt ≈ 1 s).
-pub const WALK_PHASES: usize = 12;
-pub const WALK_FRAMES_PER_PHASE: usize = 5;
+/// Gehen: Phasen eines Doppelschritts und Bilder je Phase (ein Doppelschritt ≈ 1,2 s).
+pub const WALK_PHASES: usize = 18;
+pub const WALK_FRAMES_PER_PHASE: usize = 4;
 
 /// Was ein Bild für die Darstellung der Figur bedeutet.
 pub enum Advanced {
