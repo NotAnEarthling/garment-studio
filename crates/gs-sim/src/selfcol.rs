@@ -439,8 +439,6 @@ fn barycentric(q: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<[f32; 3]> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     /// Nahtpunkte zwischen verschiedenen Lagen (Knopfleiste an Rückenteil) sind
     /// gekennzeichnet, damit sich die Lagen dort berühren dürfen.
     #[test]
