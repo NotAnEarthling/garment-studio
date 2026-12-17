@@ -5,7 +5,7 @@ use crate::geometry::{
     P2, bounds, dist_to_polygon, edge_control_points, edge_length, edge_table_default, is_straight,
     outline_polygon, param_at_fraction, point_at_fraction, point_in_polygon, split_bezier,
 };
-use crate::trims::{Button, Buttonhole, Topstitch, Zipper};
+use crate::trims::{Button, Buttonhole, Tack, Topstitch, Zipper};
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +20,7 @@ pub enum Trim {
     Button(Button),
     Buttonhole(Buttonhole),
     Zipper(Zipper),
+    Tack(Tack),
 }
 
 impl Trim {
@@ -29,6 +30,7 @@ impl Trim {
             Trim::Button(x) => &x.id,
             Trim::Buttonhole(x) => &x.id,
             Trim::Zipper(x) => &x.id,
+            Trim::Tack(x) => &x.id,
         }
     }
 }
@@ -273,6 +275,17 @@ pub enum Command {
         at: Vec2,
         new_id: String,
     },
+    /// Setzt eine Dampfstelle (Schrumpfen oder Weiten) oder ersetzt die mit derselben Kennung.
+    SetSteam {
+        piece_id: String,
+        steam: Steam,
+    },
+    /// Entfernt eine Dampfstelle; ohne `id` alle des Teils.
+    RemoveSteam {
+        piece_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     /// Legt `count` Messerfalten ein: das Teil wird parallel zur Linie `start`→`end`
     /// (von Kante zu Kante) aufgeschnitten und je Falte um 2 × `depth` mm breiter;
     /// die Falten folgen im Abstand `spacing` zur Seite `left` (links in
@@ -454,6 +467,7 @@ fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
         Trim::Button(_) => t.buttons.iter().any(|x| x.id == id),
         Trim::Buttonhole(_) => t.buttonholes.iter().any(|x| x.id == id),
         Trim::Zipper(_) => t.zippers.iter().any(|x| x.id == id),
+        Trim::Tack(_) => t.tacks.iter().any(|x| x.id == id),
     };
     if exists && !kind_matches {
         return Err(format!("Kennung {id} gehört zu anderem Zubehör"));
@@ -516,6 +530,26 @@ fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
                 }
             }
             upsert(&mut t.buttonholes, x, |e| e.id == id);
+        }
+        Trim::Tack(x) => {
+            for (pid, at) in [(&x.a_piece, x.a_at), (&x.b_piece, x.b_at)] {
+                let pc = p
+                    .piece(pid)
+                    .ok_or_else(|| format!("Teil {pid} gibt es nicht"))?;
+                if !inside_piece(pc, at) {
+                    return Err("Heftstelle muss im Teil liegen".into());
+                }
+            }
+            if x.a_piece == x.b_piece && (x.a_at[0] - x.b_at[0]).hypot(x.a_at[1] - x.b_at[1]) < 1.0
+            {
+                return Err("Die beiden Heftstellen fallen zusammen".into());
+            }
+            let x = Tack {
+                length: pos(x.length, 0.0, 500.0),
+                strength: pos(x.strength, 0.0, 1.0),
+                ..x.clone()
+            };
+            upsert(&mut t.tacks, x, |e| e.id == id);
         }
         Trim::Zipper(x) => {
             check_side(p, &x.a)?;
@@ -1017,6 +1051,32 @@ impl Command {
                 seam_id,
             } => cut::cut_piece(p, id, line_id, new_id, seam_id.as_deref()),
             Command::TraceArea { id, at, new_id } => trace::trace_area(p, id, *at, new_id),
+            Command::SetSteam { piece_id, steam } => map_piece(p, piece_id, |pc| {
+                if !inside_piece(pc, steam.at) {
+                    return Err("Die Dampfstelle muss im Teil liegen".into());
+                }
+                if !(steam.amount.is_finite() && (-0.5..=0.5).contains(&steam.amount)) {
+                    return Err("Dampf: Änderung zwischen −50 % und +50 %".into());
+                }
+                match pc.steams.iter_mut().find(|s| s.id == steam.id) {
+                    Some(s) => *s = steam.clone(),
+                    None => pc.steams.push(steam.clone()),
+                }
+                Ok(())
+            }),
+            Command::RemoveSteam { piece_id, id } => map_piece(p, piece_id, |pc| {
+                match id {
+                    Some(id) => {
+                        let n = pc.steams.len();
+                        pc.steams.retain(|s| &s.id != id);
+                        if pc.steams.len() == n {
+                            return Err(format!("Dampfstelle {id} gibt es nicht"));
+                        }
+                    }
+                    None => pc.steams.clear(),
+                }
+                Ok(())
+            }),
             Command::AddPleats {
                 id,
                 start,
@@ -1229,6 +1289,9 @@ fn mirrored_piece(pc: &Piece, axis: MirrorAxis) -> Piece {
     }
     for sh in &mut out.internal_shapes {
         sh.outline = mirror_outline(&sh.outline, &refl, &reflv);
+    }
+    for st in &mut out.steams {
+        st.at = refl(st.at);
     }
     out.grain = (-pc.grain).rem_euclid(180.0);
     out

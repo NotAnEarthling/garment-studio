@@ -720,6 +720,7 @@ fn convert_piece(
         seam_allowance: allowance,
         elastics: vec![],
         interfacings: vec![],
+        steams: vec![],
         layer: 0,
     };
     Some((piece, versions))

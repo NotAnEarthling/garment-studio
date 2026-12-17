@@ -292,8 +292,12 @@ pub(super) fn cut_piece(
         internal_shapes: Vec::new(),
         elastics: Vec::new(),
         interfacings: Vec::new(),
+        steams: Vec::new(),
         ..p1.clone()
     };
+    for st in std::mem::take(&mut p1.steams) {
+        if in2(st.at) { &mut p2 } else { &mut p1 }.steams.push(st);
+    }
     let (lines, shapes): (Vec<_>, Vec<_>) = (
         std::mem::take(&mut p1.internal_lines),
         std::mem::take(&mut p1.internal_shapes),
@@ -364,6 +368,14 @@ pub(super) fn cut_piece(
     {
         if in2(b.at) {
             b.piece_id = new_id.into();
+        }
+    }
+    for t in &mut next.trims.tacks {
+        if t.a_piece == id && in2(t.a_at) {
+            t.a_piece = new_id.into();
+        }
+        if t.b_piece == id && in2(t.b_at) {
+            t.b_piece = new_id.into();
         }
     }
     for pr in next.design.prints.iter_mut().filter(|x| x.piece_id == id) {

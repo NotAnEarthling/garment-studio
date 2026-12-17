@@ -98,6 +98,8 @@ pub struct PatternView {
     pub hide_nest: bool,
     /// Reißverschluss im Aufbau: erste Seite
     zipper_a: Option<SeamSide>,
+    /// Heftstich im Aufbau: erste Stelle
+    tack_a: Option<(String, P2)>,
 }
 
 /// Legt ein neues Teil aus einer Kontur in Blattkoordinaten an. Der Ursprung des
@@ -203,6 +205,7 @@ impl PatternView {
         self.inner_piece = None;
         self.inner_points.clear();
         self.zipper_a = None;
+        self.tack_a = None;
     }
 
     /// Anteil auf Kante `edge` von Teil `id`, der dem Zeiger am nächsten liegt.
@@ -892,12 +895,21 @@ impl PatternView {
             Tool::Rect | Tool::Ellipse | Tool::Curve | Tool::Dart | Tool::Measure => {
                 self.construction_input(ui, rect, resp, app, project, offsets);
             }
-            Tool::Topstitch | Tool::Button | Tool::Buttonhole | Tool::Zipper | Tool::Trace => {
+            Tool::Topstitch
+            | Tool::Button
+            | Tool::Buttonhole
+            | Tool::Zipper
+            | Tool::Trace
+            | Tool::Steam
+            | Tool::Tack => {
                 self.trims_input(ui, rect, resp, app, project, offsets);
             }
         }
         if app.tool != Tool::Zipper {
             self.zipper_a = None;
+        }
+        if app.tool != Tool::Tack {
+            self.tack_a = None;
         }
         if app.tool != Tool::Draw {
             self.draw_points.clear();

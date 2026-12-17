@@ -46,7 +46,7 @@ impl GarmentApp {
         ui.heading("Zubehör");
         let t = &project.trims;
         if t.is_empty() {
-            ui.weak("Noch keins. Werkzeuge Steppnaht (T), Knopf (B), Knopfloch (H), Reißverschluss (Z).");
+            ui.weak("Noch keins. Werkzeuge Steppnaht (T), Knopf (B), Knopfloch (H), Reißverschluss (Z), Heften (J).");
             return;
         }
         egui::ScrollArea::vertical()
@@ -91,6 +91,15 @@ impl GarmentApp {
             go |= color(ui, &mut e.color, "Garnfarbe");
             if go && e != *x {
                 self.run(Command::SetTrim(Trim::Topstitch(e)));
+            }
+        } else if let Some(x) = t.tacks.iter().find(|x| x.id == id) {
+            ui.label(egui::RichText::new("Heftstich").strong());
+            let mut e = x.clone();
+            let mut go = false;
+            go |= slider(ui, &mut e.length, 0.0..=100.0, "Fadenlänge", " mm");
+            go |= slider(ui, &mut e.strength, 0.0..=1.0, "Heftstärke", "");
+            if go && e != *x {
+                self.run(Command::SetTrim(Trim::Tack(e)));
             }
         } else if let Some(x) = t.buttons.iter().find(|x| x.id == id) {
             ui.label(egui::RichText::new("Knopf").strong());

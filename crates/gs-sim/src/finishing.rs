@@ -1,4 +1,4 @@
-//! Stoffverarbeitung: Gummizug, Kräuseln und Einlagen.
+//! Stoffverarbeitung: Gummizug, Kräuseln, Einlagen und Dampf.
 //!
 //! Alles wirkt als Nachbearbeitung eines fertigen [`SimSetup`]: Gummizüge und
 //! Kräuselungen verkürzen die Ruhelänge der Netzkanten entlang ihrer Kante oder
@@ -96,6 +96,8 @@ pub struct FinishingReport {
     pub gathered_seam_edges: usize,
     /// Netzpunkte unter einer Einlage
     pub interfaced_vertices: usize,
+    /// Netzkanten, die Dampf schrumpft oder weitet
+    pub steamed_edges: usize,
 }
 
 /// Punktfolge entlang des Abschnitts `from`..`to` der Kante `edge` (in Konturrichtung).
@@ -217,6 +219,26 @@ pub fn apply_finishing(
                     }
                 };
                 report.elastic_edges += 1;
+            }
+        }
+        // Dampf: Ruhelänge der Kanten im Bereich ändert sich in alle Richtungen gleich
+        if !pc.steams.is_empty() {
+            let range = info.vertex_start..info.vertex_start + info.vertex_count;
+            for &k in &stretch {
+                let [a, b] = setup.pairs[k];
+                if !range.contains(&(a as usize)) || !range.contains(&(b as usize)) {
+                    continue;
+                }
+                let (pa, pb) = (r[a as usize], r[b as usize]);
+                let m = [(pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0];
+                let change: f64 = pc.steams.iter().map(|st| st.effect(m)).sum();
+                if change == 0.0 {
+                    continue;
+                }
+                // params[3] ist der Schrumpfanteil (positiv = kürzer)
+                let shrink = (setup.params[k][3] as f64 - change).clamp(-0.5, 0.8);
+                setup.params[k][3] = shrink as f32;
+                report.steamed_edges += 1;
             }
         }
         // Einlagen

@@ -37,10 +37,12 @@ pub enum Tool {
     Buttonhole,
     Zipper,
     Trace,
+    Steam,
+    Tack,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 17] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 19] = [
         (Tool::Select, "Auswählen", "V"),
         (Tool::Draw, "Polygon", "P"),
         (Tool::Rect, "Rechteck", "R"),
@@ -58,6 +60,8 @@ impl Tool {
         (Tool::Buttonhole, "Knopfloch", "H"),
         (Tool::Zipper, "Reißverschluss", "Z"),
         (Tool::Trace, "Nachzeichnen", "X"),
+        (Tool::Steam, "Dampf", "U"),
+        (Tool::Tack, "Heften", "J"),
     ];
 
     /// Kurzhilfe für die Statuszeile beim Wechsel auf das Werkzeug.
@@ -91,6 +95,10 @@ impl Tool {
                 "In ein Teil klicken. Liegt dort ein Knopf eines anderen Teils, wird zugeknöpft."
             }
             Tool::Zipper => "Erste Kante anklicken (oder Abschnitt ziehen), dann die Gegenkante.",
+            Tool::Steam => {
+                "In ein Teil klicken: der Stoff dort schrumpft (Wert unter Verarbeitung einstellbar)."
+            }
+            Tool::Tack => "Erste Stelle anklicken, dann die zweite (auch auf einem anderen Teil).",
             Tool::Trace => {
                 "In eine Fläche klicken, die Innenlinien oder eine Innenform begrenzen: sie wird \
                  ein neues Teil."

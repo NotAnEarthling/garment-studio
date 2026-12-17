@@ -196,6 +196,45 @@ pub struct Trims {
     pub buttonholes: Vec<Buttonhole>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zippers: Vec<Zipper>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tacks: Vec<Tack>,
+}
+
+/// Heftstich: zieht zwei Stoffstellen (auch auf verschiedenen Teilen) beim Nähen
+/// auf den Abstand `length` zusammen, z. B. Gürtelschlaufe, Raffung, Futter.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tack {
+    pub id: String,
+    pub a_piece: String,
+    /// Stelle im Teil `a_piece` (mm)
+    pub a_at: Vec2,
+    pub b_piece: String,
+    pub b_at: Vec2,
+    /// Fadenlänge (mm, 0 = Stellen liegen aufeinander)
+    #[serde(default)]
+    pub length: f64,
+    /// Heftstärke (0 bis 1; 1 = hält starr)
+    #[serde(default = "full")]
+    pub strength: f64,
+}
+
+fn full() -> f64 {
+    1.0
+}
+
+impl Tack {
+    pub fn new(id: &str, a_piece: &str, a_at: Vec2, b_piece: &str, b_at: Vec2) -> Self {
+        Self {
+            id: id.into(),
+            a_piece: a_piece.into(),
+            a_at,
+            b_piece: b_piece.into(),
+            b_at,
+            length: 0.0,
+            strength: 1.0,
+        }
+    }
 }
 
 impl Trims {
@@ -204,6 +243,7 @@ impl Trims {
             && self.buttons.is_empty()
             && self.buttonholes.is_empty()
             && self.zippers.is_empty()
+            && self.tacks.is_empty()
     }
     pub fn ids(&self) -> impl Iterator<Item = &str> {
         self.topstitches
@@ -212,6 +252,7 @@ impl Trims {
             .chain(self.buttons.iter().map(|x| x.id.as_str()))
             .chain(self.buttonholes.iter().map(|x| x.id.as_str()))
             .chain(self.zippers.iter().map(|x| x.id.as_str()))
+            .chain(self.tacks.iter().map(|x| x.id.as_str()))
     }
     pub fn contains(&self, id: &str) -> bool {
         self.ids().any(|x| x == id)
@@ -226,6 +267,8 @@ impl Trims {
         self.buttonholes.retain(|b| b.piece_id != piece_id);
         self.zippers
             .retain(|z| z.a.piece_id != piece_id && z.b.piece_id != piece_id);
+        self.tacks
+            .retain(|t| t.a_piece != piece_id && t.b_piece != piece_id);
         self.unlink_missing();
     }
     /// Entfernt ein Teil des Zubehörs nach Kennung.
@@ -235,6 +278,7 @@ impl Trims {
         self.buttons.retain(|b| b.id != id);
         self.buttonholes.retain(|b| b.id != id);
         self.zippers.retain(|z| z.id != id);
+        self.tacks.retain(|t| t.id != id);
         self.unlink_missing();
         self.ids().count() != before
     }
@@ -249,6 +293,14 @@ impl Trims {
     }
     /// Verschiebt Knöpfe und Knopflöcher eines Teils (etwa beim Spiegeln).
     pub fn map_points(&mut self, piece_id: &str, f: impl Fn(Vec2) -> Vec2) {
+        for t in &mut self.tacks {
+            if t.a_piece == piece_id {
+                t.a_at = f(t.a_at);
+            }
+            if t.b_piece == piece_id {
+                t.b_at = f(t.b_at);
+            }
+        }
         for b in self.buttons.iter_mut().filter(|b| b.piece_id == piece_id) {
             b.at = f(b.at);
         }

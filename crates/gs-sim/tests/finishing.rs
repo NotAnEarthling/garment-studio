@@ -218,3 +218,72 @@ fn ungleich_lange_naht_wird_gekraeuselt() {
     assert!(shrunk.iter().all(|&s| s <= 0.5 + 1e-4));
     assert!(shrunk.iter().any(|&s| s > 0.1 && s < 0.4));
 }
+
+/// Median von Netzkantenlänge jetzt / Ruhelänge für Kanten mit Mitte im Kreis `r` (mm).
+fn edge_ratio_within(mesh: &gs_mesh::GarmentMesh, x: &[[f32; 4]], r: f64) -> f64 {
+    let mut ratios = vec![];
+    for t in &mesh.triangles {
+        for (a, c) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            let (pa, pc) = (mesh.rest2d[a as usize], mesh.rest2d[c as usize]);
+            let m = [(pa[0] + pc[0]) / 2.0, (pa[1] + pc[1]) / 2.0];
+            if m[0].hypot(m[1]) < r {
+                let rest = (pa[0] - pc[0]).hypot(pa[1] - pc[1]);
+                let now = Vec3::from_slice(&x[a as usize])
+                    .distance(Vec3::from_slice(&x[c as usize])) as f64
+                    * 1000.0;
+                ratios.push(now / rest);
+            }
+        }
+    }
+    ratios.sort_by(f64::total_cmp);
+    ratios[ratios.len() / 2]
+}
+
+#[test]
+fn dampf_schrumpft_den_stoff_an_der_stelle() {
+    // 20 % Schrumpf in einem Kreis von 100 mm Radius um die Mitte der 300-mm-Probe
+    let steamed = |pc: &mut Piece| {
+        pc.steams.push(Steam {
+            id: "d".into(),
+            at: [0.0, 0.0],
+            radius: 100.0,
+            hardness: 1.0,
+            amount: -0.2,
+        });
+    };
+    let (project, x) = drape_with(steamed, 2.0);
+    let mesh = gs_mesh::build_garment_mesh(&project);
+    let inner = edge_ratio_within(&mesh, &x, 60.0);
+    assert!((inner - 0.8).abs() < 0.03, "im Kreis {inner:.3}");
+    // ohne Dampf bleibt der Stoff so lang wie geschnitten
+    let (_, y) = drape_with(|_| {}, 2.0);
+    let plain = edge_ratio_within(&mesh, &y, 60.0);
+    assert!((plain - 1.0).abs() < 0.03, "ohne Dampf {plain:.3}");
+    assert!(x.iter().all(|p| p.iter().all(|v| v.is_finite())));
+}
+
+#[test]
+fn heftstich_zieht_zwei_stellen_zusammen() {
+    let run = |length: f64| {
+        let mut project = drape_project(&jersey(), 12.0);
+        project.sim.sew_time = 0.5;
+        let id = project.pieces[0].id.clone();
+        project.trims.tacks.push(Tack {
+            length,
+            ..Tack::new("h", &id, [-100.0, 0.0], &id, [100.0, 0.0])
+        });
+        let (mesh, initial) = drape_initial(&project);
+        let setup = build_sim_setup(&project, &mesh, &initial);
+        let mut solver = CpuSolver::new(setup, drape_sdf(&drape_stand()));
+        solver.step(120, 1.0 / 60.0);
+        let x = solver.positions();
+        let v = mesh.nearest_vertex(&id, [-100.0, 0.0]).unwrap() as usize;
+        let w = mesh.nearest_vertex(&id, [100.0, 0.0]).unwrap() as usize;
+        Vec3::from_slice(&x[v]).distance(Vec3::from_slice(&x[w])) * 1000.0
+    };
+    let closed = run(0.0);
+    assert!(closed < 3.0, "Abstand {closed:.1} mm");
+    // mit Fadenlänge 30 mm bleiben die Stellen so weit auseinander
+    let loose = run(30.0);
+    assert!((loose - 30.0).abs() < 3.0, "Abstand {loose:.1} mm");
+}

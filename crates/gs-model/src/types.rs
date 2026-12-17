@@ -184,6 +184,9 @@ pub struct Piece {
     /// Lage: Teile mit höherer Lage liegen außen (Knopfleiste, Tasche, Jacke über Hemd).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub layer: u32,
+    /// Dampf: Stellen, an denen der Stoff geschrumpft oder geweitet wird.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steams: Vec<Steam>,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -385,6 +388,64 @@ impl Interfacing {
             0.0
         };
         (pos(self.stretch, 50.0), pos(self.bend, 500.0), w)
+    }
+}
+
+/// Dampfstelle: Der Stoff schrumpft (negativer Wert) oder weitet sich (positiver
+/// Wert) in einem runden Bereich, wie beim Bügeln mit Dampf. Innerhalb von
+/// `hardness` × `radius` wirkt der volle Wert, nach außen läuft er weich auf 0 aus.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Steam {
+    pub id: String,
+    /// Mitte im Teil (mm)
+    pub at: Vec2,
+    /// Radius (mm)
+    pub radius: f64,
+    /// Anteil des Radius mit voller Wirkung (0 bis 1)
+    pub hardness: f64,
+    /// Längenänderung (−0,5 bis +0,5; −0,03 = 3 % Schrumpf)
+    pub amount: f64,
+}
+
+impl Steam {
+    /// Vorgabe wie beim Dampfpinsel üblich: 3 % Schrumpf, Durchmesser 130 mm, Härte 70 %.
+    pub fn new(id: &str, at: Vec2) -> Self {
+        Self {
+            id: id.into(),
+            at,
+            radius: 65.0,
+            hardness: 0.7,
+            amount: -0.03,
+        }
+    }
+    /// Wirkung an der Stelle `p` (Längenänderung, 0 außerhalb).
+    pub fn effect(&self, p: Vec2) -> f64 {
+        let r = if self.radius.is_finite() {
+            self.radius.clamp(1.0, 2000.0)
+        } else {
+            65.0
+        };
+        let h = if self.hardness.is_finite() {
+            self.hardness.clamp(0.0, 1.0)
+        } else {
+            0.7
+        };
+        let a = if self.amount.is_finite() {
+            self.amount.clamp(-0.5, 0.5)
+        } else {
+            0.0
+        };
+        let d = (p[0] - self.at[0]).hypot(p[1] - self.at[1]);
+        if d >= r {
+            return 0.0;
+        }
+        let inner = h * r;
+        if d <= inner {
+            return a;
+        }
+        let t = (d - inner) / (r - inner).max(1e-9);
+        a * (1.0 - t * t * (3.0 - 2.0 * t))
     }
 }
 

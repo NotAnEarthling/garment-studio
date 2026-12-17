@@ -7,7 +7,8 @@ use egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2};
 use gs_model::geometry::{P2, edge_table_default, outline_polygon, point_in_polygon};
 use gs_model::trims::{Rgb, side_polyline, stitches, topstitch_rows};
 use gs_model::{
-    Button, Buttonhole, Command, Project, SeamDirection, SeamSide, Topstitch, Trim, Zipper,
+    Button, Buttonhole, Command, Project, SeamDirection, SeamSide, Steam, Tack, Topstitch, Trim,
+    Zipper,
 };
 
 const SELECT: Color32 = Color32::from_rgb(255, 120, 0);
@@ -40,6 +41,13 @@ pub fn trim_label(project: &Project, id: &str) -> String {
     }
     if let Some(x) = t.buttons.iter().find(|x| x.id == id) {
         return format!("Knopf auf {}", piece(&x.piece_id));
+    }
+    if let Some(x) = t.tacks.iter().find(|x| x.id == id) {
+        return if x.a_piece == x.b_piece {
+            format!("Heftstich auf {}", piece(&x.a_piece))
+        } else {
+            format!("Heftstich {} – {}", piece(&x.a_piece), piece(&x.b_piece))
+        };
     }
     if let Some(x) = t.buttonholes.iter().find(|x| x.id == id) {
         return format!("Knopfloch auf {}", piece(&x.piece_id));
@@ -78,6 +86,12 @@ pub fn trim_piece(project: &Project, id: &str) -> Option<String> {
                 .iter()
                 .find(|x| x.id == id)
                 .map(|x| x.a.piece_id.clone())
+        })
+        .or_else(|| {
+            t.tacks
+                .iter()
+                .find(|x| x.id == id)
+                .map(|x| x.a_piece.clone())
         })
 }
 
@@ -278,6 +292,55 @@ impl PatternView {
                     };
                 }
             }
+            Tool::Steam => {
+                let Some(pc) = project.piece(&piece_id) else {
+                    return;
+                };
+                let id = (1..)
+                    .map(|i| format!("dampf{i}"))
+                    .find(|id| !pc.steams.iter().any(|s| &s.id == id))
+                    .unwrap();
+                // Stärke und Größe vom letzten Dampf übernehmen
+                let last = project.pieces.iter().flat_map(|p| p.steams.last()).last();
+                let steam = match last {
+                    Some(l) => Steam {
+                        id: id.clone(),
+                        at,
+                        ..l.clone()
+                    },
+                    None => Steam::new(&id, at),
+                };
+                if app.run(Command::SetSteam {
+                    piece_id,
+                    steam: steam.clone(),
+                }) {
+                    app.status = format!(
+                        "Dampf: {:+.0} % in {:.0} mm Durchmesser. Werte unter Verarbeitung.",
+                        steam.amount * 100.0,
+                        steam.radius * 2.0
+                    );
+                }
+            }
+            Tool::Tack => match self.tack_a.take() {
+                None => {
+                    self.tack_a = Some((piece_id, at));
+                    app.status = "Erste Heftstelle gesetzt, jetzt die zweite anklicken.".into();
+                }
+                Some((a_piece, a_at)) => {
+                    let id = project.fresh_id("heft");
+                    let mut t = Tack::new(&id, &a_piece, a_at, &piece_id, at);
+                    if let Some(last) = project.trims.tacks.last() {
+                        t.length = last.length;
+                        t.strength = last.strength;
+                    }
+                    if app.run(Command::SetTrim(Trim::Tack(t))) {
+                        app.selected_trim = Some(id);
+                        app.status =
+                            "Heftstich gesetzt; beim Nähen werden die Stellen zusammengezogen."
+                                .into();
+                    }
+                }
+            },
             Tool::Trace => {
                 let new_id = project.fresh_id("teil");
                 if app.run(Command::TraceArea {
@@ -413,6 +476,50 @@ impl PatternView {
                     painter.extend(Shape::dashed_line(&pts, Stroke::new(w, col), 3.0, 2.0));
                 }
             }
+        }
+        // Dampf: gepunkteter Kreis, innen der Bereich voller Wirkung
+        for pc in &project.pieces {
+            for st in &pc.steams {
+                let Some(c) = at(&pc.id, st.at) else { continue };
+                let col = if st.amount < 0.0 {
+                    Color32::from_rgb(70, 140, 220)
+                } else {
+                    Color32::from_rgb(220, 120, 60)
+                };
+                let r = st.radius as f32 * self.scale;
+                let ring: Vec<Pos2> = (0..=48)
+                    .map(|k| {
+                        let a = k as f32 / 48.0 * std::f32::consts::TAU;
+                        c + Vec2::new(a.cos(), a.sin()) * r
+                    })
+                    .collect();
+                painter.extend(Shape::dashed_line(&ring, Stroke::new(1.2, col), 2.0, 3.0));
+                painter.circle_stroke(
+                    c,
+                    r * st.hardness.clamp(0.0, 1.0) as f32,
+                    Stroke::new(0.8, col.gamma_multiply(0.6)),
+                );
+            }
+        }
+        // Heftstiche: gestrichelte Verbindung
+        for h in &t.tacks {
+            let (Some(a), Some(b)) = (at(&h.a_piece, h.a_at), at(&h.b_piece, h.b_at)) else {
+                continue;
+            };
+            let selected = sel == Some(h.id.as_str());
+            let col = if selected {
+                SELECT
+            } else {
+                Color32::from_rgb(230, 190, 40)
+            };
+            painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.6, col), 4.0, 3.0));
+            painter.circle_filled(a, 3.0, col);
+            painter.circle_filled(b, 3.0, col);
+        }
+        if let Some((pid, p)) = &self.tack_a
+            && let Some(a) = at(pid, *p)
+        {
+            painter.circle_stroke(a, 5.0, Stroke::new(1.6, SELECT));
         }
         for z in &t.zippers {
             let selected = sel == Some(z.id.as_str());

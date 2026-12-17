@@ -177,6 +177,9 @@ fn spread_once(
             }
         }
     }
+    for st in &mut pc.steams {
+        st.at = mv(st.at);
+    }
     for pin in next.pins.iter_mut().filter(|x| x.piece_id == id) {
         pin.at = mv(pin.at);
     }

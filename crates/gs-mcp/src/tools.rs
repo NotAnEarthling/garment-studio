@@ -173,7 +173,10 @@ pub fn list() -> Vec<Value> {
              RemoveInterfacing, SetGrading, SetActiveSize, SetGrade, AutoGrade, \
              AddPleats ({\"id\", \"start\", \"end\", \"left\", \"count\", \"depth\", \"spacing\", \
              \"tackStart\"}: Messerfalten), SpreadFan ({\"id\", \"start\", \"end\", \"left\", \
-             \"amount\"}: Fülle auffächern), \
+             \"amount\"}: Fülle auffächern), SetSteam ({\"pieceId\", \"steam\": {\"id\", \"at\", \
+             \"radius\", \"hardness\", \"amount\"}}: Dampf, negativ schrumpft), RemoveSteam, \
+             SetTrim mit {\"Tack\": {\"id\", \"aPiece\", \"aAt\", \"bPiece\", \"bAt\", \"length\", \
+             \"strength\"}} (Heftstich), \
              CutPiece ({\"id\", \"lineId\", \"newId\", \"seamId\"}: Schneiden und Nähen an einer \
              Innenlinie), TraceArea ({\"id\", \"at\": [x, y], \"newId\"}: Fläche nachzeichnen). \
              Längen in mm. \

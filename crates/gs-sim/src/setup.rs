@@ -6,6 +6,9 @@ use gs_mesh::GarmentMesh;
 use gs_model::{PieceState, Project, SimSettings};
 use std::collections::HashMap;
 
+/// Nachgiebigkeit eines halb so starken Heftstichs (m/N): gibt bei 1 N um 1 mm nach.
+const TACK_COMPLIANCE: f64 = 1e-3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConstraintKind {
     Stretch = 0,
@@ -552,6 +555,32 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             min,
         });
     }
+    // Heftstiche: wie eine Naht zusammengezogen, aber nur bis auf die Fadenlänge
+    // und ohne Verschweißen
+    for t in &project.trims.tacks {
+        let (Some(v), Some(w)) = (
+            mesh.nearest_vertex(&t.a_piece, t.a_at),
+            mesh.nearest_vertex(&t.b_piece, t.b_at),
+        ) else {
+            continue;
+        };
+        let strength = if t.strength.is_finite() {
+            t.strength.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if v == w || strength <= 0.0 {
+            continue;
+        }
+        list.push(Raw {
+            i: v,
+            j: w,
+            rest: initial[v as usize].distance(initial[w as usize]),
+            compliance: (TACK_COMPLIANCE * (1.0 - strength) / strength) as f32,
+            kind: ConstraintKind::Seam,
+            min: (t.length.clamp(0.0, 500.0) / 1000.0) as f32,
+        });
+    }
 
     for ([i, j], gap) in &mesh.open_pairs {
         list.push(Raw {
@@ -644,8 +673,8 @@ fn finish_membranes(setup: &mut SimSetup, before: &[[f32; 4]]) {
             .iter()
             .filter_map(|&(a, b)| pair_of.get(&(a.min(b), a.max(b))).copied())
             .collect();
-        if ks.iter().any(|&k| setup.params[k][3] > 0.0) {
-            // gerafft: Kantenfedern statt Membran
+        if ks.iter().any(|&k| setup.params[k][3] != 0.0) {
+            // gerafft oder gedämpft: Kantenfedern statt Membran
             for &k in &ks {
                 keep[k] = true;
             }
