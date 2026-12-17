@@ -10,6 +10,7 @@ use crate::types::*;
 use serde::{Deserialize, Serialize};
 
 mod cut;
+mod spread;
 mod trace;
 
 /// Ein Stück Zubehör (für [`Command::SetTrim`]).
@@ -271,6 +272,35 @@ pub enum Command {
         id: String,
         at: Vec2,
         new_id: String,
+    },
+    /// Legt `count` Messerfalten ein: das Teil wird parallel zur Linie `start`→`end`
+    /// (von Kante zu Kante) aufgeschnitten und je Falte um 2 × `depth` mm breiter;
+    /// die Falten folgen im Abstand `spacing` zur Seite `left` (links in
+    /// Linienrichtung) bzw. rechts. Je Falte entstehen ein Innenbruch (360°) und ein
+    /// Außenbruch (0°). Mit `tack_start` werden die Falten an der Kante beim
+    /// Linienanfang zugeheftet (wie beim Annähen an den Bund).
+    AddPleats {
+        id: String,
+        start: Vec2,
+        end: Vec2,
+        #[serde(default)]
+        left: bool,
+        count: u32,
+        depth: f64,
+        spacing: f64,
+        #[serde(default)]
+        tack_start: bool,
+    },
+    /// Fülle (Schlitzen und Spreizen): schneidet an der Linie `start`→`end` auf und
+    /// dreht die Seite `left`/rechts um das Linienende, bis die Lücke am
+    /// Linienanfang `amount` mm breit ist.
+    SpreadFan {
+        id: String,
+        start: Vec2,
+        end: Vec2,
+        #[serde(default)]
+        left: bool,
+        amount: f64,
     },
 }
 
@@ -987,6 +1017,33 @@ impl Command {
                 seam_id,
             } => cut::cut_piece(p, id, line_id, new_id, seam_id.as_deref()),
             Command::TraceArea { id, at, new_id } => trace::trace_area(p, id, *at, new_id),
+            Command::AddPleats {
+                id,
+                start,
+                end,
+                left,
+                count,
+                depth,
+                spacing,
+                tack_start,
+            } => spread::add_pleats(
+                p,
+                id,
+                *start,
+                *end,
+                *left,
+                *count,
+                *depth,
+                *spacing,
+                *tack_start,
+            ),
+            Command::SpreadFan {
+                id,
+                start,
+                end,
+                left,
+                amount,
+            } => spread::spread_fan(p, id, *start, *end, *left, *amount),
         }
     }
 }

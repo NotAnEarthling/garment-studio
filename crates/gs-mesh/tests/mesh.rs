@@ -273,7 +273,11 @@ fn schneiden_und_naehen_verbindet_die_schnittkanten_punktgenau() {
         .collect();
     // ganze Breite belegt (Netzweite des Teils), Partner an derselben Stelle
     let width = seam_length(&q, &q.seams[si].a);
-    assert!(pairs.len() as f64 >= width / q.pieces[0].resolution, "{}", pairs.len());
+    assert!(
+        pairs.len() as f64 >= width / q.pieces[0].resolution,
+        "{}",
+        pairs.len()
+    );
     for [a, c] in pairs {
         let (pa, pc) = (m.rest2d[a as usize], m.rest2d[c as usize]);
         assert!((pa[1] - y).abs() < 0.5 && (pc[1] - y).abs() < 0.5);

@@ -171,6 +171,9 @@ pub fn list() -> Vec<Value> {
              SetSeamAllowance, SetEdgeAllowance, MirrorPiece, DuplicateMirrored, Unfold, \
              AddElastic, SetElastic, RemoveElastic, AddInterfacing, SetInterfacing, \
              RemoveInterfacing, SetGrading, SetActiveSize, SetGrade, AutoGrade, \
+             AddPleats ({\"id\", \"start\", \"end\", \"left\", \"count\", \"depth\", \"spacing\", \
+             \"tackStart\"}: Messerfalten), SpreadFan ({\"id\", \"start\", \"end\", \"left\", \
+             \"amount\"}: Fülle auffächern), \
              CutPiece ({\"id\", \"lineId\", \"newId\", \"seamId\"}: Schneiden und Nähen an einer \
              Innenlinie), TraceArea ({\"id\", \"at\": [x, y], \"newId\"}: Fläche nachzeichnen). \
              Längen in mm. \

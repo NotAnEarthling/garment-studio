@@ -45,7 +45,7 @@ fn segments_cross(a: P2, b: P2, c: P2, d: P2) -> bool {
 
 /// Punkt auf der Kontur, an dem das Linienende `end` (von `inner` kommend) die Kontur
 /// trifft: das Endstück wird bis zur Kontur verlängert oder auf sie gekürzt.
-fn snap_end(outline: &[OutlinePoint], end: P2, inner: P2) -> Result<P2, String> {
+pub(super) fn snap_end(outline: &[OutlinePoint], end: P2, inner: P2) -> Result<P2, String> {
     let d = sub(end, inner);
     let len = d[0].hypot(d[1]);
     if len < 1e-9 {
@@ -71,7 +71,7 @@ fn snap_end(outline: &[OutlinePoint], end: P2, inner: P2) -> Result<P2, String> 
 }
 
 /// Sorgt für einen Konturpunkt bei `at` und gibt seinen Index zurück.
-fn ensure_vertex(p: Project, id: &str, at: P2) -> Result<(Project, usize), String> {
+pub(super) fn ensure_vertex(p: Project, id: &str, at: P2) -> Result<(Project, usize), String> {
     let pc = p.piece(id).unwrap();
     if let Some(i) = pc
         .outline

@@ -104,6 +104,8 @@ impl GarmentApp {
                     }
                 });
 
+                self.pleat_controls(ui, pc);
+
                 let n = pc.outline.len();
                 if let Some(i) = self.selected_point.filter(|&i| i < n) {
                     ui.separator();
@@ -227,5 +229,121 @@ impl GarmentApp {
                     });
                 }
             });
+    }
+}
+
+/// Einstellungen für Falten und Fülle (bleiben während der Sitzung erhalten).
+#[derive(Clone, Copy)]
+struct PleatSettings {
+    line: usize,
+    count: u32,
+    depth: f64,
+    spacing: f64,
+    tack: bool,
+    left: bool,
+    amount: f64,
+}
+
+impl Default for PleatSettings {
+    fn default() -> Self {
+        Self {
+            line: 0,
+            count: 4,
+            depth: 30.0,
+            spacing: 30.0,
+            tack: true,
+            left: true,
+            amount: 100.0,
+        }
+    }
+}
+
+impl GarmentApp {
+    /// Falten einlegen und Fülle (Schlitzen und Spreizen) an einer geraden Innenlinie,
+    /// die von Kante zu Kante reicht.
+    fn pleat_controls(&mut self, ui: &mut egui::Ui, pc: &Piece) {
+        let straight: Vec<(usize, &gs_model::InternalLine)> = pc
+            .internal_lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.points.len() == 2)
+            .collect();
+        if straight.is_empty() {
+            return;
+        }
+        let key = ui.make_persistent_id("falten-einstellungen");
+        let mut st: PleatSettings = ui.data_mut(|d| *d.get_temp_mut_or_default(key));
+        egui::CollapsingHeader::new("Falten und Fülle")
+            .id_salt("falten")
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label("Gerade Innenlinie von Kante zu Kante als Lage der ersten Falte bzw. als Schlitz:");
+                if !straight.iter().any(|(k, _)| *k == st.line) {
+                    st.line = straight[0].0;
+                }
+                egui::ComboBox::from_id_salt("faltenlinie")
+                    .selected_text(format!("Linie {}", st.line + 1))
+                    .show_ui(ui, |ui| {
+                        for (k, _) in &straight {
+                            ui.selectable_value(&mut st.line, *k, format!("Linie {}", k + 1));
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut st.left, true, "Seite links");
+                    ui.selectable_value(&mut st.left, false, "Seite rechts");
+                })
+                .response
+                .on_hover_text("In Laufrichtung der Linie gesehen");
+                ui.add(egui::Slider::new(&mut st.count, 1..=20).text("Falten"));
+                ui.add(
+                    egui::Slider::new(&mut st.depth, 5.0..=100.0)
+                        .text("Tiefe")
+                        .suffix(" mm"),
+                );
+                ui.add(
+                    egui::Slider::new(&mut st.spacing, 0.0..=200.0)
+                        .text("Abstand")
+                        .suffix(" mm"),
+                );
+                ui.checkbox(&mut st.tack, "Am Linienanfang zuheften (Bund)");
+                let line = &pc.internal_lines[st.line];
+                let (start, end) = (line.points[0], line.points[1]);
+                if ui
+                    .button("Messerfalten einlegen")
+                    .on_hover_text("Teil wird je Falte um 2 × Tiefe breiter; Innen- und Außenbruch als Linien")
+                    .clicked()
+                {
+                    self.run(Command::AddPleats {
+                        id: pc.id.clone(),
+                        start,
+                        end,
+                        left: st.left,
+                        count: st.count,
+                        depth: st.depth,
+                        spacing: st.spacing,
+                        tack_start: st.tack,
+                    });
+                }
+                ui.separator();
+                ui.add(
+                    egui::Slider::new(&mut st.amount, 5.0..=400.0)
+                        .text("Öffnung am Linienanfang")
+                        .suffix(" mm"),
+                );
+                if ui
+                    .button("Auffächern (Fülle)")
+                    .on_hover_text("Schlitzt an der Linie und dreht die Seite um das Linienende")
+                    .clicked()
+                {
+                    self.run(Command::SpreadFan {
+                        id: pc.id.clone(),
+                        start,
+                        end,
+                        left: st.left,
+                        amount: st.amount,
+                    });
+                }
+            });
+        ui.data_mut(|d| d.insert_temp(key, st));
     }
 }
