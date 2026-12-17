@@ -185,6 +185,8 @@ pub fn list() -> Vec<Value> {
              \"side\", \"diameter\", \"color\", \"caps\"}} (Paspel an einer Kante), SetTrim mit {\"Lacing\": {\"id\", \"eyelets\": [{\"pieceId\", \
              \"at\"}], \"cord\", \"gap\", \"color\", \"eyeletColor\"}} (Schnürung durch Ösen, \
              angezogen auf Reihenabstand gap), \
+             SetMeasure ({\"id\", \"name\", \"a\": {\"pieceId\", \"edge\", \"t\"}, \"b\", \
+             \"kind\": \"straight\"|\"along\"}: Maßpunkt), RemoveMeasure, \
              CutPiece ({\"id\", \"lineId\", \"newId\", \"seamId\"}: Schneiden und Nähen an einer \
              Innenlinie), TraceArea ({\"id\", \"at\": [x, y], \"newId\"}: Fläche nachzeichnen). \
              Längen in mm. \

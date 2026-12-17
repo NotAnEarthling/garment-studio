@@ -834,6 +834,129 @@ pub struct Project {
     /// Farben und Druckmotive (schneller Entwurf); nur Darstellung.
     #[serde(default, skip_serializing_if = "crate::design::Design::is_empty")]
     pub design: crate::design::Design,
+    /// Maßpunkte (Messstrecken am Schnitt) für die Maßtabelle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measures: Vec<Measure>,
+}
+
+/// Stelle auf der Kontur eines Teils: Kante und Anteil 0..1 entlang der Kante.
+/// So wandert der Punkt beim Gradieren und Ändern der Kanten mit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeasurePoint {
+    pub piece_id: String,
+    pub edge: usize,
+    pub t: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MeasureKind {
+    /// gerade Strecke zwischen den Punkten
+    #[default]
+    Straight,
+    /// entlang der Kontur von `a` nach `b` (in Kantenrichtung), nur auf einem Teil
+    Along,
+}
+
+/// Maßpunkt (Point of Measure): benannte Messstrecke am Schnitt.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Measure {
+    pub id: String,
+    pub name: String,
+    pub a: MeasurePoint,
+    pub b: MeasurePoint,
+    #[serde(default)]
+    pub kind: MeasureKind,
+}
+
+impl MeasurePoint {
+    /// Lage im Teil (mm) oder `None`, wenn Teil oder Kante fehlen.
+    pub fn position(&self, project: &Project) -> Option<crate::geometry::P2> {
+        let pc = project.piece(&self.piece_id)?;
+        if self.edge >= pc.outline.len() {
+            return None;
+        }
+        let t = crate::geometry::edge_table_default(&pc.outline, self.edge);
+        Some(crate::geometry::point_at_fraction(
+            &t,
+            self.t.clamp(0.0, 1.0),
+        ))
+    }
+}
+
+impl Measure {
+    /// Länge am Schnitt (mm).
+    pub fn length(&self, project: &Project) -> Option<f64> {
+        let (pa, pb) = (self.a.position(project)?, self.b.position(project)?);
+        match self.kind {
+            MeasureKind::Straight => {
+                if self.a.piece_id != self.b.piece_id {
+                    return None;
+                }
+                Some((pb[0] - pa[0]).hypot(pb[1] - pa[1]))
+            }
+            MeasureKind::Along => {
+                if self.a.piece_id != self.b.piece_id {
+                    return None;
+                }
+                let pc = project.piece(&self.a.piece_id)?;
+                let n = pc.outline.len();
+                let len = |e: usize| crate::geometry::edge_table_default(&pc.outline, e).length;
+                let (ta, tb) = (self.a.t.clamp(0.0, 1.0), self.b.t.clamp(0.0, 1.0));
+                if self.a.edge == self.b.edge && tb >= ta {
+                    return Some((tb - ta) * len(self.a.edge));
+                }
+                let mut total = (1.0 - ta) * len(self.a.edge);
+                let mut e = (self.a.edge + 1) % n;
+                while e != self.b.edge {
+                    total += len(e);
+                    e = (e + 1) % n;
+                }
+                Some(total + tb * len(self.b.edge))
+            }
+        }
+    }
+    /// Punkte der Messstrecke im Teil (mm), zum Zeichnen und für 3D.
+    pub fn path(&self, project: &Project, step: f64) -> Vec<crate::geometry::P2> {
+        let (Some(pa), Some(pb)) = (self.a.position(project), self.b.position(project)) else {
+            return vec![];
+        };
+        match self.kind {
+            MeasureKind::Straight => vec![pa, pb],
+            MeasureKind::Along => {
+                let Some(pc) = project.piece(&self.a.piece_id) else {
+                    return vec![];
+                };
+                let n = pc.outline.len();
+                let mut out = vec![pa];
+                let mut push_edge = |e: usize, t0: f64, t1: f64| {
+                    let tab = crate::geometry::edge_table_default(&pc.outline, e);
+                    let k = (((t1 - t0) * tab.length / step.max(0.5)).ceil() as usize).max(1);
+                    for i in 1..=k {
+                        out.push(crate::geometry::point_at_fraction(
+                            &tab,
+                            t0 + (t1 - t0) * i as f64 / k as f64,
+                        ));
+                    }
+                };
+                let (ta, tb) = (self.a.t.clamp(0.0, 1.0), self.b.t.clamp(0.0, 1.0));
+                if self.a.edge == self.b.edge && tb >= ta {
+                    push_edge(self.a.edge, ta, tb);
+                } else {
+                    push_edge(self.a.edge, ta, 1.0);
+                    let mut e = (self.a.edge + 1) % n;
+                    while e != self.b.edge {
+                        push_edge(e, 0.0, 1.0);
+                        e = (e + 1) % n;
+                    }
+                    push_edge(self.b.edge, 0.0, tb);
+                }
+                out
+            }
+        }
+    }
 }
 
 impl Project {

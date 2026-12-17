@@ -343,3 +343,44 @@ fn paspel_liegt_als_rundschnur_an_der_kante() {
         "{xmin} {xmax}"
     );
 }
+
+#[test]
+fn masspunkt_misst_auf_dem_stoff_im_raum() {
+    use gs_model::{Measure, MeasureKind, MeasurePoint};
+    let mut p = empty_project();
+    p.pieces = vec![rectangle_piece("a", "A", 100.0, 80.0, 0.0, 0.0)];
+    let pt = |edge, t| MeasurePoint {
+        piece_id: "a".into(),
+        edge,
+        t,
+    };
+    let m = Measure {
+        id: "m".into(),
+        name: "Breite Mitte".into(),
+        a: pt(3, 0.5),
+        b: pt(1, 0.5),
+        kind: MeasureKind::Straight,
+    };
+    let mesh = build_garment_mesh(&p);
+    // flach: 100 mm; quer zur Messstrecke um einen Halbzylinder gelegt (Umfang
+    // bleibt): wieder 100 mm, obwohl die Enden nur 2r = 63,7 mm auseinander sind
+    let flat: Vec<[f32; 4]> = mesh
+        .rest2d
+        .iter()
+        .map(|q| [q[0] as f32 / 1000.0, q[1] as f32 / 1000.0, 0.0, 1.0])
+        .collect();
+    let r = 0.1 / std::f32::consts::PI;
+    let bent: Vec<[f32; 4]> = mesh
+        .rest2d
+        .iter()
+        .map(|q| {
+            let th = (q[0] as f32 / 1000.0 + 0.05) / r;
+            [-r * th.cos(), q[1] as f32 / 1000.0, r * th.sin(), 1.0]
+        })
+        .collect();
+    let lf = gs_mesh::trims::measure_length_3d(&p, &mesh, &flat, &m).unwrap();
+    let lb = gs_mesh::trims::measure_length_3d(&p, &mesh, &bent, &m).unwrap();
+    println!("Maßpunkt flach {lf:.2} mm, gebogen {lb:.2} mm");
+    assert!((lf - 100.0).abs() < 0.01, "{lf}");
+    assert!((lb - 100.0).abs() < 1.0, "{lb}");
+}

@@ -878,6 +878,55 @@ fn add_zipper(out: &mut TrimMesh, project: &Project, z: &Zipper, locs: &Locators
     bld.block(tab, d, w * 3.2, w * 1.1, LIFT + 3.0, LIFT + 3.7);
 }
 
+/// Punkte einer Messstrecke auf dem Stoff im Raum (m), dicht abgetastet, damit
+/// die Länge der Oberfläche folgt (wie ein Maßband auf dem Kleidungsstück).
+pub fn measure_points_3d(
+    project: &Project,
+    mesh: &GarmentMesh,
+    x: &[[f32; 4]],
+    m: &gs_model::Measure,
+) -> Vec<[f32; 3]> {
+    let Some(loc) = Locator::new(mesh, &m.a.piece_id) else {
+        return vec![];
+    };
+    let path = m.path(project, 5.0);
+    let mut dense: Vec<P2> = Vec::new();
+    for w in path.windows(2) {
+        let l = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        let k = ((l / 5.0).ceil() as usize).max(1);
+        for i in 0..k {
+            let f = i as f64 / k as f64;
+            dense.push([
+                w[0][0] + (w[1][0] - w[0][0]) * f,
+                w[0][1] + (w[1][1] - w[0][1]) * f,
+            ]);
+        }
+    }
+    dense.extend(path.last().copied());
+    dense
+        .iter()
+        .map(|p| frame_at(&loc.locate(*p), x).0)
+        .collect()
+}
+
+/// Länge einer Messstrecke auf dem drapierten Stoff (mm).
+pub fn measure_length_3d(
+    project: &Project,
+    mesh: &GarmentMesh,
+    x: &[[f32; 4]],
+    m: &gs_model::Measure,
+) -> Option<f64> {
+    let pts = measure_points_3d(project, mesh, x, m);
+    (pts.len() >= 2).then(|| {
+        pts.windows(2)
+            .map(|w| {
+                let d = [w[1][0] - w[0][0], w[1][1] - w[0][1], w[1][2] - w[0][2]];
+                (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f64 * 1000.0
+            })
+            .sum()
+    })
+}
+
 /// Baut das Netz für alles Zubehör. `project` ist das simulierte Projekt
 /// (gleiche Größe wie `mesh`).
 pub fn build_trim_mesh(project: &Project, mesh: &GarmentMesh) -> TrimMesh {

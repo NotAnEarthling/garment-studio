@@ -283,6 +283,7 @@ pub fn tshirt_project() -> Project {
         grading: None,
         trims: Default::default(),
         design: Default::default(),
+        measures: vec![],
     }
 }
 

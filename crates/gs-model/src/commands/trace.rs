@@ -67,6 +67,7 @@ pub(super) fn trace_area(p: &Project, id: &str, at: Vec2, new_id: &str) -> Resul
             pins: Vec::new(),
             trims: Default::default(),
             design: Default::default(),
+            measures: vec![],
             grading: None,
             ..p.clone()
         };

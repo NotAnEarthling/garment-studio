@@ -293,6 +293,9 @@ pub enum Command {
         filling: Option<Filling>,
     },
     /// Entfernt eine Dampfstelle; ohne `id` alle des Teils.
+    /// Legt einen Maßpunkt an oder ersetzt den mit gleicher `id`.
+    SetMeasure(Measure),
+    RemoveMeasure(String),
     RemoveSteam {
         piece_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -386,6 +389,35 @@ fn map_seam_sides(p: &mut Project, piece_id: &str, f: impl Fn(&SeamSide) -> Opti
             Some(s.clone())
         }
     };
+    // Maßpunkte: als winziger Abschnitt durch dieselbe Abbildung schicken
+    p.measures = p
+        .measures
+        .iter()
+        .filter_map(|m| {
+            let mut m = m.clone();
+            for pt in [&mut m.a, &mut m.b] {
+                if pt.piece_id != piece_id {
+                    continue;
+                }
+                const D: f64 = 1e-4;
+                let (from, to) = if pt.t + D <= 1.0 {
+                    (pt.t, pt.t + D)
+                } else {
+                    (pt.t - D, pt.t)
+                };
+                let s = f(&SeamSide {
+                    piece_id: piece_id.to_string(),
+                    edge: pt.edge,
+                    from,
+                    to,
+                })?;
+                pt.t = if from == pt.t { s.from } else { s.to };
+                pt.edge = s.edge;
+                pt.piece_id = s.piece_id;
+            }
+            Some(m)
+        })
+        .collect();
     let t = &mut p.trims;
     t.topstitches = t
         .topstitches
@@ -667,6 +699,40 @@ impl Command {
                 next.pieces.push(piece.clone());
                 Ok(next)
             }
+            Command::SetMeasure(m) => {
+                if m.id.is_empty() {
+                    return Err("Maßpunkt braucht eine Kennung".into());
+                }
+                if m.a.piece_id != m.b.piece_id {
+                    return Err("Beide Maßpunkte müssen auf demselben Teil liegen".into());
+                }
+                for pt in [&m.a, &m.b] {
+                    let pc = p
+                        .piece(&pt.piece_id)
+                        .ok_or_else(|| format!("Teil {} gibt es nicht", pt.piece_id))?;
+                    if pt.edge >= pc.outline.len() || !(0.0..=1.0).contains(&pt.t) {
+                        return Err("Maßpunkt muss auf einer Kante liegen".into());
+                    }
+                }
+                if m.length(p).is_none_or(|l| l < 0.5) {
+                    return Err("Die Messstrecke hat keine Länge".into());
+                }
+                let mut next = p.clone();
+                match next.measures.iter_mut().find(|x| x.id == m.id) {
+                    Some(x) => *x = m.clone(),
+                    None => next.measures.push(m.clone()),
+                }
+                Ok(next)
+            }
+            Command::RemoveMeasure(id) => {
+                let mut next = p.clone();
+                let n = next.measures.len();
+                next.measures.retain(|m| &m.id != id);
+                if next.measures.len() == n {
+                    return Err(format!("Maßpunkt {id} gibt es nicht"));
+                }
+                Ok(next)
+            }
             Command::RemovePiece(id) => {
                 let mut next = p.clone();
                 next.pieces.retain(|x| &x.id != id);
@@ -675,6 +741,8 @@ impl Command {
                 next.trims.remove_piece(id);
                 next.design.prints.retain(|x| &x.piece_id != id);
                 next.design.colors.retain(|x| &x.piece_id != id);
+                next.measures
+                    .retain(|m| &m.a.piece_id != id && &m.b.piece_id != id);
                 for pc in &mut next.pieces {
                     if pc.filling.as_ref().is_some_and(|f| &f.partner == id) {
                         pc.filling = None;

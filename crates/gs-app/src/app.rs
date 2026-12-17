@@ -42,10 +42,11 @@ pub enum Tool {
     HookLoop,
     Piping,
     Lacing,
+    Pom,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 22] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 23] = [
         (Tool::Select, "Auswählen", "V"),
         (Tool::Draw, "Polygon", "P"),
         (Tool::Rect, "Rechteck", "R"),
@@ -68,6 +69,7 @@ impl Tool {
         (Tool::HookLoop, "Klett", "Q"),
         (Tool::Piping, "Paspel", "W"),
         (Tool::Lacing, "Schnürung", "L"),
+        (Tool::Pom, "Maßpunkt", "A"),
     ];
 
     /// Kurzhilfe für die Statuszeile beim Wechsel auf das Werkzeug.
@@ -105,6 +107,10 @@ impl Tool {
                 "In ein Teil klicken: der Stoff dort schrumpft (Wert unter Verarbeitung einstellbar)."
             }
             Tool::Tack => "Erste Stelle anklicken, dann die zweite (auch auf einem anderen Teil).",
+            Tool::Pom => {
+                "Zwei Stellen auf Kanten eines Teils anklicken; Umschalt beim zweiten Klick misst \
+                 entlang der Kontur. Die Maße stehen in der Maßtabelle."
+            }
             Tool::Lacing => {
                 "Ösen der Reihe nach anklicken (abwechselnd links und rechts); Eingabe oder \
                  erneuter Klick auf die letzte Öse schließt die Schnürung ab."
@@ -1159,6 +1165,7 @@ impl GarmentApp {
     fn properties(&mut self, ui: &mut egui::Ui) {
         let project = self.history.present().clone();
         self.sizes_panel(ui, &project);
+        self.measures_panel(ui, &project);
         ui.heading("Schnittteile");
         for (i, pc) in project.pieces.iter().enumerate() {
             let c = piece_color(i);

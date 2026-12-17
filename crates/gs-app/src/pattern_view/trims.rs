@@ -205,6 +205,22 @@ impl PatternView {
     ) {
         let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
         let shift = ui.input(|i| i.modifiers.shift);
+        if app.tool == Tool::Pom {
+            if resp.dragged_by(egui::PointerButton::Primary) {
+                self.pan += resp.drag_delta();
+            }
+            if resp.clicked()
+                && let Some(p) = pointer
+            {
+                match self.pick_edge(rect, project, offsets, p) {
+                    Some((piece_id, edge, t)) => {
+                        self.pom_click(app, project, piece_id, edge, t, shift)
+                    }
+                    None => app.status = "Auf eine Kante klicken".into(),
+                }
+            }
+            return;
+        }
         // Abschnitt entlang einer Kante ziehen (Steppnaht, Reißverschluss)
         if matches!(app.tool, Tool::Topstitch | Tool::Zipper | Tool::Piping) {
             if resp.drag_started_by(egui::PointerButton::Primary)
@@ -518,6 +534,52 @@ impl PatternView {
         }
     }
 
+    fn pom_click(
+        &mut self,
+        app: &mut GarmentApp,
+        project: &Project,
+        piece_id: String,
+        edge: usize,
+        t: f64,
+        along: bool,
+    ) {
+        let pt = gs_model::MeasurePoint {
+            piece_id,
+            edge,
+            t: snap_fraction(t),
+        };
+        let Some(a) = self.pom_a.take() else {
+            self.pom_a = Some(pt);
+            app.status = "Erster Maßpunkt gesetzt, jetzt den zweiten anklicken.".into();
+            return;
+        };
+        if a.piece_id != pt.piece_id {
+            self.pom_a = Some(a);
+            app.status = "Der zweite Maßpunkt muss auf demselben Teil liegen.".into();
+            return;
+        }
+        let id = project.fresh_id("mass");
+        let m = gs_model::Measure {
+            id: id.clone(),
+            name: format!("Maß {}", project.measures.len() + 1),
+            a,
+            b: pt,
+            kind: if along {
+                gs_model::MeasureKind::Along
+            } else {
+                gs_model::MeasureKind::Straight
+            },
+        };
+        let len = m.length(project);
+        if app.run(Command::SetMeasure(m)) {
+            app.status = format!(
+                "Maßpunkt angelegt: {} cm (Maßtabelle in den Eigenschaften).",
+                len.map_or("–".into(), |l| format!("{:.1}", l / 10.0)
+                    .replace('.', ","))
+            );
+        }
+    }
+
     fn finish_lacing(&mut self, app: &mut GarmentApp, project: &Project) {
         let eyelets = std::mem::take(&mut self.lace_pts);
         if eyelets.len() < 2 {
@@ -642,6 +704,41 @@ impl PatternView {
             painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.6, col), 4.0, 3.0));
             painter.circle_filled(a, 3.0, col);
             painter.circle_filled(b, 3.0, col);
+        }
+        // Maßpunkte: Messstrecke türkis mit Länge in cm
+        for m in &project.measures {
+            let pts: Vec<Pos2> = m
+                .path(project, 2.0)
+                .iter()
+                .filter_map(|p| at(&m.a.piece_id, *p))
+                .collect();
+            if pts.len() < 2 {
+                continue;
+            }
+            let col = Color32::from_rgb(40, 200, 210);
+            painter.add(Shape::line(pts.clone(), Stroke::new(1.6, col)));
+            for p in [pts[0], pts[pts.len() - 1]] {
+                painter.circle_filled(p, 3.0, col);
+            }
+            let mid = pts[pts.len() / 2];
+            let len = m.length(project).unwrap_or(0.0);
+            painter.text(
+                mid + Vec2::new(4.0, -4.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!(
+                    "{}: {} cm",
+                    m.name,
+                    format!("{:.1}", len / 10.0).replace('.', ",")
+                ),
+                egui::FontId::proportional(11.0),
+                col,
+            );
+        }
+        if let Some(a) = &self.pom_a
+            && let Some(pos) = a.position(project)
+            && let Some(p) = at(&a.piece_id, pos)
+        {
+            painter.circle_stroke(p, 5.0, Stroke::new(1.6, SELECT));
         }
         // Schnürungen: Ösen als Ringe, Schnur gestrichelt (verbindet Teile)
         for l in &t.lacings {
