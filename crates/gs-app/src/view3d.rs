@@ -21,6 +21,8 @@ pub struct View3d {
     grab: Option<Grab>,
     /// Easy-Design: gezogenes Motiv und Abstand seiner Mitte zum Zeiger (mm)
     print_drag: Option<(String, [f64; 2])>,
+    /// Linie in 3D: gesetzte Punkte (Teil, Punkt im Teil in mm, Lage im Raum)
+    styleline: Vec<(String, [f64; 2], Vec3)>,
 }
 
 impl View3d {
@@ -36,6 +38,7 @@ impl View3d {
             texture: None,
             grab: None,
             print_drag: None,
+            styleline: Vec::new(),
         }
     }
 
@@ -142,6 +145,70 @@ impl View3d {
                     app.status = format!("Pin auf {name} gesetzt");
                 }
             }
+        }
+    }
+
+    fn styleline_click(&mut self, rect: Rect, p: egui::Pos2, app: &mut GarmentApp) {
+        let Some((piece_id, at)) = self.pick_piece(rect, p, app) else {
+            app.status = "Auf den Stoff klicken".into();
+            return;
+        };
+        let (o, d) = self.ray(rect, p);
+        let world = app
+            .sim
+            .as_mut()
+            .and_then(|sim| self.pick_vertex(rect, p, &sim.positions()))
+            .map_or(o + d, |(_, x)| x);
+        if let Some((first, last, _)) = self.styleline.last() {
+            if first != &piece_id {
+                app.status = "Die Linie muss auf einem Teil bleiben.".into();
+                return;
+            }
+            // zweiter Klick eines Doppelklicks
+            if (last[0] - at[0]).hypot(last[1] - at[1]) < 3.0 {
+                return;
+            }
+        }
+        self.styleline.push((piece_id, at, world));
+        app.status = format!(
+            "{} Punkte. Doppelklick oder Eingabe legt die Linie in den Schnitt.",
+            self.styleline.len()
+        );
+    }
+
+    /// Legt die gezeichneten Punkte als Innenlinie in den Schnitt (Grundgröße).
+    fn finish_styleline(&mut self, app: &mut GarmentApp) {
+        let pts = std::mem::take(&mut self.styleline);
+        if pts.len() < 2 {
+            return;
+        }
+        let project = app.history.present().clone();
+        let piece_id = pts[0].0.clone();
+        let Some(pc) = project.piece(&piece_id) else {
+            return;
+        };
+        // Die Simulation zeigt die gewählte Größe; auf die Grundgröße zurückrechnen
+        let step = project
+            .grading
+            .as_ref()
+            .map_or(0.0, |g| g.step(g.active) - g.step(g.base));
+        let points: Vec<[f64; 2]> = pts
+            .iter()
+            .map(|(_, at, _)| {
+                let d = gs_model::grading::displacement_at(pc, *at, step);
+                [at[0] - d[0], at[1] - d[1]]
+            })
+            .collect();
+        let id = project.fresh_id("linie");
+        if app.run(gs_model::Command::AddInternalLine {
+            piece_id,
+            line: gs_model::InternalLine {
+                id,
+                points,
+                fold_angle: 180.0,
+            },
+        }) {
+            app.status = "Linie als Innenlinie in den Schnitt übernommen.".into();
         }
     }
 
@@ -306,6 +373,20 @@ impl View3d {
             app.status = text.clone();
             app.maps.probe = Some(text);
         }
+        // Linie in 3D zeichnen: Punkte auf dem Stoff, Doppelklick/Eingabe beendet
+        if app.tool == Tool::Styleline {
+            if !ctrl
+                && resp.clicked()
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                self.styleline_click(rect, p, app);
+            }
+            if resp.double_clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                self.finish_styleline(app);
+            }
+        } else {
+            self.styleline.clear();
+        }
         // Pin setzen oder lösen
         if app.tool == Tool::Pin
             && !ctrl
@@ -375,6 +456,25 @@ impl View3d {
         // Pins als Marker über dem Bild
         let vp = self.camera.view_proj(rect.width() / rect.height().max(1.0));
         let painter = ui.painter_at(rect);
+        let screen = |w: Vec3| {
+            let p = vp * glam::Vec4::new(w.x, w.y, w.z, 1.0);
+            (p.w > 0.0).then(|| {
+                egui::pos2(
+                    rect.left() + (p.x / p.w + 1.0) / 2.0 * rect.width(),
+                    rect.top() + (1.0 - p.y / p.w) / 2.0 * rect.height(),
+                )
+            })
+        };
+        let line: Vec<egui::Pos2> = self.styleline.iter().filter_map(|s| screen(s.2)).collect();
+        if line.len() >= 2 {
+            painter.add(egui::Shape::line(
+                line.clone(),
+                egui::Stroke::new(2.0, Color32::from_rgb(40, 200, 210)),
+            ));
+        }
+        for s in &line {
+            painter.circle_filled(*s, 3.5, Color32::from_rgb(40, 200, 210));
+        }
         for pin in &app.history.present().pins {
             let p = vp
                 * glam::Vec4::new(

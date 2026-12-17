@@ -43,10 +43,11 @@ pub enum Tool {
     Piping,
     Lacing,
     Pom,
+    Styleline,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 23] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 24] = [
         (Tool::Select, "Auswählen", "V"),
         (Tool::Draw, "Polygon", "P"),
         (Tool::Rect, "Rechteck", "R"),
@@ -70,6 +71,7 @@ impl Tool {
         (Tool::Piping, "Paspel", "W"),
         (Tool::Lacing, "Schnürung", "L"),
         (Tool::Pom, "Maßpunkt", "A"),
+        (Tool::Styleline, "Linie in 3D", "Y"),
     ];
 
     /// Kurzhilfe für die Statuszeile beim Wechsel auf das Werkzeug.
@@ -107,6 +109,10 @@ impl Tool {
                 "In ein Teil klicken: der Stoff dort schrumpft (Wert unter Verarbeitung einstellbar)."
             }
             Tool::Tack => "Erste Stelle anklicken, dann die zweite (auch auf einem anderen Teil).",
+            Tool::Styleline => {
+                "Im 3D-Fenster Punkte auf den Stoff klicken; Doppelklick oder Eingabe legt sie \
+                 als Innenlinie in den Schnitt."
+            }
             Tool::Pom => {
                 "Zwei Stellen auf Kanten eines Teils anklicken; Umschalt beim zweiten Klick misst \
                  entlang der Kontur. Die Maße stehen in der Maßtabelle."

@@ -896,7 +896,7 @@ impl PatternView {
                     self.pan += resp.drag_delta();
                 }
             }
-            Tool::Pin => {
+            Tool::Pin | Tool::Styleline => {
                 if resp.dragged_by(egui::PointerButton::Primary) {
                     self.pan += resp.drag_delta();
                 }
