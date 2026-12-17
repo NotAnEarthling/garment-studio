@@ -175,6 +175,9 @@ pub fn list() -> Vec<Value> {
              \"tackStart\"}: Messerfalten), SpreadFan ({\"id\", \"start\", \"end\", \"left\", \
              \"amount\"}: Fülle auffächern), SetSteam ({\"pieceId\", \"steam\": {\"id\", \"at\", \
              \"radius\", \"hardness\", \"amount\"}}: Dampf, negativ schrumpft), RemoveSteam, \
+             SetFilling ({\"pieceId\", \"filling\": {\"partner\", \"kind\": {\"type\": \"down\", \
+             \"fillPower\"} oder {\"type\": \"batting\", \"thickness\"}, \"weight\"}}: Daunen- oder \
+             Vliesfüllung zwischen zwei Lagen, Gewicht in g/m²), \
              SetTrim mit {\"Tack\": {\"id\", \"aPiece\", \"aAt\", \"bPiece\", \"bAt\", \"length\", \
              \"strength\"}} (Heftstich), \
              CutPiece ({\"id\", \"lineId\", \"newId\", \"seamId\"}: Schneiden und Nähen an einer \

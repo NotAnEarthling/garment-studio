@@ -102,6 +102,7 @@ pub(super) fn trace_area(p: &Project, id: &str, at: Vec2, new_id: &str) -> Resul
         t
     };
     traced.name = format!("{} (nachgezeichnet)", pc.name);
+    traced.filling = None;
     // Neben das Ausgangsteil legen (ohne feste Lage legt die Ansicht selbst aus)
     // und außen darüber, wie eine aufgesetzte Tasche.
     traced.sheet = pc.sheet.map(|origin| {

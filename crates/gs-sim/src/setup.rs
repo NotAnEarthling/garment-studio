@@ -8,6 +8,12 @@ use std::collections::HashMap;
 
 /// Nachgiebigkeit eines halb so starken Heftstichs (m/N): gibt bei 1 N um 1 mm nach.
 const TACK_COMPLIANCE: f64 = 1e-3;
+/// Füllung: Lagenpunkte weiter als das gelten nicht als Gegenpunkte (m).
+const FILL_MATCH_M: f32 = 0.06;
+/// Nachgiebigkeit der Füllung (m/N): Daunen geben unter Last nach, ohne zu kollabieren.
+const FILL_COMPLIANCE: f32 = 2e-3;
+/// Nachgiebigkeit, mit der die Füllung zu weit aufgegangene Lagen zurückholt
+const FILL_PULL_COMPLIANCE: f32 = 2e-2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConstraintKind {
@@ -17,6 +23,10 @@ pub enum ConstraintKind {
     /// Mindestabstand: schiebt nur auseinander, wenn die Punkte näher sind
     /// (offene Reißverschlusskanten)
     Spread = 3,
+    /// Füllung (Daunen, Watte): drückt fest auf die Bauschhöhe auseinander und
+    /// zieht weich zurück, wenn die Lagen weiter aufgehen (begrenztes
+    /// Füllvolumen); Raffung-Feld = Nachgiebigkeit beim Zurückziehen
+    Fill = 4,
 }
 
 impl ConstraintKind {
@@ -25,6 +35,7 @@ impl ConstraintKind {
             0 => Self::Stretch,
             1 => Self::Bend,
             3 => Self::Spread,
+            4 => Self::Fill,
             _ => Self::Seam,
         }
     }
@@ -582,6 +593,62 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         });
     }
 
+    // Füllung: die beiden Lagen einer Kammer auseinanderdrücken (Kissenprofil) und
+    // das Füllgewicht auf beide verteilen
+    let mut fill_mass = vec![0f64; n];
+    for (pi, pc) in project.pieces.iter().enumerate() {
+        let Some(fill) = &pc.filling else { continue };
+        let (Some(ia), Some(ib)) = (
+            mesh.pieces.iter().find(|x| x.piece_index == pi),
+            mesh.piece(&fill.partner),
+        ) else {
+            continue;
+        };
+        let loft = fill.loft_mm();
+        if loft <= 0.0 {
+            continue;
+        }
+        let poly = gs_model::geometry::outline_polygon(&pc.outline, 16);
+        let b_range = ib.vertex_start..ib.vertex_start + ib.vertex_count;
+        // Rundung zum Rand: auf 1,5 Bauschhöhen steigt die Höhe von 0 auf voll
+        let ramp = 1.5 * loft;
+        for v in ia.vertex_start..ia.vertex_start + ia.vertex_count {
+            let d = gs_model::geometry::dist_to_polygon(r[v], &poly);
+            let s = (d / ramp).min(1.0);
+            let h = loft * (1.0 - (1.0 - s) * (1.0 - s));
+            // Gegenpunkt: nächster Punkt der Partnerlage in der Ausgangslage
+            let Some(w) = b_range.clone().min_by(|&a, &b| {
+                initial[a]
+                    .distance_squared(initial[v])
+                    .total_cmp(&initial[b].distance_squared(initial[v]))
+            }) else {
+                continue;
+            };
+            if initial[w].distance(initial[v]) > FILL_MATCH_M {
+                continue;
+            }
+            if h > 0.5 {
+                list.push(Raw {
+                    i: v as u32,
+                    j: w as u32,
+                    rest: (h / 1000.0) as f32,
+                    compliance: FILL_COMPLIANCE,
+                    kind: ConstraintKind::Fill,
+                    min: FILL_PULL_COMPLIANCE,
+                });
+            }
+        }
+        // Füllgewicht: Fläche des Teils mal g/m², halb auf jede Lage
+        let area_m2 = gs_model::geometry::area(&pc.outline) / 1e6;
+        let grams = area_m2 * fill.weight.clamp(0.0, 2000.0);
+        for info in [ia, ib] {
+            let per = grams / 2.0 / 1000.0 / info.vertex_count.max(1) as f64;
+            for v in info.vertex_start..info.vertex_start + info.vertex_count {
+                fill_mass[v] += per;
+            }
+        }
+    }
+
     for ([i, j], gap) in &mesh.open_pairs {
         list.push(Raw {
             i: *i,
@@ -645,6 +712,17 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         weld_offsets,
         settings: project.sim.clone(),
     };
+    for (v, add) in fill_mass.into_iter().enumerate() {
+        let w = setup.free_inv_mass[v];
+        if add <= 0.0 || w <= 0.0 {
+            continue;
+        }
+        let inv = (1.0 / (1.0 / w as f64 + add)) as f32;
+        setup.free_inv_mass[v] = inv;
+        if setup.particles[v][3] > 0.0 {
+            setup.particles[v][3] = inv;
+        }
+    }
     // Gummizug, Kräuseln, Einlagen
     let before: Vec<[f32; 4]> = setup.params.clone();
     crate::finishing::apply_finishing(project, mesh, &mut setup);

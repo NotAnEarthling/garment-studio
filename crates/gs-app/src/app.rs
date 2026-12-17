@@ -228,6 +228,86 @@ impl GarmentApp {
         gs_model::grading::active(self.history.present())
     }
 
+    /// Füllung einer Steppkammer: Partnerlage, Daunen oder Vlies, Füllgewicht.
+    fn filling_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &gs_model::Project,
+        pc: &gs_model::Piece,
+    ) {
+        use gs_model::{FillKind, Filling};
+        let mut fill = pc.filling.clone();
+        let mut on = fill.is_some();
+        ui.checkbox(&mut on, "Füllung (Daunen/Vlies)")
+            .on_hover_text(
+                "Dieses Teil und eine zweite, rundum angenähte Lage bilden eine Kammer, die \
+             gefüllt aufbauscht (Steppjacke, Decke). Die Füllung macht beide Lagen schwerer.",
+            );
+        if on && fill.is_none() {
+            let Some(partner) = project.pieces.iter().find(|o| o.id != pc.id) else {
+                ui.weak("Dafür braucht es ein zweites Teil.");
+                return;
+            };
+            fill = Some(Filling {
+                partner: partner.id.clone(),
+                kind: FillKind::Down { fill_power: 650.0 },
+                weight: 100.0,
+            });
+        } else if !on {
+            fill = None;
+        }
+        if let Some(f) = &mut fill {
+            let name = |id: &str| {
+                project
+                    .piece(id)
+                    .map(|o| o.name.clone())
+                    .unwrap_or_default()
+            };
+            egui::ComboBox::from_label("zweite Lage")
+                .selected_text(name(&f.partner))
+                .show_ui(ui, |ui| {
+                    for o in project.pieces.iter().filter(|o| o.id != pc.id) {
+                        ui.selectable_value(&mut f.partner, o.id.clone(), &o.name);
+                    }
+                });
+            let mut down = matches!(f.kind, FillKind::Down { .. });
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut down, true, "Daunen");
+                ui.radio_value(&mut down, false, "Vlies");
+            });
+            match (&mut f.kind, down) {
+                (FillKind::Down { fill_power }, true) => {
+                    ui.add(
+                        egui::Slider::new(fill_power, 400.0..=900.0)
+                            .text("Bauschkraft (cuin)")
+                            .step_by(25.0),
+                    )
+                    .on_hover_text("Fill Power: 550 einfach, 650 gut, 800 sehr gut.");
+                }
+                (FillKind::Batting { thickness }, false) => {
+                    ui.add(egui::Slider::new(thickness, 1.0..=60.0).text("Vliesdicke (mm)"));
+                }
+                (_, true) => f.kind = FillKind::Down { fill_power: 650.0 },
+                (_, false) => f.kind = FillKind::Batting { thickness: 10.0 },
+            }
+            ui.add(
+                egui::Slider::new(&mut f.weight, 20.0..=400.0)
+                    .text("Füllgewicht (g/m²)")
+                    .step_by(5.0),
+            );
+            ui.weak(format!(
+                "Bauschhöhe in der Kammermitte: {:.0} mm",
+                f.loft_mm()
+            ));
+        }
+        if fill != pc.filling && !ui.ctx().egui_is_using_pointer() {
+            self.run(Command::SetFilling {
+                piece_id: pc.id.clone(),
+                filling: fill,
+            });
+        }
+    }
+
     pub fn run(&mut self, cmd: Command) -> bool {
         match self.history.apply(&cmd) {
             Ok(()) => true,
@@ -1182,6 +1262,7 @@ impl GarmentApp {
                     layer,
                 });
             }
+            self.filling_controls(ui, &project, &pc);
             let mut res = pc.resolution;
             if ui
                 .add(

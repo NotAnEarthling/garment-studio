@@ -196,6 +196,7 @@ fn piece(
         elastics: vec![],
         interfacings: vec![],
         steams: vec![],
+        filling: None,
     }
 }
 
@@ -607,6 +608,7 @@ pub fn rectangle_piece(id: &str, name: &str, w: f64, h: f64, x: f64, y: f64) -> 
         elastics: vec![],
         interfacings: vec![],
         steams: vec![],
+        filling: None,
     }
 }
 

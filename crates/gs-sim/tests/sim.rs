@@ -878,3 +878,77 @@ fn faltenrock_legt_die_falten_am_bund_zusammen() {
         "Falten dehnen den Rock nicht"
     );
 }
+
+/// Daunenkammer: zwei gleich große Lagen vorn auf der Brust, rundum vernäht.
+/// Mit 100 g/m² Daunen (650 cuin) bauscht die Kammer in der Mitte etwa 3,8 cm auf.
+#[test]
+fn daunenkammer_bauscht_auf_die_berechnete_hoehe() {
+    // Steppkammer 300 × 300 mm flach liegend (wie eine Decke auf dem Tisch):
+    // Unterlage festgehalten, Oberstoff frei, Ränder rundum vernäht
+    use gs_model::{FillKind, Filling, Seam, SeamDirection, SeamSide};
+    let chamber = |fill: bool| {
+        let mut p = empty_project();
+        p.sim.sew_time = 0.0;
+        let mut outer = rectangle_piece("aussen", "Oberstoff", 300.0, 300.0, 0.0, 0.0);
+        outer.layer = 1;
+        let inner = rectangle_piece("innen", "Futter", 300.0, 300.0, 0.0, 0.0);
+        if fill {
+            outer.filling = Some(Filling {
+                partner: "innen".into(),
+                kind: FillKind::Down { fill_power: 650.0 },
+                weight: 100.0,
+            });
+        }
+        p.pieces = vec![outer, inner];
+        p.seams = (0..4)
+            .map(|e| {
+                Seam::simple(
+                    &format!("rand{e}"),
+                    SeamSide::whole("aussen", e),
+                    SeamSide::whole("innen", e),
+                    SeamDirection::Same,
+                )
+            })
+            .collect();
+        p
+    };
+    let stand = drape::drape_stand();
+    let sdf = drape::drape_sdf(&stand);
+    let run = |p: &Project| {
+        let mesh = build_garment_mesh(p);
+        let inner = mesh.piece("innen").unwrap();
+        let inner_range = inner.vertex_start..inner.vertex_start + inner.vertex_count;
+        // 2 m neben dem Teller, 0,8 m hoch, Oberstoff 3 mm über der Unterlage
+        let initial: Vec<Vec3> = mesh
+            .rest2d
+            .iter()
+            .enumerate()
+            .map(|(v, q)| {
+                let y = if inner_range.contains(&v) { 0.8 } else { 0.803 };
+                Vec3::new(2.0 + q[0] as f32 / 1000.0, y, -q[1] as f32 / 1000.0)
+            })
+            .collect();
+        let mut setup = build_sim_setup(p, &mesh, &initial);
+        for v in inner_range.clone() {
+            setup.particles[v][3] = 0.0;
+        }
+        let mut solver = CpuSolver::new(setup.clone(), sdf.clone());
+        solver.step(180, 1.0 / 60.0);
+        let x = solver.positions();
+        // Höhe des Oberstoffs über der Mitte
+        let a = mesh.nearest_vertex("aussen", [0.0, 150.0]).unwrap() as usize;
+        let gap = (x[a][1] - 0.8) * 1000.0;
+        (gap, metrics(&setup, &x, &sdf))
+    };
+    let loft = chamber(true).pieces[0].filling.as_ref().unwrap().loft_mm();
+    assert!((loft - 37.6).abs() < 0.1, "{loft}");
+    let (gap, m) = run(&chamber(true));
+    let (flat, _) = run(&chamber(false));
+    println!(
+        "Daunenkammer: Höhe in der Mitte {gap:.1} mm (berechnet {loft:.1} mm, ohne Füllung {flat:.1} mm), Naht max {:.2} mm",
+        m.seam_max * 1000.0
+    );
+    assert!(gap > 0.8 * loft as f32 && gap < 1.15 * loft as f32, "{gap}");
+    assert!(flat < 8.0, "{flat}");
+    assert!(m.seam_max < 0.005);
+}

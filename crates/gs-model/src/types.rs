@@ -187,6 +187,9 @@ pub struct Piece {
     /// Dampf: Stellen, an denen der Stoff geschrumpft oder geweitet wird.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steams: Vec<Steam>,
+    /// Füllung (Daunen oder Vlies) zwischen diesem Teil und einer zweiten Lage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filling: Option<Filling>,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -446,6 +449,63 @@ impl Steam {
         }
         let t = (d - inner) / (r - inner).max(1e-9);
         a * (1.0 - t * t * (3.0 - 2.0 * t))
+    }
+}
+
+/// Art der Füllung.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "type")]
+pub enum FillKind {
+    /// Daunen mit Bauschkraft (Fill Power, in³ je Unze; 550 einfach … 800 sehr gut).
+    Down {
+        #[serde(rename = "fillPower")]
+        fill_power: f64,
+    },
+    /// Vlies (Wattierung) mit fester Dicke in mm.
+    Batting { thickness: f64 },
+}
+
+/// Füllung einer Kammer aus zwei aufeinanderliegenden, rundum vernähten Lagen:
+/// dieses Teil und `partner` (z. B. Oberstoff und Futter einer Steppjacke). Die
+/// Lagen werden auseinandergedrückt, in der Mitte auf die Bauschhöhe, zum Rand
+/// hin weniger (wie ein Kissen), und die Füllung macht beide schwerer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Filling {
+    pub partner: String,
+    pub kind: FillKind,
+    /// Füllgewicht in g/m² Kammerfläche.
+    pub weight: f64,
+}
+
+impl Filling {
+    /// Bauschhöhe in der Kammermitte (mm). Daunen: Volumen je Gramm aus der
+    /// Bauschkraft (1 in³/oz = 0,578 cm³/g) mal Füllgewicht je Fläche.
+    pub fn loft_mm(&self) -> f64 {
+        let w = if self.weight.is_finite() {
+            self.weight.clamp(0.0, 2000.0)
+        } else {
+            0.0
+        };
+        let h = match self.kind {
+            FillKind::Down { fill_power } => {
+                let fp = if fill_power.is_finite() {
+                    fill_power.clamp(300.0, 1000.0)
+                } else {
+                    650.0
+                };
+                // g/m² → g/cm², cm³/g · g/cm² = cm → mm
+                fp * 0.578 * (w / 1e4) * 10.0
+            }
+            FillKind::Batting { thickness } => {
+                if thickness.is_finite() {
+                    thickness.clamp(0.0, 100.0)
+                } else {
+                    0.0
+                }
+            }
+        };
+        h.min(150.0)
     }
 }
 

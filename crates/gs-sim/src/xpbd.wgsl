@@ -71,6 +71,7 @@ struct Hinge {
 
 const KIND_SEAM: f32 = 2.0;
 const KIND_SPREAD: f32 = 3.0;
+const KIND_FILL: f32 = 4.0;
 
 @compute @workgroup_size(64)
 fn predict(@builtin(global_invocation_id) id: vec3u) {
@@ -102,12 +103,16 @@ fn solve(@builtin(global_invocation_id) id: vec3u) {
   if (len < 1e-9) { return; }
   let prm = con.prm;
   var rest = prm.x;
+  var compliance = prm.y;
   if (prm.z == KIND_SEAM) { rest = max(rest * S.seamScale, prm.w); }
   else if (prm.z == KIND_SPREAD) {
     // Mindestabstand: nur auseinanderschieben
     if (len >= rest) { return; }
+  } else if (prm.z == KIND_FILL) {
+    // Füllung: zurückziehen nur weich (begrenztes Füllvolumen)
+    if (len > rest) { compliance = prm.w; }
   } else { rest = rest * (1.0 - prm.w * min(2.0 * (1.0 - S.seamScale), 1.0)); }
-  let alpha = prm.y / (S.dt * S.dt);
+  let alpha = compliance / (S.dt * S.dt);
   let dl = -(len - rest) / (wsum + alpha) / len;
   X[ij.x] = vec4f(a.xyz + a.w * dl * d, a.w);
   X[ij.y] = vec4f(b.xyz - b.w * dl * d, b.w);

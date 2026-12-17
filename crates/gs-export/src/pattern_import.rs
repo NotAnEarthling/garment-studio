@@ -721,6 +721,7 @@ fn convert_piece(
         elastics: vec![],
         interfacings: vec![],
         steams: vec![],
+        filling: None,
         layer: 0,
     };
     Some((piece, versions))

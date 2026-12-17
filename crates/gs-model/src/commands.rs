@@ -280,6 +280,12 @@ pub enum Command {
         piece_id: String,
         steam: Steam,
     },
+    /// Setzt oder entfernt die Füllung (Daunen, Vlies) zwischen dem Teil und seiner Partnerlage.
+    SetFilling {
+        piece_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filling: Option<Filling>,
+    },
     /// Entfernt eine Dampfstelle; ohne `id` alle des Teils.
     RemoveSteam {
         piece_id: String,
@@ -591,6 +597,11 @@ impl Command {
                 next.trims.remove_piece(id);
                 next.design.prints.retain(|x| &x.piece_id != id);
                 next.design.colors.retain(|x| &x.piece_id != id);
+                for pc in &mut next.pieces {
+                    if pc.filling.as_ref().is_some_and(|f| &f.partner == id) {
+                        pc.filling = None;
+                    }
+                }
                 Ok(next)
             }
             Command::RenamePiece { id, name } => map_piece(p, id, |pc| {
@@ -1064,6 +1075,20 @@ impl Command {
                 }
                 Ok(())
             }),
+            Command::SetFilling { piece_id, filling } => {
+                if let Some(f) = filling {
+                    if p.piece(&f.partner).is_none() || &f.partner == piece_id {
+                        return Err("Die Füllung braucht eine zweite Lage (anderes Teil)".into());
+                    }
+                    if !(f.weight.is_finite() && (0.0..=2000.0).contains(&f.weight)) {
+                        return Err("Füllgewicht 0 bis 2000 g/m²".into());
+                    }
+                }
+                map_piece(p, piece_id, |pc| {
+                    pc.filling = filling.clone();
+                    Ok(())
+                })
+            }
             Command::RemoveSteam { piece_id, id } => map_piece(p, piece_id, |pc| {
                 match id {
                     Some(id) => {
