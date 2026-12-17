@@ -5,7 +5,7 @@ use crate::geometry::{
     P2, bounds, dist_to_polygon, edge_control_points, edge_length, edge_table_default, is_straight,
     outline_polygon, param_at_fraction, point_at_fraction, point_in_polygon, split_bezier,
 };
-use crate::trims::{Button, Buttonhole, HookLoop, Piping, Tack, Topstitch, Zipper};
+use crate::trims::{Button, Buttonhole, HookLoop, Lacing, Piping, Tack, Topstitch, Zipper};
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +23,7 @@ pub enum Trim {
     Tack(Tack),
     HookLoop(HookLoop),
     Piping(Piping),
+    Lacing(Lacing),
 }
 
 impl Trim {
@@ -35,6 +36,7 @@ impl Trim {
             Trim::Tack(x) => &x.id,
             Trim::HookLoop(x) => &x.id,
             Trim::Piping(x) => &x.id,
+            Trim::Lacing(x) => &x.id,
         }
     }
 }
@@ -490,6 +492,7 @@ fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
         Trim::Tack(_) => t.tacks.iter().any(|x| x.id == id),
         Trim::HookLoop(_) => t.hook_loops.iter().any(|x| x.id == id),
         Trim::Piping(_) => t.pipings.iter().any(|x| x.id == id),
+        Trim::Lacing(_) => t.lacings.iter().any(|x| x.id == id),
     };
     if exists && !kind_matches {
         return Err(format!("Kennung {id} gehört zu anderem Zubehör"));
@@ -619,6 +622,32 @@ fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
                 ..x.clone()
             };
             upsert(&mut t.pipings, x, |e| e.id == id);
+        }
+        Trim::Lacing(x) => {
+            if x.eyelets.len() < 2 {
+                return Err("Eine Schnürung braucht mindestens zwei Ösen".into());
+            }
+            for e in &x.eyelets {
+                let pc = p
+                    .piece(&e.piece_id)
+                    .ok_or_else(|| format!("Teil {} gibt es nicht", e.piece_id))?;
+                if !inside_piece(pc, e.at) {
+                    return Err("Öse muss im Teil liegen".into());
+                }
+            }
+            for w in x.eyelets.windows(2) {
+                if w[0].piece_id == w[1].piece_id
+                    && (w[0].at[0] - w[1].at[0]).hypot(w[0].at[1] - w[1].at[1]) < 3.0
+                {
+                    return Err("Zwei Ösen nacheinander fallen zusammen".into());
+                }
+            }
+            let x = Lacing {
+                cord: pos(x.cord, 1.0, 12.0),
+                gap: pos(x.gap, 0.0, 300.0),
+                ..x.clone()
+            };
+            upsert(&mut t.lacings, x, |e| e.id == id);
         }
     }
     Ok(next)

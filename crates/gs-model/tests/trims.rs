@@ -193,3 +193,62 @@ fn klett_wird_geprueft_und_gespeichert() {
     let gone = Command::RemovePiece("b".into()).apply(&next).unwrap();
     assert!(gone.trims.hook_loops.is_empty());
 }
+
+#[test]
+fn schnuerung_berechnet_die_schnurstuecke() {
+    let mut p = presets::empty_project();
+    p.pieces = vec![
+        presets::rectangle_piece("a", "A", 100.0, 200.0, 0.0, 0.0),
+        presets::rectangle_piece("b", "B", 100.0, 200.0, 0.0, 0.0),
+    ];
+    let e = |pid: &str, x: f64, y: f64| Eyelet {
+        piece_id: pid.into(),
+        at: [x, y],
+    };
+    let l = Lacing {
+        gap: 20.0,
+        ..Lacing::new(
+            "s",
+            vec![
+                e("a", 40.0, 30.0),
+                e("b", -40.0, 30.0),
+                e("a", 40.0, 80.0),
+                e("b", -40.0, 80.0),
+            ],
+        )
+    };
+    // quer 20 mm, schräg √(20² + 50²), auf demselben Teil der Abstand im Teil
+    let t = l.segment_targets();
+    assert!(
+        (t[0] - 20.0).abs() < 1e-9
+            && (t[1] - 20f64.hypot(50.0)).abs() < 1e-9
+            && (t[2] - 20.0).abs() < 1e-9,
+        "{t:?}"
+    );
+    let same = Lacing::new("s2", vec![e("a", 40.0, 30.0), e("a", 40.0, 80.0)]);
+    assert!((same.segment_targets()[0] - 50.0).abs() < 1e-9);
+    let next = Command::SetTrim(Trim::Lacing(l.clone())).apply(&p).unwrap();
+    assert_eq!(
+        parse_project(&serialize_project(&next)).unwrap().trims,
+        next.trims
+    );
+    // nur eine Öse oder Öse außerhalb: abgelehnt
+    let one = Lacing::new("s3", vec![e("a", 40.0, 30.0)]);
+    assert!(Command::SetTrim(Trim::Lacing(one)).apply(&p).is_err());
+    let out = Lacing::new("s4", vec![e("a", 80.0, 30.0), e("b", -40.0, 30.0)]);
+    assert!(Command::SetTrim(Trim::Lacing(out)).apply(&p).is_err());
+    assert!(
+        Command::RemovePiece("a".into())
+            .apply(&next)
+            .unwrap()
+            .trims
+            .lacings
+            .is_empty()
+    );
+    // 4-mm-Schnur wiegt um 7,5 g/m
+    assert!(
+        (l.cord_grams_per_m() - 7.54).abs() < 0.05,
+        "{}",
+        l.cord_grams_per_m()
+    );
+}

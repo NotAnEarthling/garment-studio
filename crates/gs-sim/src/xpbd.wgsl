@@ -72,6 +72,7 @@ struct Hinge {
 const KIND_SEAM: f32 = 2.0;
 const KIND_SPREAD: f32 = 3.0;
 const KIND_FILL: f32 = 4.0;
+const KIND_CORD: f32 = 5.0;
 
 @compute @workgroup_size(64)
 fn predict(@builtin(global_invocation_id) id: vec3u) {
@@ -108,6 +109,10 @@ fn solve(@builtin(global_invocation_id) id: vec3u) {
   else if (prm.z == KIND_SPREAD) {
     // Mindestabstand: nur auseinanderschieben
     if (len >= rest) { return; }
+  } else if (prm.z == KIND_CORD) {
+    // Schnur: nur auf Zug, Länge schrumpft wie eine Naht
+    rest = max(rest * S.seamScale, prm.w);
+    if (len <= rest) { return; }
   } else if (prm.z == KIND_FILL) {
     // Füllung: zurückziehen nur weich (begrenztes Füllvolumen)
     if (len > rest) { compliance = prm.w; }

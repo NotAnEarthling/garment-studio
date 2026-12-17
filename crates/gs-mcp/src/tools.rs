@@ -182,7 +182,9 @@ pub fn list() -> Vec<Value> {
              \"strength\"}} (Heftstich), SetTrim mit {\"HookLoop\": {\"id\", \"hookPiece\", \
              \"hookStart\", \"hookEnd\", \"loopPiece\", \"loopStart\", \"loopEnd\", \"width\", \
              \"fastened\"}} (Klettverschluss, Bänder in gleicher Richtung), SetTrim mit {\"Piping\": {\"id\", \
-             \"side\", \"diameter\", \"color\", \"caps\"}} (Paspel an einer Kante), \
+             \"side\", \"diameter\", \"color\", \"caps\"}} (Paspel an einer Kante), SetTrim mit {\"Lacing\": {\"id\", \"eyelets\": [{\"pieceId\", \
+             \"at\"}], \"cord\", \"gap\", \"color\", \"eyeletColor\"}} (Schnürung durch Ösen, \
+             angezogen auf Reihenabstand gap), \
              CutPiece ({\"id\", \"lineId\", \"newId\", \"seamId\"}: Schneiden und Nähen an einer \
              Innenlinie), TraceArea ({\"id\", \"at\": [x, y], \"newId\"}: Fläche nachzeichnen). \
              Längen in mm. \

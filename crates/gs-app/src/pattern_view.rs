@@ -102,6 +102,8 @@ pub struct PatternView {
     tack_a: Option<(String, P2)>,
     /// Gesetzte Punkte des Klettverschlusses (Haken Anfang/Ende, Flausch Anfang)
     hook_loop_pts: Vec<(String, P2)>,
+    /// Ösen der Schnürung, die gerade gesetzt wird
+    lace_pts: Vec<gs_model::Eyelet>,
 }
 
 /// Legt ein neues Teil aus einer Kontur in Blattkoordinaten an. Der Ursprung des
@@ -209,6 +211,7 @@ impl PatternView {
         self.zipper_a = None;
         self.tack_a = None;
         self.hook_loop_pts.clear();
+        self.lace_pts.clear();
     }
 
     /// Anteil auf Kante `edge` von Teil `id`, der dem Zeiger am nächsten liegt.
@@ -906,7 +909,8 @@ impl PatternView {
             | Tool::Steam
             | Tool::Tack
             | Tool::HookLoop
-            | Tool::Piping => {
+            | Tool::Piping
+            | Tool::Lacing => {
                 self.trims_input(ui, rect, resp, app, project, offsets);
             }
         }
@@ -918,6 +922,9 @@ impl PatternView {
         }
         if app.tool != Tool::HookLoop {
             self.hook_loop_pts.clear();
+        }
+        if app.tool != Tool::Lacing {
+            self.lace_pts.clear();
         }
         if app.tool != Tool::Draw {
             self.draw_points.clear();

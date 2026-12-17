@@ -11,7 +11,7 @@
 use crate::GarmentMesh;
 use gs_model::geometry::P2;
 use gs_model::trims::{ButtonStyle, Rgb, inward, side_polyline, stitches, topstitch_rows};
-use gs_model::{Button, Buttonhole, HookLoop, Piece, Piping, Project, Zipper};
+use gs_model::{Button, Buttonhole, HookLoop, Lacing, Piece, Piping, Project, Zipper};
 
 /// Stelle im Stoffnetz: Dreieck, baryzentrische Gewichte und deren Ableitung
 /// nach 2D-x und 2D-y (je mm). Σ gx·X ist die Richtung von 2D-x im Raum.
@@ -662,6 +662,98 @@ fn add_piping(out: &mut TrimMesh, project: &Project, x: &Piping, locs: &Locators
     }
 }
 
+/// Richtung (2D, Einheitsvektor) von `p` zum nächsten Punkt der Kontur.
+fn toward_outline(pc: &Piece, p: P2) -> P2 {
+    let poly = gs_model::geometry::outline_polygon(&pc.outline, 8);
+    let mut best = (f64::INFINITY, [1.0, 0.0]);
+    for k in 0..poly.len() {
+        let (a, b) = (poly[k], poly[(k + 1) % poly.len()]);
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let l2 = (d[0] * d[0] + d[1] * d[1]).max(1e-12);
+        let t = (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / l2).clamp(0.0, 1.0);
+        let q = [a[0] + d[0] * t - p[0], a[1] + d[1] * t - p[1]];
+        let dist = q[0].hypot(q[1]);
+        if dist < best.0 && dist > 1e-9 {
+            best = (dist, [q[0] / dist, q[1] / dist]);
+        }
+    }
+    best.1
+}
+
+/// Schnürung: Ösen als Metallringe, die Schnur als Rohr von Öse zu Öse. Jedes
+/// Rohrende hängt an seiner eigenen Öse, so folgt die Schnur beiden Teilen.
+fn add_lacing(out: &mut TrimMesh, project: &Project, l: &Lacing, locs: &Locators) {
+    let cord = l.cord.clamp(1.0, 12.0);
+    let (ri, ro) = (cord * 0.6, cord * 0.6 + 2.0);
+    let top = LIFT + 1.0;
+    let mut anchors = Vec::new();
+    for e in &l.eyelets {
+        let (Some(pc), Some(loc)) = (project.piece(&e.piece_id), locs.get(&e.piece_id)) else {
+            return;
+        };
+        let anchor = loc.locate(e.at);
+        let mut bld = Builder {
+            out,
+            anchor,
+            color: rgba(l.eyelet_color),
+            metal: true,
+        };
+        bld.revolve(
+            [0.0, 0.0],
+            &[
+                (ri, LIFT),
+                (ri, top),
+                (ri + 0.4 * (ro - ri), top + 0.25),
+                (ro, top - 0.2),
+                (ro, LIFT),
+            ],
+            16,
+        );
+        anchors.push((anchor, pc, e));
+    }
+    const SIDES: usize = 8;
+    let r = cord / 2.0;
+    let z = top + r * 0.6;
+    for w in anchors.windows(2) {
+        let (a, b) = (&w[0], &w[1]);
+        // Laufrichtung im jeweiligen Teil: auf demselben Teil zur anderen Öse,
+        // sonst zur Kante hin (dort liegt die Gegenreihe)
+        let (da, db) = if a.2.piece_id == b.2.piece_id {
+            let d = [b.2.at[0] - a.2.at[0], b.2.at[1] - a.2.at[1]];
+            let n = d[0].hypot(d[1]).max(1e-9);
+            ([d[0] / n, d[1] / n], [d[0] / n, d[1] / n])
+        } else {
+            let da = toward_outline(a.1, a.2.at);
+            let db = toward_outline(b.1, b.2.at);
+            (da, [-db[0], -db[1]])
+        };
+        let mut bld = Builder {
+            out,
+            anchor: a.0,
+            color: rgba(l.color),
+            metal: false,
+        };
+        let ring = |bld: &mut Builder, d: P2| -> Vec<u32> {
+            let side = [-d[1], d[0]];
+            (0..SIDES)
+                .map(|j| {
+                    let th = std::f64::consts::TAU * j as f64 / SIDES as f64;
+                    let (s, co) = th.sin_cos();
+                    let n = [side[0] * co, side[1] * co, s];
+                    bld.vertex([n[0] * r, n[1] * r, z + n[2] * r], n)
+                })
+                .collect()
+        };
+        let ra = ring(&mut bld, da);
+        bld.anchor = b.0;
+        let rb = ring(&mut bld, db);
+        for j in 0..SIDES {
+            let jn = (j + 1) % SIDES;
+            bld.quad(ra[j], ra[jn], rb[jn], rb[j]);
+        }
+    }
+}
+
 /// Klettbänder als flache Streifen auf dem Stoff (Haken dunkel innen, Flausch
 /// heller außen).
 fn add_hook_loop(out: &mut TrimMesh, h: &HookLoop, locs: &Locators) {
@@ -830,6 +922,9 @@ pub fn build_trim_mesh(project: &Project, mesh: &GarmentMesh) -> TrimMesh {
     }
     for h in &project.trims.hook_loops {
         add_hook_loop(&mut out, h, &locs);
+    }
+    for l in &project.trims.lacings {
+        add_lacing(&mut out, project, l, &locs);
     }
     out
 }

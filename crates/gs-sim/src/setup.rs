@@ -14,6 +14,8 @@ const FILL_MATCH_M: f32 = 0.06;
 const FILL_COMPLIANCE: f32 = 2e-3;
 /// Klettverschluss hält fest, gibt aber unter Last etwas nach (m/N)
 const HOOK_LOOP_COMPLIANCE: f32 = 1e-5;
+/// Schnur dehnt sich unter Zug nur wenig (m/N)
+const CORD_COMPLIANCE: f32 = 1e-5;
 /// Nachgiebigkeit, mit der die Füllung zu weit aufgegangene Lagen zurückholt
 const FILL_PULL_COMPLIANCE: f32 = 2e-2;
 
@@ -29,6 +31,9 @@ pub enum ConstraintKind {
     /// zieht weich zurück, wenn die Lagen weiter aufgehen (begrenztes
     /// Füllvolumen); Raffung-Feld = Nachgiebigkeit beim Zurückziehen
     Fill = 4,
+    /// Schnur: zieht wie eine Naht während der Nähzeit auf die Länge `min`
+    /// zusammen, wirkt aber nur auf Zug (eine Schnur drückt nicht)
+    Cord = 5,
 }
 
 impl ConstraintKind {
@@ -38,6 +43,7 @@ impl ConstraintKind {
             1 => Self::Bend,
             3 => Self::Spread,
             4 => Self::Fill,
+            5 => Self::Cord,
             _ => Self::Seam,
         }
     }
@@ -334,6 +340,23 @@ fn add_trim_mass(project: &Project, mesh: &GarmentMesh, mass: &mut [f64]) {
         }
         for &v in &under {
             mass[v] += b.weight / 1000.0 / under.len() as f64;
+        }
+    }
+    // Schnürungen: Ösen plus Schnur, jedes Schnurstück halb auf seine beiden Ösen
+    for l in &project.trims.lacings {
+        let vs: Vec<Option<u32>> = l
+            .eyelets
+            .iter()
+            .map(|e| mesh.nearest_vertex(&e.piece_id, e.at))
+            .collect();
+        for v in vs.iter().flatten() {
+            mass[*v as usize] += gs_model::Lacing::EYELET_GRAMS / 1000.0;
+        }
+        let per_mm = l.cord_grams_per_m() / 1000.0 / 1000.0;
+        for (k, len) in l.segment_targets().into_iter().enumerate() {
+            for v in [vs[k], vs[k + 1]].into_iter().flatten() {
+                mass[v as usize] += per_mm * len / 2.0;
+            }
         }
     }
     // Paspeln: Gewicht je Meter entlang der Kante
@@ -713,6 +736,30 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
                 compliance: HOOK_LOOP_COMPLIANCE,
                 kind: ConstraintKind::Seam,
                 min: (contact[v][0].max(contact[wu][0]) * 1.2).max(off as f32),
+            });
+        }
+    }
+
+    // Schnürungen: jedes Schnurstück zieht beim Nähen auf seine Ziellänge
+    for l in &project.trims.lacings {
+        let targets = l.segment_targets();
+        for (k, w) in l.eyelets.windows(2).enumerate() {
+            let (Some(v), Some(u)) = (
+                mesh.nearest_vertex(&w[0].piece_id, w[0].at),
+                mesh.nearest_vertex(&w[1].piece_id, w[1].at),
+            ) else {
+                continue;
+            };
+            if v == u {
+                continue;
+            }
+            list.push(Raw {
+                i: v,
+                j: u,
+                rest: initial[v as usize].distance(initial[u as usize]),
+                compliance: CORD_COMPLIANCE,
+                kind: ConstraintKind::Cord,
+                min: (targets[k] / 1000.0) as f32,
             });
         }
     }

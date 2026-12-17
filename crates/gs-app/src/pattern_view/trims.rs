@@ -7,8 +7,8 @@ use egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2};
 use gs_model::geometry::{P2, edge_table_default, outline_polygon, point_in_polygon};
 use gs_model::trims::{Rgb, side_polyline, stitches, topstitch_rows};
 use gs_model::{
-    Button, Buttonhole, Command, HookLoop, Piping, Project, SeamDirection, SeamSide, Steam, Tack,
-    Topstitch, Trim, Zipper,
+    Button, Buttonhole, Command, Eyelet, HookLoop, Lacing, Piping, Project, SeamDirection,
+    SeamSide, Steam, Tack, Topstitch, Trim, Zipper,
 };
 
 const SELECT: Color32 = Color32::from_rgb(255, 120, 0);
@@ -48,6 +48,9 @@ pub fn trim_label(project: &Project, id: &str) -> String {
         } else {
             format!("Heftstich {} – {}", piece(&x.a_piece), piece(&x.b_piece))
         };
+    }
+    if let Some(x) = t.lacings.iter().find(|x| x.id == id) {
+        return format!("Schnürung mit {} Ösen", x.eyelets.len());
     }
     if let Some(x) = t.pipings.iter().find(|x| x.id == id) {
         return format!("Paspel {} Kante {}", piece(&x.side.piece_id), x.side.edge);
@@ -102,6 +105,13 @@ pub fn trim_piece(project: &Project, id: &str) -> Option<String> {
                 .iter()
                 .find(|x| x.id == id)
                 .map(|x| x.a_piece.clone())
+        })
+        .or_else(|| {
+            t.lacings
+                .iter()
+                .find(|x| x.id == id)
+                .and_then(|x| x.eyelets.first())
+                .map(|e| e.piece_id.clone())
         })
         .or_else(|| {
             t.pipings
@@ -258,6 +268,13 @@ impl PatternView {
         if resp.dragged_by(egui::PointerButton::Primary) {
             self.pan += resp.drag_delta();
         }
+        if app.tool == Tool::Lacing
+            && self.lace_pts.len() >= 2
+            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+        {
+            self.finish_lacing(app, project);
+            return;
+        }
         if !resp.clicked() {
             return;
         }
@@ -375,6 +392,21 @@ impl PatternView {
                     }
                 }
             },
+            Tool::Lacing => {
+                // erneuter Klick auf die letzte Öse schließt ab
+                if let Some(last) = self.lace_pts.last()
+                    && last.piece_id == piece_id
+                    && (last.at[0] - at[0]).hypot(last.at[1] - at[1]) < 6.0
+                {
+                    self.finish_lacing(app, project);
+                    return;
+                }
+                self.lace_pts.push(Eyelet { piece_id, at });
+                app.status = format!(
+                    "{} Ösen gesetzt. Weiter klicken; Eingabe schließt ab.",
+                    self.lace_pts.len()
+                );
+            }
             Tool::HookLoop => {
                 if let Some((first, _)) = self.hook_loop_pts.last()
                     && self.hook_loop_pts.len() % 2 == 1
@@ -486,6 +518,28 @@ impl PatternView {
         }
     }
 
+    fn finish_lacing(&mut self, app: &mut GarmentApp, project: &Project) {
+        let eyelets = std::mem::take(&mut self.lace_pts);
+        if eyelets.len() < 2 {
+            app.status = "Eine Schnürung braucht mindestens zwei Ösen.".into();
+            return;
+        }
+        let id = project.fresh_id("schnuerung");
+        let mut l = Lacing::new(&id, eyelets);
+        if let Some(last) = project.trims.lacings.last() {
+            l.cord = last.cord;
+            l.gap = last.gap;
+            l.color = last.color;
+            l.eyelet_color = last.eyelet_color;
+        }
+        if app.run(Command::SetTrim(Trim::Lacing(l))) {
+            app.selected_trim = Some(id);
+            app.status =
+                "Schnürung angelegt; beim Nähen wird sie bis auf den Reihenabstand angezogen."
+                    .into();
+        }
+    }
+
     fn zipper_side(&mut self, app: &mut GarmentApp, project: &Project, side: SeamSide) {
         let Some(a) = self.zipper_a.take() else {
             app.status = format!(
@@ -588,6 +642,44 @@ impl PatternView {
             painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.6, col), 4.0, 3.0));
             painter.circle_filled(a, 3.0, col);
             painter.circle_filled(b, 3.0, col);
+        }
+        // Schnürungen: Ösen als Ringe, Schnur gestrichelt (verbindet Teile)
+        for l in &t.lacings {
+            let selected = sel == Some(l.id.as_str());
+            let col = if selected {
+                SELECT
+            } else {
+                ink(l.eyelet_color)
+            };
+            let pts: Vec<Option<Pos2>> = l.eyelets.iter().map(|e| at(&e.piece_id, e.at)).collect();
+            for w in pts.windows(2) {
+                if let (Some(a), Some(b)) = (w[0], w[1]) {
+                    let cord = if selected { SELECT } else { ink(l.color) };
+                    painter.extend(Shape::dashed_line(
+                        &[a, b],
+                        Stroke::new(1.4, cord),
+                        5.0,
+                        3.0,
+                    ));
+                }
+            }
+            for p in pts.iter().flatten() {
+                painter.circle_stroke(
+                    *p,
+                    (l.cord as f32 * 0.6 * self.scale).max(3.0),
+                    Stroke::new(1.8, col),
+                );
+            }
+        }
+        for (k, e) in self.lace_pts.iter().enumerate() {
+            if let Some(a) = at(&e.piece_id, e.at) {
+                painter.circle_stroke(a, 5.0, Stroke::new(1.6, SELECT));
+                if k > 0
+                    && let Some(b) = at(&self.lace_pts[k - 1].piece_id, self.lace_pts[k - 1].at)
+                {
+                    painter.line_segment([b, a], Stroke::new(1.0, SELECT));
+                }
+            }
         }
         // Paspeln: kräftige Linie knapp außerhalb der Kante
         for x in &t.pipings {

@@ -69,6 +69,10 @@ fn sim_trims(project: &Project) -> gs_model::Trims {
         x.color = [0; 3];
         x.caps = false;
     }
+    for l in &mut t.lacings {
+        l.color = [0; 3];
+        l.eyelet_color = [0; 3];
+    }
     for h in &mut t.hook_loops {
         h.color = [0; 3];
     }

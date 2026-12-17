@@ -373,3 +373,78 @@ fn klettverschluss_haelt_die_baender_aufeinander() {
     // offen fällt B herunter (frei, ohne Boden)
     assert!(open.iter().all(|g| *g > 50.0), "{open:?}");
 }
+
+#[test]
+fn schnuerung_zieht_die_oesenreihen_auf_den_abstand() {
+    // zwei Bahnen 100 × 200 mm nebeneinander, 100 mm Lücke, ohne Schwerkraft;
+    // je vier Ösen 10 mm von der Innenkante, im Zickzack geschnürt
+    use gs_model::{Eyelet, Lacing};
+    let run = |gap: f64| {
+        let mut project = presets::empty_project();
+        project.sim.sew_time = 0.5;
+        project.sim.gravity = 0.0;
+        project.pieces = vec![
+            rectangle_piece("a", "A", 100.0, 200.0, 0.0, 0.0),
+            rectangle_piece("b", "B", 100.0, 200.0, 0.0, 0.0),
+        ];
+        let mut eyelets = vec![];
+        for y in [30.0, 80.0, 130.0, 180.0] {
+            eyelets.push(Eyelet {
+                piece_id: "a".into(),
+                at: [40.0, y],
+            });
+            eyelets.push(Eyelet {
+                piece_id: "b".into(),
+                at: [-40.0, y],
+            });
+        }
+        if gap > 0.0 {
+            project.trims.lacings.push(Lacing {
+                gap,
+                ..Lacing::new("s", eyelets)
+            });
+        }
+        let mesh = gs_mesh::build_garment_mesh(&project);
+        let ib = mesh.piece("b").unwrap();
+        let in_b = |v: usize| (ib.vertex_start..ib.vertex_start + ib.vertex_count).contains(&v);
+        // A links (Mitte x = −100 mm), B rechts (Mitte x = +100 mm)
+        let initial: Vec<Vec3> = mesh
+            .rest2d
+            .iter()
+            .enumerate()
+            .map(|(v, q)| {
+                let dx = if in_b(v) { 0.1 } else { -0.1 };
+                Vec3::new(
+                    2.0 + dx + q[0] as f32 / 1000.0,
+                    1.0 + q[1] as f32 / 1000.0,
+                    0.0,
+                )
+            })
+            .collect();
+        let setup = build_sim_setup(&project, &mesh, &initial);
+        let mut solver = CpuSolver::new(setup, drape_sdf(&drape_stand()));
+        solver.step(120, 1.0 / 60.0);
+        let x = solver.positions();
+        [30.0, 80.0, 130.0, 180.0]
+            .iter()
+            .map(|&y| {
+                let a = x[mesh.nearest_vertex("a", [40.0, y]).unwrap() as usize];
+                let b = x[mesh.nearest_vertex("b", [-40.0, y]).unwrap() as usize];
+                Vec3::from_slice(&b).distance(Vec3::from_slice(&a)) * 1000.0
+            })
+            .collect::<Vec<f32>>()
+    };
+    let tight = run(20.0);
+    let loose = run(200.0);
+    let none = run(0.0);
+    println!(
+        "Schnürung: angezogen {tight:?} mm, lose (Reihenabstand 200 mm) {loose:?} mm, ohne {none:?} mm"
+    );
+    // angezogen: kein Querstück länger als die Schnur, im Mittel fast straff
+    let mean = tight.iter().sum::<f32>() / tight.len() as f32;
+    assert!(tight.iter().all(|d| *d < 21.5) && mean > 17.0, "{tight:?}");
+    // eine zu lange Schnur drückt nicht: alles wie ohne Schnürung
+    for (l, n) in loose.iter().zip(&none) {
+        assert!((l - n).abs() < 0.5, "{loose:?} {none:?}");
+    }
+}

@@ -41,10 +41,11 @@ pub enum Tool {
     Tack,
     HookLoop,
     Piping,
+    Lacing,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 21] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 22] = [
         (Tool::Select, "Auswählen", "V"),
         (Tool::Draw, "Polygon", "P"),
         (Tool::Rect, "Rechteck", "R"),
@@ -66,6 +67,7 @@ impl Tool {
         (Tool::Tack, "Heften", "J"),
         (Tool::HookLoop, "Klett", "Q"),
         (Tool::Piping, "Paspel", "W"),
+        (Tool::Lacing, "Schnürung", "L"),
     ];
 
     /// Kurzhilfe für die Statuszeile beim Wechsel auf das Werkzeug.
@@ -103,6 +105,10 @@ impl Tool {
                 "In ein Teil klicken: der Stoff dort schrumpft (Wert unter Verarbeitung einstellbar)."
             }
             Tool::Tack => "Erste Stelle anklicken, dann die zweite (auch auf einem anderen Teil).",
+            Tool::Lacing => {
+                "Ösen der Reihe nach anklicken (abwechselnd links und rechts); Eingabe oder \
+                 erneuter Klick auf die letzte Öse schließt die Schnürung ab."
+            }
             Tool::Piping => "Kante anklicken (oder Abschnitt ziehen) für eine Paspel.",
             Tool::HookLoop => {
                 "Hakenband: Anfang und Ende anklicken, dann Flauschband in derselben Richtung."

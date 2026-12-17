@@ -101,6 +101,29 @@ impl GarmentApp {
             if go && e != *x {
                 self.run(Command::SetTrim(Trim::Tack(e)));
             }
+        } else if let Some(x) = t.lacings.iter().find(|x| x.id == id) {
+            ui.label(egui::RichText::new("Schnürung").strong());
+            let mut e = x.clone();
+            let mut go = false;
+            go |= slider(
+                ui,
+                &mut e.gap,
+                0.0..=150.0,
+                "Reihenabstand angezogen",
+                " mm",
+            );
+            go |= slider(ui, &mut e.cord, 1.0..=12.0, "Schnur", " mm");
+            go |= color(ui, &mut e.color, "Schnurfarbe");
+            go |= color(ui, &mut e.eyelet_color, "Ösenfarbe");
+            let len: f64 = e.segment_targets().iter().sum();
+            ui.weak(format!(
+                "{} Ösen, Schnur zwischen den Ösen {:.0} mm",
+                e.eyelets.len(),
+                len
+            ));
+            if go && e != *x {
+                self.run(Command::SetTrim(Trim::Lacing(e)));
+            }
         } else if let Some(x) = t.pipings.iter().find(|x| x.id == id) {
             ui.label(egui::RichText::new("Paspel").strong());
             let mut e = x.clone();

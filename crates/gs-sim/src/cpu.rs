@@ -230,6 +230,12 @@ impl CpuSolver {
                     return;
                 }
                 prm[0]
+            } else if kind == ConstraintKind::Cord {
+                let r = (prm[0] * scale).max(prm[3]);
+                if len <= r {
+                    return;
+                }
+                r
             } else if kind == ConstraintKind::Fill {
                 if len > prm[0] {
                     compliance = prm[3];

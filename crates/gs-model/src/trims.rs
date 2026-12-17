@@ -202,6 +202,108 @@ pub struct Trims {
     pub hook_loops: Vec<HookLoop>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pipings: Vec<Piping>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lacings: Vec<Lacing>,
+}
+
+/// Öse einer Schnürung: Stelle im Teil (mm).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Eyelet {
+    pub piece_id: String,
+    pub at: Vec2,
+}
+
+/// Schnürung: eine Schnur läuft der Reihe nach durch die Ösen. Beim Nähen wird
+/// sie angezogen, bis die Ösenreihen verschiedener Teile `gap` mm auseinander
+/// liegen; eine Schnur zieht nur, sie drückt nicht.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lacing {
+    pub id: String,
+    pub eyelets: Vec<Eyelet>,
+    /// Schnurdurchmesser (mm)
+    #[serde(default = "lacing_cord")]
+    pub cord: f64,
+    /// Abstand der Ösenreihen, wenn die Schnur angezogen ist (mm)
+    #[serde(default = "lacing_gap")]
+    pub gap: f64,
+    pub color: Rgb,
+    pub eyelet_color: Rgb,
+}
+
+fn lacing_cord() -> f64 {
+    4.0
+}
+
+fn lacing_gap() -> f64 {
+    20.0
+}
+
+impl Lacing {
+    /// Gewicht einer Öse aus Messing (g)
+    pub const EYELET_GRAMS: f64 = 0.4;
+
+    pub fn new(id: &str, eyelets: Vec<Eyelet>) -> Self {
+        Self {
+            id: id.into(),
+            eyelets,
+            cord: lacing_cord(),
+            gap: lacing_gap(),
+            color: [235, 232, 222],
+            eyelet_color: [176, 150, 92],
+        }
+    }
+    /// Schnurgewicht je Meter (g): geflochtene Schnur, um 0,6 g/cm³
+    pub fn cord_grams_per_m(&self) -> f64 {
+        let d = if self.cord.is_finite() {
+            self.cord.clamp(1.0, 12.0)
+        } else {
+            4.0
+        };
+        0.6 * std::f64::consts::PI * (d / 20.0).powi(2) * 100.0
+    }
+    /// Länge jedes Schnurstücks im angezogenen Zustand (mm). Liegen beide Ösen
+    /// auf demselben Teil, bleibt es der Abstand im Teil. Sonst: Reihenabstand
+    /// `gap` quer, längs der Versatz der Ösen entlang ihrer Reihen (Reihe = erste
+    /// bis letzte Öse dieses Teils).
+    pub fn segment_targets(&self) -> Vec<f64> {
+        let gap = if self.gap.is_finite() {
+            self.gap.clamp(0.0, 300.0)
+        } else {
+            20.0
+        };
+        // Lage jeder Öse entlang ihrer Reihe
+        let along: Vec<f64> = self
+            .eyelets
+            .iter()
+            .map(|e| {
+                let row: Vec<&Eyelet> = self
+                    .eyelets
+                    .iter()
+                    .filter(|o| o.piece_id == e.piece_id)
+                    .collect();
+                let (a, b) = (row[0].at, row[row.len() - 1].at);
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let l = d[0].hypot(d[1]);
+                if l < 1e-9 {
+                    return 0.0;
+                }
+                ((e.at[0] - a[0]) * d[0] + (e.at[1] - a[1]) * d[1]) / l
+            })
+            .collect();
+        self.eyelets
+            .windows(2)
+            .enumerate()
+            .map(|(k, w)| {
+                if w[0].piece_id == w[1].piece_id {
+                    (w[1].at[0] - w[0].at[0]).hypot(w[1].at[1] - w[0].at[1])
+                } else {
+                    gap.hypot(along[k + 1] - along[k])
+                }
+            })
+            .collect()
+    }
 }
 
 /// Paspel: mit Stoff bezogene Kordel, die an einer Kante aus der Naht schaut.
@@ -362,6 +464,7 @@ impl Trims {
             && self.tacks.is_empty()
             && self.hook_loops.is_empty()
             && self.pipings.is_empty()
+            && self.lacings.is_empty()
     }
     pub fn ids(&self) -> impl Iterator<Item = &str> {
         self.topstitches
@@ -373,6 +476,7 @@ impl Trims {
             .chain(self.tacks.iter().map(|x| x.id.as_str()))
             .chain(self.hook_loops.iter().map(|x| x.id.as_str()))
             .chain(self.pipings.iter().map(|x| x.id.as_str()))
+            .chain(self.lacings.iter().map(|x| x.id.as_str()))
     }
     pub fn contains(&self, id: &str) -> bool {
         self.ids().any(|x| x == id)
@@ -392,6 +496,8 @@ impl Trims {
         self.hook_loops
             .retain(|h| h.hook_piece != piece_id && h.loop_piece != piece_id);
         self.pipings.retain(|x| x.side.piece_id != piece_id);
+        self.lacings
+            .retain(|l| l.eyelets.iter().all(|e| e.piece_id != piece_id));
         self.unlink_missing();
     }
     /// Entfernt ein Teil des Zubehörs nach Kennung.
@@ -404,6 +510,7 @@ impl Trims {
         self.tacks.retain(|t| t.id != id);
         self.hook_loops.retain(|h| h.id != id);
         self.pipings.retain(|x| x.id != id);
+        self.lacings.retain(|x| x.id != id);
         self.unlink_missing();
         self.ids().count() != before
     }
@@ -424,6 +531,11 @@ impl Trims {
             }
             if t.b_piece == piece_id {
                 t.b_at = f(t.b_at);
+            }
+        }
+        for e in self.lacings.iter_mut().flat_map(|l| l.eyelets.iter_mut()) {
+            if e.piece_id == piece_id {
+                e.at = f(e.at);
             }
         }
         for h in &mut self.hook_loops {
