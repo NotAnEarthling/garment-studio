@@ -5,6 +5,7 @@
 
 mod camera;
 pub mod mockup;
+pub mod pathtrace;
 mod renderer;
 mod surface;
 pub mod video;

@@ -1538,6 +1538,7 @@ dependencies = [
  "mp4",
  "openh264",
  "pollster 0.4.0",
+ "rayon",
  "serde_json",
  "wgpu",
 ]

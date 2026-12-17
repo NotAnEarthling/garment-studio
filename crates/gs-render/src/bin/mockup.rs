@@ -16,7 +16,9 @@
 //! `--wind GRAD,MS[,BOEEN]` (Wind aus Richtung GRAD, 0 = von vorn, mit MS m/s, Böigkeit 0…1),
 //! `--gehen` (Figur geht auf der Stelle), `--video DATEI.mp4` (360°-Drehvideo, mit Wind und
 //! Gehen in Bewegung), `--sekunden S` (Vorgabe 6), `--fps N` (Vorgabe 30),
-//! `--ohne-drehung` (Video aus fester Ansicht, erste von `--ansichten`).
+//! `--ohne-drehung` (Video aus fester Ansicht, erste von `--ansichten`),
+//! `--foto` (Ansichten fotorealistisch durch Pfadverfolgung), `--rauschschwelle X` (Vorgabe 0,05),
+//! `--licht studio|tag`.
 //!
 //! `gs-mockup --vorlage hemd --wind 30,6,0.6 --gehen --video hemd.mp4 -o bilder`
 
@@ -78,6 +80,9 @@ fn main() {
     let mut turn = 0usize;
     let mut save: Option<PathBuf> = None;
     let mut out_given = false;
+    let mut photo = false;
+    let mut noise = 0.05f32;
+    let mut lighting = gs_render::pathtrace::Lighting::studio();
     let mut cpu = false;
     let mut wind = Wind::default();
     let mut walk = false;
@@ -212,6 +217,15 @@ fn main() {
             "--sekunden" => seconds = next(&mut it, a).parse().expect("Zahl"),
             "--fps" => fps = next(&mut it, a).parse().expect("Zahl"),
             "--ohne-drehung" => spin = false,
+            "--foto" => photo = true,
+            "--rauschschwelle" => noise = next(&mut it, a).parse().expect("Zahl"),
+            "--licht" => {
+                lighting = match next(&mut it, a).as_str() {
+                    "studio" => gs_render::pathtrace::Lighting::studio(),
+                    "tag" => gs_render::pathtrace::Lighting::daylight(),
+                    o => panic!("Licht {o} gibt es nicht (studio, tag)"),
+                }
+            }
             _ => panic!("unbekannte Option {a}"),
         }
     }
@@ -353,12 +367,9 @@ fn main() {
         a
     };
     cloth.set_surface(&renderer, &ctx.device, &ctx.queue, Some(&bake));
-    let trims = TrimGpu::new(
-        &renderer,
-        &ctx.device,
-        &cloth,
-        &gs_mesh::build_trim_mesh(&project, &prep.mesh),
-    );
+    let trim_mesh = gs_mesh::build_trim_mesh(&project, &prep.mesh);
+    let trims = TrimGpu::new(&renderer, &ctx.device, &cloth, &trim_mesh);
+    let mut photo_scene: Option<gs_render::pathtrace::PtScene> = None;
     let mut avatar_gpu = AvatarGpu::new(&ctx.device, &shown(&body));
     let scene = Scene {
         avatar: Some(&avatar_gpu),
@@ -379,7 +390,40 @@ fn main() {
             })
             .1;
         let cam = frame_camera(pts(), yaw, 0.08, aspect, 0.12);
-        let img = renderer.capture_with(&ctx, size, &cam, &scene, opts);
+        let img = if photo {
+            photo_scene.get_or_insert_with(|| {
+                gs_render::pathtrace::garment_scene(
+                    &project,
+                    &prep.mesh,
+                    &x,
+                    Some(&bake),
+                    Some(&trim_mesh),
+                    Some(&shown(&body)),
+                    lighting,
+                    !transparent,
+                )
+            });
+            let settings = gs_render::pathtrace::PtSettings {
+                noise_threshold: noise,
+                transparent,
+                ..Default::default()
+            };
+            let t = Instant::now();
+            let pt = gs_render::pathtrace::render(
+                photo_scene.as_ref().expect("gerade gebaut"),
+                &cam,
+                size,
+                &settings,
+            );
+            println!(
+                "{name}: Pfadverfolgung in {:.1} s, im Mittel {:.0} Abtastungen je Bildpunkt",
+                t.elapsed().as_secs_f32(),
+                pt.mean_samples()
+            );
+            pt.to_rgba8(settings.exposure)
+        } else {
+            renderer.capture_with(&ctx, size, &cam, &scene, opts)
+        };
         let path = out.join(format!("{name}.png"));
         img.save(&path).expect("Bild speichern");
         println!("{}", path.display());
