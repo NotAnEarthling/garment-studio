@@ -9,6 +9,7 @@ pub mod commands;
 pub mod design;
 pub mod geometry;
 pub mod grading;
+pub mod knit;
 pub mod presets;
 pub mod serialize;
 pub mod trims;

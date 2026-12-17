@@ -62,6 +62,16 @@ impl GarmentApp {
                 ui.data_mut(|d| d.insert_temp(name_id, name));
             });
         if ui
+            .button("Strickstoff …")
+            .on_hover_text(
+                "Strickstoff aus einer Maschenprobe (Garn, Teilung, Maschenbild) anlegen.",
+            )
+            .clicked()
+            && self.knit.is_none()
+        {
+            self.knit = Some(gs_model::knit::KnitSwatch::jersey());
+        }
+        if ui
             .button("UV-Editor …")
             .on_hover_text("Lage der Teile im UV-Raum für Texturen und den Export.")
             .clicked()

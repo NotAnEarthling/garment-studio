@@ -9,6 +9,7 @@ mod export_panel;
 mod finishing_panel;
 mod grading_panel;
 mod interchange;
+mod knit_panel;
 mod library_panel;
 mod maps_panel;
 mod measures_panel;

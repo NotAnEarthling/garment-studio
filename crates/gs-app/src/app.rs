@@ -169,6 +169,8 @@ pub struct GarmentApp {
     pub export: crate::export_panel::PatternExport,
     /// UV-Editor-Fenster offen
     pub uv_open: bool,
+    /// Maschenprobe im Fenster „Strickstoff“ (None = zu)
+    pub knit: Option<gs_model::knit::KnitSwatch>,
     /// zuletzt aufgenommene Animation (Punktlagen je Bild)
     pub recorded: Option<Vec<Vec<[f32; 4]>>>,
     /// Beim Größenwechsel wechselt die Menschenfigur mit
@@ -230,6 +232,7 @@ impl GarmentApp {
             library: crate::library_panel::LibraryPanel::new(),
             export: Default::default(),
             uv_open: false,
+            knit: None,
             recorded: None,
             size_moves_figure: true,
             pose_after_dressing: None,
@@ -1620,6 +1623,7 @@ impl eframe::App for GarmentApp {
         self.pattern_export_window(ui.ctx());
         self.library_window(ui.ctx());
         self.uv_window(ui.ctx());
+        self.knit_window(ui.ctx());
         crate::maps_panel::FitMaps::window(self, ui.ctx());
         egui::Panel::right("eigenschaften")
             .default_size(340.0)
