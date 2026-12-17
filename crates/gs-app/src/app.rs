@@ -1240,7 +1240,7 @@ impl GarmentApp {
                         });
                     }
                     if ui
-                        .small_button("✂")
+                        .small_button("Schneiden")
                         .on_hover_text("Teil an dieser Linie zerschneiden (ohne Naht)")
                         .clicked()
                     {
@@ -1252,7 +1252,7 @@ impl GarmentApp {
                         });
                     }
                     if ui
-                        .small_button("✂+")
+                        .small_button("Schneiden + Nähen")
                         .on_hover_text(
                             "Schneiden und nähen: Teil an dieser Linie teilen und die \
                              Schnittkanten wieder zusammennähen",
