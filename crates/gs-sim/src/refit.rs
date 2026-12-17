@@ -444,6 +444,25 @@ impl RefitPlan {
     /// Phasen und zurück zur ersten. Liefert den Plan und die Stufe, ab der sich der Zyklus
     /// wiederholt (dort ist die Form gleich der letzten). `new` liefert Netz und Körperteile.
     pub fn cycle(from: &[Vec3], cycle: &[Vec<Vec3>], new: &AvatarData) -> Option<(Self, usize)> {
+        Self::lead_into(from, cycle, new, true)
+    }
+
+    /// Animation: erst in Stufen von `from` zur ersten Form von `frames`, danach einmal
+    /// durch alle Formen. Liefert den Plan und die Stufe, ab der die Animation läuft.
+    pub fn sequence(
+        from: &[Vec3],
+        frames: &[Vec<Vec3>],
+        new: &AvatarData,
+    ) -> Option<(Self, usize)> {
+        Self::lead_into(from, frames, new, false)
+    }
+
+    fn lead_into(
+        from: &[Vec3],
+        cycle: &[Vec<Vec3>],
+        new: &AvatarData,
+        close: bool,
+    ) -> Option<(Self, usize)> {
         let first = cycle.first()?;
         if from.len() != first.len() || cycle.iter().any(|c| c.len() != first.len()) {
             return None;
@@ -461,7 +480,9 @@ impl RefitPlan {
             })
             .collect();
         bodies.extend(cycle[1..].iter().cloned());
-        bodies.push(first.clone());
+        if close {
+            bodies.push(first.clone());
+        }
         let mut shapes: Vec<&[Vec3]> = vec![from];
         shapes.extend(cycle.iter().map(|c| c.as_slice()));
         let grid = SdfGrid::around(&shapes, Sdf::AVATAR_CELL, Sdf::AVATAR_MARGIN);
@@ -589,6 +610,8 @@ pub struct RefitRun {
     /// Wiederholung (Gehzyklus): nach der letzten Stufe weiter ab dieser Stufe; die Felder
     /// des Zyklus bleiben dafür erhalten
     looping: Option<usize>,
+    /// Animation: ab dieser Stufe bewegt sich der Körper stetig (wie im Zyklus), einmal
+    animate_from: Option<usize>,
     /// im Zyklus: aktuelle Stufe, deren Bilder den Körper schrittweise bewegen
     walking_stage: Option<usize>,
     /// gezeigte Zwischenform des Körpers im Zyklus
@@ -621,6 +644,7 @@ impl RefitRun {
             settle_left: settle_frames,
             frames_per_stage: frames_per_stage.max(1),
             looping: None,
+            animate_from: None,
             walking_stage: None,
             shown: None,
         }
@@ -637,6 +661,27 @@ impl RefitRun {
         let mut run = Self::start(plan, setup, frames_per_stage, 0);
         run.looping = Some(loop_from.min(run.plan.stages().saturating_sub(1)));
         run
+    }
+
+    /// Einmal ablaufende Animation aus [`RefitPlan::sequence`]: bis `start` wird der Stoff
+    /// wie beim Figurwechsel mitgeführt, danach bewegt sich der Körper stetig und der Stoff
+    /// folgt allein durch Kollision und Trägheit. Danach bleibt die Figur in der letzten
+    /// Haltung stehen ([`RefitStep::Step`]), bis der Aufrufer den Lauf beendet.
+    pub fn animate(
+        plan: RefitPlan,
+        setup: &SimSetup,
+        frames_per_stage: usize,
+        start: usize,
+        settle_frames: usize,
+    ) -> Self {
+        let mut run = Self::start(plan, setup, frames_per_stage, settle_frames);
+        run.animate_from = Some(start.min(run.plan.stages()));
+        run
+    }
+
+    /// Läuft eine Animation (einmal, mit Ende)?
+    pub fn is_animation(&self) -> bool {
+        self.animate_from.is_some()
     }
 
     /// Läuft ein Zyklus (statt eines Übergangs mit Ende)?
@@ -726,7 +771,12 @@ impl RefitRun {
         }
         let k = self.next;
         if k <= self.plan.stages() {
-            let keep = self.looping.is_some_and(|from| k > from);
+            let keep = self.looping.is_some_and(|from| k > from)
+                || self.animate_from.is_some_and(|from| k > from);
+            if keep && self.animate_from.is_some() && k >= 2 {
+                // Feld zwei Stufen zurück wird nicht mehr gebraucht
+                self.ready.remove(&(k - 2));
+            }
             let Some(sdf) = self.ready.get(&k) else {
                 return RefitStep::Wait;
             };
@@ -740,7 +790,7 @@ impl RefitRun {
                 solver.set_body(sdf);
                 solver.set_positions(&moved);
                 // die erste Form des Zyklus braucht der Zyklus wieder
-                if self.looping != Some(k) {
+                if self.looping != Some(k) && self.animate_from != Some(k) {
                     self.ready.remove(&k);
                 }
                 self.walking_stage = None;
@@ -752,6 +802,10 @@ impl RefitRun {
         }
         if self.settle_left > 0 {
             self.settle_left -= 1;
+            return RefitStep::Step;
+        }
+        if self.animate_from.is_some() {
+            // Animation zu Ende: Figur bleibt in der letzten Haltung, bis der Aufrufer endet
             return RefitStep::Step;
         }
         RefitStep::Done

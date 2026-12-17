@@ -93,3 +93,33 @@ fn farbvariante_speichern_und_wieder_uebernehmen() {
         1
     );
 }
+
+#[test]
+fn animation_prueft_zeiten_und_haltungen() {
+    use gs_model::{AnimationKey, Command, parse_project, serialize_project};
+    let p = gs_model::presets::tshirt_project();
+    let key = |time: f64, pose: &str| AnimationKey {
+        time,
+        pose: pose.into(),
+    };
+    let ok = Command::SetAnimation(vec![key(0.0, "APose"), key(1.5, "HandsOnHips")])
+        .apply(&p)
+        .unwrap();
+    assert_eq!(ok.animation.len(), 2);
+    assert_eq!(
+        parse_project(&serialize_project(&ok)).unwrap().animation,
+        ok.animation
+    );
+    assert!(
+        Command::SetAnimation(vec![key(1.0, "APose"), key(0.5, "TPose")])
+            .apply(&p)
+            .is_err()
+    );
+    assert!(
+        Command::SetAnimation(vec![key(0.0, "Sitting")])
+            .apply(&p)
+            .is_err()
+    );
+    // Farben und Animation ändern den Schnitt nicht
+    assert_eq!(ok.pieces, p.pieces);
+}

@@ -169,6 +169,8 @@ pub struct GarmentApp {
     pub export: crate::export_panel::PatternExport,
     /// UV-Editor-Fenster offen
     pub uv_open: bool,
+    /// Fenster „Animation“ offen
+    pub animation_open: bool,
     /// Maschenprobe im Fenster „Strickstoff“ (None = zu)
     pub knit: Option<gs_model::knit::KnitSwatch>,
     /// zuletzt aufgenommene Animation (Punktlagen je Bild)
@@ -232,6 +234,7 @@ impl GarmentApp {
             library: crate::library_panel::LibraryPanel::new(),
             export: Default::default(),
             uv_open: false,
+            animation_open: false,
             knit: None,
             recorded: None,
             size_moves_figure: true,
@@ -588,9 +591,63 @@ impl GarmentApp {
         Ok(())
     }
 
+    /// Animation des Projekts abspielen: die Figur geht von ihrer Form in die erste Haltung,
+    /// dann durch alle Schlüssel; der Stoff folgt durch Kollision und Trägheit.
+    pub fn start_animation(&mut self) -> Result<(), String> {
+        let keys: Vec<(f32, gs_avatar::human::Pose)> = self
+            .history
+            .present()
+            .animation
+            .iter()
+            .filter_map(|k| crate::animation_panel::pose_by_id(&k.pose).map(|p| (k.time as f32, p)))
+            .collect();
+        if keys.len() < 2 {
+            return Err("Eine Animation braucht mindestens zwei Schlüssel".into());
+        }
+        let up_to_date = self.built_revision == Some(self.history.revision());
+        let Some(sim) = &mut self.sim else {
+            return Err("Noch keine Simulation".into());
+        };
+        if !up_to_date || !sim.draped() {
+            return Err("Erst anziehen lassen, dann abspielen".into());
+        }
+        let dt = crate::sim::ANIMATION_FRAMES_PER_STAGE as f32 / 60.0;
+        let bodies = self
+            .avatar_panel
+            .animation_bodies(&self.avatar, &keys, dt)
+            .ok_or("Animation geht nur mit einer Menschenfigur")?;
+        let from: Vec<glam::Vec3> = match &sim.refit {
+            Some(r) => r.body().to_vec(),
+            None => self.avatar.positions.clone(),
+        };
+        let (plan, start) = RefitPlan::sequence(&from, &bodies, &self.avatar)
+            .ok_or("Animation passt nicht zur Figur")?;
+        let x: Vec<glam::Vec3> = sim
+            .positions()
+            .iter()
+            .map(|p| glam::Vec3::from_slice(p))
+            .collect();
+        let time = sim.time();
+        let placeholder = Sdf::far(&plan.grid);
+        let avatar = self.avatar.clone();
+        let mut s = self
+            .build_sim(&avatar, &placeholder, Some(&x))
+            .ok_or("Simulation ließ sich nicht aufbauen")?;
+        s.start_animation(plan, start, time);
+        self.sim = Some(s);
+        self.built_revision = Some(self.history.revision());
+        self.upload_prop(None);
+        self.status = "Animation läuft".into();
+        Ok(())
+    }
+
     /// Gehen beenden: die Figur kehrt in ihre Haltung zurück, der Stoff folgt.
     pub fn stop_walk(&mut self) {
-        if !self.sim.as_ref().is_some_and(|s| s.walking()) {
+        if !self
+            .sim
+            .as_ref()
+            .is_some_and(|s| s.walking() || s.animating())
+        {
             return;
         }
         let avatar = self.avatar.clone();
@@ -1552,6 +1609,14 @@ impl GarmentApp {
                     if s.walking() {
                         ui.label("Figur geht");
                         ui.separator();
+                    } else if let Some(r) = s.refit.as_ref().filter(|r| r.is_animation()) {
+                        let (k, n) = r.progress();
+                        ui.label(if k >= n {
+                            "Animation zu Ende".to_string()
+                        } else {
+                            format!("Animation: Stufe {k} von {n}")
+                        });
+                        ui.separator();
                     } else if let Some(r) = &s.refit {
                         let (k, n) = r.progress();
                         ui.label(format!("Figur wechselt: Stufe {k} von {n}"));
@@ -1559,7 +1624,7 @@ impl GarmentApp {
                     }
                     let kind = s.solver.as_dyn().kind();
                     let t = s.time();
-                    if let Some(m) = s.metrics.filter(|_| !s.walking()) {
+                    if let Some(m) = s.metrics.filter(|_| !s.walking() && !s.animating()) {
                         ui.label(format!(
                             "Naht {:.2} mm · Dehnung {:.1} % · in Figur {}",
                             m.seam_mean * 1000.0,
@@ -1623,6 +1688,7 @@ impl eframe::App for GarmentApp {
         self.pattern_export_window(ui.ctx());
         self.library_window(ui.ctx());
         self.uv_window(ui.ctx());
+        self.animation_window(ui.ctx());
         self.knit_window(ui.ctx());
         crate::maps_panel::FitMaps::window(self, ui.ctx());
         egui::Panel::right("eigenschaften")

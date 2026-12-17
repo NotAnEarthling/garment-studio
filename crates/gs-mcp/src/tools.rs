@@ -190,6 +190,8 @@ pub fn list() -> Vec<Value> {
              SaveColorway ({\"id\", \"name\"}: aktuelle Farben als Variante), ApplyColorway, \
              RemoveColorway, SetUv ({\"pieceId\", \"uv\": {\"offset\": [u, v], \"rotation\", \
              \"scale\"}}: UV-Lage, ohne uv automatisch), \
+             SetAnimation ([{\"time\": s, \"pose\": \"APose\"|\"TPose\"|\"Relaxed\"|\"Walking\"|\"HandsOnHips\"}]: \
+             Haltungen der Figur zu Zeitpunkten, leer = keine Animation), \
              CutPiece ({\"id\", \"lineId\", \"newId\", \"seamId\"}: Schneiden und Nähen an einer \
              Innenlinie), TraceArea ({\"id\", \"at\": [x, y], \"newId\"}: Fläche nachzeichnen). \
              Längen in mm. \

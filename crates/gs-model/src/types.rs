@@ -852,6 +852,23 @@ fn yes() -> bool {
     true
 }
 
+/// Haltungen, die eine Animation verwenden kann (ohne Requisit), mit Namen für die Anzeige.
+pub const ANIMATION_POSES: [(&str, &str); 5] = [
+    ("APose", "A-Pose"),
+    ("TPose", "T-Pose"),
+    ("Relaxed", "Stehen, Arme hängend"),
+    ("Walking", "Schritt"),
+    ("HandsOnHips", "Hände an der Hüfte"),
+];
+
+/// Schlüssel einer Animation: zur Zeit `time` (s) steht die Figur in Haltung `pose`
+/// (Name aus [`ANIMATION_POSES`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimationKey {
+    pub time: f64,
+    pub pose: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
@@ -879,6 +896,9 @@ pub struct Project {
     /// Farbvarianten: gespeicherte Stände von Farben, Mustern und Motiven.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub colorways: Vec<crate::design::Colorway>,
+    /// Animation der Figur: Haltungen zu Zeitpunkten (aufsteigend).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub animation: Vec<AnimationKey>,
 }
 
 /// Stelle auf der Kontur eines Teils: Kante und Anteil 0..1 entlang der Kante.

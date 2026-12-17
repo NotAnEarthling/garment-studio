@@ -295,6 +295,8 @@ pub enum Command {
     /// Entfernt eine Dampfstelle; ohne `id` alle des Teils.
     /// Legt einen Maßpunkt an oder ersetzt den mit gleicher `id`.
     SetMeasure(Measure),
+    /// Animation der Figur setzen (leer = keine)
+    SetAnimation(Vec<AnimationKey>),
     /// Setzt die UV-Lage eines Teils (`None`: automatisch anordnen).
     SetUv {
         piece_id: String,
@@ -790,6 +792,27 @@ impl Command {
                     Some(x) => *x = m.clone(),
                     None => next.measures.push(m.clone()),
                 }
+                Ok(next)
+            }
+            Command::SetAnimation(keys) => {
+                let mut last = -1.0f64;
+                for k in keys {
+                    if !k.time.is_finite() || k.time < 0.0 || k.time > 120.0 {
+                        return Err("Zeiten liegen zwischen 0 und 120 s".into());
+                    }
+                    if k.time <= last + 0.05 {
+                        return Err(
+                            "Schlüssel brauchen aufsteigende Zeiten (mindestens 0,05 s Abstand)"
+                                .into(),
+                        );
+                    }
+                    if !ANIMATION_POSES.iter().any(|(id, _)| *id == k.pose) {
+                        return Err(format!("Haltung {} gibt es für Animationen nicht", k.pose));
+                    }
+                    last = k.time;
+                }
+                let mut next = p.clone();
+                next.animation = keys.clone();
                 Ok(next)
             }
             Command::RemoveMeasure(id) => {

@@ -78,6 +78,13 @@ impl GarmentApp {
         {
             self.uv_open = true;
         }
+        if ui
+            .button("Animation …")
+            .on_hover_text("Haltungen der Figur zu Zeitpunkten, Stoff folgt der Bewegung.")
+            .clicked()
+        {
+            self.animation_open = true;
+        }
         egui::CollapsingHeader::new("Stückliste")
             .id_salt("stueckliste")
             .show(ui, |ui| {
