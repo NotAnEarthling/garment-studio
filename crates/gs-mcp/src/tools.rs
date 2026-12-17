@@ -181,7 +181,8 @@ pub fn list() -> Vec<Value> {
              SetTrim mit {\"Tack\": {\"id\", \"aPiece\", \"aAt\", \"bPiece\", \"bAt\", \"length\", \
              \"strength\"}} (Heftstich), SetTrim mit {\"HookLoop\": {\"id\", \"hookPiece\", \
              \"hookStart\", \"hookEnd\", \"loopPiece\", \"loopStart\", \"loopEnd\", \"width\", \
-             \"fastened\"}} (Klettverschluss, Bänder in gleicher Richtung), \
+             \"fastened\"}} (Klettverschluss, Bänder in gleicher Richtung), SetTrim mit {\"Piping\": {\"id\", \
+             \"side\", \"diameter\", \"color\", \"caps\"}} (Paspel an einer Kante), \
              CutPiece ({\"id\", \"lineId\", \"newId\", \"seamId\"}: Schneiden und Nähen an einer \
              Innenlinie), TraceArea ({\"id\", \"at\": [x, y], \"newId\"}: Fläche nachzeichnen). \
              Längen in mm. \

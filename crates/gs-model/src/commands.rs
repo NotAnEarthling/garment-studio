@@ -5,7 +5,7 @@ use crate::geometry::{
     P2, bounds, dist_to_polygon, edge_control_points, edge_length, edge_table_default, is_straight,
     outline_polygon, param_at_fraction, point_at_fraction, point_in_polygon, split_bezier,
 };
-use crate::trims::{Button, Buttonhole, HookLoop, Tack, Topstitch, Zipper};
+use crate::trims::{Button, Buttonhole, HookLoop, Piping, Tack, Topstitch, Zipper};
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +22,7 @@ pub enum Trim {
     Zipper(Zipper),
     Tack(Tack),
     HookLoop(HookLoop),
+    Piping(Piping),
 }
 
 impl Trim {
@@ -33,6 +34,7 @@ impl Trim {
             Trim::Zipper(x) => &x.id,
             Trim::Tack(x) => &x.id,
             Trim::HookLoop(x) => &x.id,
+            Trim::Piping(x) => &x.id,
         }
     }
 }
@@ -393,6 +395,16 @@ fn map_seam_sides(p: &mut Project, piece_id: &str, f: impl Fn(&SeamSide) -> Opti
             })
         })
         .collect();
+    t.pipings = t
+        .pipings
+        .iter()
+        .filter_map(|x| {
+            Some(Piping {
+                side: one(&x.side)?,
+                ..x.clone()
+            })
+        })
+        .collect();
     t.zippers = t
         .zippers
         .iter()
@@ -477,6 +489,7 @@ fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
         Trim::Zipper(_) => t.zippers.iter().any(|x| x.id == id),
         Trim::Tack(_) => t.tacks.iter().any(|x| x.id == id),
         Trim::HookLoop(_) => t.hook_loops.iter().any(|x| x.id == id),
+        Trim::Piping(_) => t.pipings.iter().any(|x| x.id == id),
     };
     if exists && !kind_matches {
         return Err(format!("Kennung {id} gehört zu anderem Zubehör"));
@@ -598,6 +611,14 @@ fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
                 ..x.clone()
             };
             upsert(&mut t.hook_loops, x, |e| e.id == id);
+        }
+        Trim::Piping(x) => {
+            check_side(p, &x.side)?;
+            let x = Piping {
+                diameter: pos(x.diameter, 1.0, 15.0),
+                ..x.clone()
+            };
+            upsert(&mut t.pipings, x, |e| e.id == id);
         }
     }
     Ok(next)

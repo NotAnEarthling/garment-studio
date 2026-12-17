@@ -200,6 +200,52 @@ pub struct Trims {
     pub tacks: Vec<Tack>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hook_loops: Vec<HookLoop>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pipings: Vec<Piping>,
+}
+
+/// Paspel: mit Stoff bezogene Kordel, die an einer Kante aus der Naht schaut.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Piping {
+    pub id: String,
+    pub side: SeamSide,
+    /// Durchmesser der bezogenen Kordel (mm)
+    #[serde(default = "piping_diameter")]
+    pub diameter: f64,
+    pub color: Rgb,
+    /// Enden sauber abgeschlossen (sonst offen geschnitten)
+    #[serde(default = "yes")]
+    pub caps: bool,
+}
+
+fn piping_diameter() -> f64 {
+    3.0
+}
+
+impl Piping {
+    pub fn new(id: &str, side: SeamSide) -> Self {
+        Self {
+            id: id.into(),
+            side,
+            diameter: piping_diameter(),
+            color: [40, 40, 44],
+            caps: true,
+        }
+    }
+    /// Gewicht je Meter (g): Baumwollkordel (um 0,5 g/cm³ geflochten) plus
+    /// Bezugsstreifen aus 150-g/m²-Stoff (Umfang + 2 × 10 mm Nahtzugabe).
+    pub fn grams_per_m(&self) -> f64 {
+        let d = if self.diameter.is_finite() {
+            self.diameter.clamp(1.0, 15.0)
+        } else {
+            3.0
+        };
+        let r_cm = d / 20.0;
+        let cord = 0.5 * std::f64::consts::PI * r_cm * r_cm * 100.0;
+        let cover = 150.0 * (std::f64::consts::PI * d + 20.0) / 1000.0;
+        cord + cover
+    }
 }
 
 /// Klettverschluss: ein Hakenband auf einem Teil und ein Flauschband auf einem
@@ -315,6 +361,7 @@ impl Trims {
             && self.zippers.is_empty()
             && self.tacks.is_empty()
             && self.hook_loops.is_empty()
+            && self.pipings.is_empty()
     }
     pub fn ids(&self) -> impl Iterator<Item = &str> {
         self.topstitches
@@ -325,6 +372,7 @@ impl Trims {
             .chain(self.zippers.iter().map(|x| x.id.as_str()))
             .chain(self.tacks.iter().map(|x| x.id.as_str()))
             .chain(self.hook_loops.iter().map(|x| x.id.as_str()))
+            .chain(self.pipings.iter().map(|x| x.id.as_str()))
     }
     pub fn contains(&self, id: &str) -> bool {
         self.ids().any(|x| x == id)
@@ -343,6 +391,7 @@ impl Trims {
             .retain(|t| t.a_piece != piece_id && t.b_piece != piece_id);
         self.hook_loops
             .retain(|h| h.hook_piece != piece_id && h.loop_piece != piece_id);
+        self.pipings.retain(|x| x.side.piece_id != piece_id);
         self.unlink_missing();
     }
     /// Entfernt ein Teil des Zubehörs nach Kennung.
@@ -354,6 +403,7 @@ impl Trims {
         self.zippers.retain(|z| z.id != id);
         self.tacks.retain(|t| t.id != id);
         self.hook_loops.retain(|h| h.id != id);
+        self.pipings.retain(|x| x.id != id);
         self.unlink_missing();
         self.ids().count() != before
     }

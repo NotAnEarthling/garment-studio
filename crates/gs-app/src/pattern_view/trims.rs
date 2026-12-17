@@ -7,7 +7,7 @@ use egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2};
 use gs_model::geometry::{P2, edge_table_default, outline_polygon, point_in_polygon};
 use gs_model::trims::{Rgb, side_polyline, stitches, topstitch_rows};
 use gs_model::{
-    Button, Buttonhole, Command, HookLoop, Project, SeamDirection, SeamSide, Steam, Tack,
+    Button, Buttonhole, Command, HookLoop, Piping, Project, SeamDirection, SeamSide, Steam, Tack,
     Topstitch, Trim, Zipper,
 };
 
@@ -48,6 +48,9 @@ pub fn trim_label(project: &Project, id: &str) -> String {
         } else {
             format!("Heftstich {} – {}", piece(&x.a_piece), piece(&x.b_piece))
         };
+    }
+    if let Some(x) = t.pipings.iter().find(|x| x.id == id) {
+        return format!("Paspel {} Kante {}", piece(&x.side.piece_id), x.side.edge);
     }
     if let Some(x) = t.hook_loops.iter().find(|x| x.id == id) {
         return if x.hook_piece == x.loop_piece {
@@ -99,6 +102,12 @@ pub fn trim_piece(project: &Project, id: &str) -> Option<String> {
                 .iter()
                 .find(|x| x.id == id)
                 .map(|x| x.a_piece.clone())
+        })
+        .or_else(|| {
+            t.pipings
+                .iter()
+                .find(|x| x.id == id)
+                .map(|x| x.side.piece_id.clone())
         })
         .or_else(|| {
             t.hook_loops
@@ -187,7 +196,7 @@ impl PatternView {
         let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
         let shift = ui.input(|i| i.modifiers.shift);
         // Abschnitt entlang einer Kante ziehen (Steppnaht, Reißverschluss)
-        if matches!(app.tool, Tool::Topstitch | Tool::Zipper) {
+        if matches!(app.tool, Tool::Topstitch | Tool::Zipper | Tool::Piping) {
             if resp.drag_started_by(egui::PointerButton::Primary)
                 && let Some(p) = resp.interact_pointer_pos()
             {
@@ -228,6 +237,18 @@ impl PatternView {
             if let Some(side) = picked {
                 if app.tool == Tool::Topstitch {
                     self.add_topstitch(app, project, side, shift);
+                } else if app.tool == Tool::Piping {
+                    let id = project.fresh_id("paspel");
+                    let mut x = Piping::new(&id, side);
+                    if let Some(last) = project.trims.pipings.last() {
+                        x.diameter = last.diameter;
+                        x.color = last.color;
+                        x.caps = last.caps;
+                    }
+                    if app.run(Command::SetTrim(Trim::Piping(x))) {
+                        app.selected_trim = Some(id);
+                        app.status = "Paspel angelegt; Durchmesser und Farbe rechts.".into();
+                    }
                 } else {
                     self.zipper_side(app, project, side);
                 }
@@ -567,6 +588,18 @@ impl PatternView {
             painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.6, col), 4.0, 3.0));
             painter.circle_filled(a, 3.0, col);
             painter.circle_filled(b, 3.0, col);
+        }
+        // Paspeln: kräftige Linie knapp außerhalb der Kante
+        for x in &t.pipings {
+            let Some(pc) = project.piece(&x.side.piece_id) else {
+                continue;
+            };
+            let selected = sel == Some(x.id.as_str());
+            let col = if selected { SELECT } else { ink(x.color) };
+            let poly = side_polyline(pc, &x.side, 2.0);
+            let pts: Vec<Pos2> = poly.iter().filter_map(|p| at(&pc.id, *p)).collect();
+            let w = (x.diameter as f32 * self.scale).max(2.5);
+            painter.add(Shape::line(pts, Stroke::new(w, col)));
         }
         // Klettbänder: Haken dunkel, Flausch heller, Breite maßstäblich
         for h in &t.hook_loops {

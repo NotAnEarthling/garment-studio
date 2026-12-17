@@ -296,3 +296,50 @@ fn schneiden_und_naehen_verbindet_die_schnittkanten_punktgenau() {
         assert_eq!(on.len(), 3, "{id}: {on:?}");
     }
 }
+
+#[test]
+fn paspel_liegt_als_rundschnur_an_der_kante() {
+    use gs_model::{Piping, SeamSide};
+    let mut p = gs_model::presets::empty_project();
+    p.pieces = vec![gs_model::presets::rectangle_piece(
+        "a", "A", 100.0, 80.0, 0.0, 0.0,
+    )];
+    p.trims
+        .pipings
+        .push(Piping::new("p", SeamSide::whole("a", 0)));
+    let mesh = build_garment_mesh(&p);
+    // flach ausgelegt: Raum-x/y = 2D-x/y in m
+    let x: Vec<[f32; 4]> = mesh
+        .rest2d
+        .iter()
+        .map(|q| [q[0] as f32 / 1000.0, q[1] as f32 / 1000.0, 0.0, 1.0])
+        .collect();
+    let tm = gs_mesh::trims::build_trim_mesh(&p, &mesh);
+    assert!(!tm.indices.is_empty());
+    let (pos, _) = tm.evaluate(&x);
+    let mm = |i: usize, k: usize| pos[i][k] * 1000.0;
+    let (mut xmin, mut xmax, mut ymin, mut ymax, mut zmin, mut zmax) =
+        (f32::MAX, f32::MIN, f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for i in 0..pos.len() {
+        xmin = xmin.min(mm(i, 0));
+        xmax = xmax.max(mm(i, 0));
+        ymin = ymin.min(mm(i, 1));
+        ymax = ymax.max(mm(i, 1));
+        zmin = zmin.min(mm(i, 2));
+        zmax = zmax.max(mm(i, 2));
+    }
+    println!("Paspel: x {xmin:.2}..{xmax:.2}, y {ymin:.2}..{ymax:.2}, z {zmin:.2}..{zmax:.2} mm");
+    // Kante y = 0, außen ist −y; Ø 3 mm (zehneckig), Mitte 1,05 mm außerhalb
+    assert!(
+        (ymin + 2.55).abs() < 0.1 && (ymax - 0.45).abs() < 0.1,
+        "{ymin} {ymax}"
+    );
+    assert!(
+        (zmax - 1.5).abs() < 0.1 && (zmin + 1.5).abs() < 0.1,
+        "{zmin} {zmax}"
+    );
+    assert!(
+        (xmin + 50.75).abs() < 0.1 && (xmax - 50.75).abs() < 0.1,
+        "{xmin} {xmax}"
+    );
+}

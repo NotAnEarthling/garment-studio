@@ -65,6 +65,13 @@ fn sim_trims(project: &Project) -> gs_model::Trims {
         h.length = 0.0;
         h.angle = 0.0;
     }
+    for x in &mut t.pipings {
+        x.color = [0; 3];
+        x.caps = false;
+    }
+    for h in &mut t.hook_loops {
+        h.color = [0; 3];
+    }
     for z in &mut t.zippers {
         z.teeth_color = [0; 3];
         z.tape_color = [0; 3];

@@ -905,7 +905,8 @@ impl PatternView {
             | Tool::Trace
             | Tool::Steam
             | Tool::Tack
-            | Tool::HookLoop => {
+            | Tool::HookLoop
+            | Tool::Piping => {
                 self.trims_input(ui, rect, resp, app, project, offsets);
             }
         }

@@ -101,6 +101,17 @@ impl GarmentApp {
             if go && e != *x {
                 self.run(Command::SetTrim(Trim::Tack(e)));
             }
+        } else if let Some(x) = t.pipings.iter().find(|x| x.id == id) {
+            ui.label(egui::RichText::new("Paspel").strong());
+            let mut e = x.clone();
+            let mut go = false;
+            go |= slider(ui, &mut e.diameter, 1.0..=15.0, "Durchmesser", " mm");
+            go |= ui.checkbox(&mut e.caps, "Enden abgeschlossen").changed();
+            go |= color(ui, &mut e.color, "Farbe");
+            ui.weak(format!("Gewicht {:.1} g/m", e.grams_per_m()));
+            if go && e != *x {
+                self.run(Command::SetTrim(Trim::Piping(e)));
+            }
         } else if let Some(x) = t.hook_loops.iter().find(|x| x.id == id) {
             ui.label(egui::RichText::new("Klettverschluss").strong());
             let mut e = x.clone();

@@ -336,6 +336,23 @@ fn add_trim_mass(project: &Project, mesh: &GarmentMesh, mass: &mut [f64]) {
             mass[v] += b.weight / 1000.0 / under.len() as f64;
         }
     }
+    // Paspeln: Gewicht je Meter entlang der Kante
+    for x in &project.trims.pipings {
+        let Some(pc) = project.piece(&x.side.piece_id) else {
+            continue;
+        };
+        let poly = gs_model::trims::side_polyline(pc, &x.side, pc.resolution.max(2.0));
+        let len: f64 = poly
+            .windows(2)
+            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .sum();
+        let kg = x.grams_per_m() / 1000.0 * len / 1000.0 / poly.len() as f64;
+        for p in &poly {
+            if let Some(v) = mesh.nearest_vertex(&x.side.piece_id, *p) {
+                mass[v as usize] += kg;
+            }
+        }
+    }
     // Klettbänder: Flächengewicht mal Bandfläche, auf die Stellen des Bandes verteilt
     for h in &project.trims.hook_loops {
         let samples = hook_loop_samples(h, 10.0);

@@ -11,7 +11,7 @@
 use crate::GarmentMesh;
 use gs_model::geometry::P2;
 use gs_model::trims::{ButtonStyle, Rgb, inward, side_polyline, stitches, topstitch_rows};
-use gs_model::{Button, Buttonhole, Piece, Project, Zipper};
+use gs_model::{Button, Buttonhole, HookLoop, Piece, Piping, Project, Zipper};
 
 /// Stelle im Stoffnetz: Dreieck, baryzentrische Gewichte und deren Ableitung
 /// nach 2D-x und 2D-y (je mm). Σ gx·X ist die Richtung von 2D-x im Raum.
@@ -285,6 +285,15 @@ impl Builder<'_> {
             self.vertex(p(-1.0, 1.0, z1), up),
         ];
         self.quad(q[0], q[1], q[2], q[3]);
+        // unten (sichtbar, wenn der Block auf der Innenseite sitzt)
+        let down = [0.0, 0.0, -1.0];
+        let u = [
+            self.vertex(p(-1.0, -1.0, z0), down),
+            self.vertex(p(1.0, -1.0, z0), down),
+            self.vertex(p(1.0, 1.0, z0), down),
+            self.vertex(p(-1.0, 1.0, z0), down),
+        ];
+        self.quad(u[0], u[3], u[2], u[1]);
         // vier Seiten
         for (s0, t0, s1, t1, n) in [
             (-1.0, -1.0, 1.0, -1.0, [-side[0], -side[1], 0.0]),
@@ -573,6 +582,122 @@ fn side_frame(poly: &[P2], reversed: bool, t: f64) -> (P2, P2, P2) {
     (poly[0], [1.0, 0.0], [0.0, -1.0])
 }
 
+/// Paspel: runde Kordel, die zu gut einem Drittel ihres Durchmessers über die
+/// Kante hinausschaut, als Rohrstücke je ~3 mm, jedes am Stoff darunter verankert.
+fn add_piping(out: &mut TrimMesh, project: &Project, x: &Piping, locs: &Locators) {
+    let (Some(pc), Some(l)) = (project.piece(&x.side.piece_id), locs.get(&x.side.piece_id)) else {
+        return;
+    };
+    let poly = side_polyline(pc, &x.side, 1.0);
+    if poly.len() < 2 {
+        return;
+    }
+    let rev = x.side.from > x.side.to;
+    let len: f64 = poly
+        .windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .sum();
+    let r = x.diameter.clamp(1.0, 15.0) / 2.0;
+    let n = ((len / 3.0).ceil() as usize).max(1);
+    const SIDES: usize = 10;
+    let color = rgba(x.color);
+    for k in 0..n {
+        let (t0, t1) = (k as f64 / n as f64, (k + 1) as f64 / n as f64);
+        let (p0, _, o0) = side_frame(&poly, rev, t0);
+        let (p1, _, o1) = side_frame(&poly, rev, t1);
+        let m = [(p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0];
+        let mut bld = Builder {
+            out,
+            anchor: l.locate(m),
+            color,
+            metal: false,
+        };
+        // Mittelpunkte der Ringe: um 0,7 r nach außen versetzt
+        let ring = |bld: &mut Builder, p: P2, o: P2| -> Vec<u32> {
+            let c = [p[0] - m[0] + o[0] * 0.7 * r, p[1] - m[1] + o[1] * 0.7 * r];
+            (0..SIDES)
+                .map(|j| {
+                    let th = std::f64::consts::TAU * j as f64 / SIDES as f64;
+                    let (s, co) = th.sin_cos();
+                    let nrm = [o[0] * co, o[1] * co, s];
+                    bld.vertex([c[0] + nrm[0] * r, c[1] + nrm[1] * r, nrm[2] * r], nrm)
+                })
+                .collect()
+        };
+        let a = ring(&mut bld, p0, o0);
+        let b = ring(&mut bld, p1, o1);
+        for j in 0..SIDES {
+            let jn = (j + 1) % SIDES;
+            bld.quad(a[j], a[jn], b[jn], b[j]);
+        }
+        // Abschluss: Enden mit einer Kappe schließen
+        let ends: Vec<(&Vec<u32>, P2, P2, bool)> =
+            [(k == 0, &a, p0, o0, true), (k == n - 1, &b, p1, o1, false)]
+                .into_iter()
+                .filter(|e| e.0 && x.caps)
+                .map(|e| (e.1, e.2, e.3, e.4))
+                .collect();
+        for (ringv, p, o, start) in ends {
+            let d = [p1[0] - p0[0], p1[1] - p0[1]];
+            let dl = d[0].hypot(d[1]).max(1e-9);
+            let dir = if start {
+                [-d[0] / dl, -d[1] / dl]
+            } else {
+                [d[0] / dl, d[1] / dl]
+            };
+            let c = [p[0] - m[0] + o[0] * 0.7 * r, p[1] - m[1] + o[1] * 0.7 * r];
+            let tip = bld.vertex(
+                [c[0] + dir[0] * r * 0.5, c[1] + dir[1] * r * 0.5, 0.0],
+                [dir[0], dir[1], 0.0],
+            );
+            for j in 0..SIDES {
+                let jn = (j + 1) % SIDES;
+                if start {
+                    bld.tri(ringv[jn], ringv[j], tip);
+                } else {
+                    bld.tri(ringv[j], ringv[jn], tip);
+                }
+            }
+        }
+    }
+}
+
+/// Klettbänder als flache Streifen auf dem Stoff (Haken dunkel innen, Flausch
+/// heller außen).
+fn add_hook_loop(out: &mut TrimMesh, h: &HookLoop, locs: &Locators) {
+    let w = h.width.clamp(10.0, 100.0);
+    for (k, (pid, a, b)) in h.strips().into_iter().enumerate() {
+        let Some(l) = locs.get(pid) else { continue };
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let len = d[0].hypot(d[1]);
+        if len < 1.0 {
+            continue;
+        }
+        let dir = [d[0] / len, d[1] / len];
+        let color = if k == 0 { h.color } else { shade(h.color, 1.6) };
+        // in Stücken von ~10 mm, damit das Band der Stoffkrümmung folgt
+        let n = ((len / 10.0).ceil() as usize).max(1);
+        for s in 0..n {
+            let c = [
+                a[0] + d[0] * (s as f64 + 0.5) / n as f64,
+                a[1] + d[1] * (s as f64 + 0.5) / n as f64,
+            ];
+            let mut bld = Builder {
+                out,
+                anchor: l.locate(c),
+                color: rgba(color),
+                metal: false,
+            };
+            // Haken auf der Innenseite des oberen Teils, Flausch außen auf dem unteren
+            if k == 0 {
+                bld.block([0.0, 0.0], dir, len / n as f64, w, -LIFT - 1.2, -LIFT);
+            } else {
+                bld.block([0.0, 0.0], dir, len / n as f64, w, LIFT, LIFT + 1.2);
+            }
+        }
+    }
+}
+
 fn add_zipper(out: &mut TrimMesh, project: &Project, z: &Zipper, locs: &Locators) {
     let sides: Vec<(&Piece, &Locator, Vec<P2>, bool)> = z
         .sides()
@@ -699,6 +824,12 @@ pub fn build_trim_mesh(project: &Project, mesh: &GarmentMesh) -> TrimMesh {
     }
     for z in &project.trims.zippers {
         add_zipper(&mut out, project, z, &locs);
+    }
+    for x in &project.trims.pipings {
+        add_piping(&mut out, project, x, &locs);
+    }
+    for h in &project.trims.hook_loops {
+        add_hook_loop(&mut out, h, &locs);
     }
     out
 }
