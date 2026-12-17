@@ -101,6 +101,17 @@ impl GarmentApp {
             if go && e != *x {
                 self.run(Command::SetTrim(Trim::Tack(e)));
             }
+        } else if let Some(x) = t.hook_loops.iter().find(|x| x.id == id) {
+            ui.label(egui::RichText::new("Klettverschluss").strong());
+            let mut e = x.clone();
+            let mut go = false;
+            go |= slider(ui, &mut e.width, 10.0..=100.0, "Bandbreite", " mm");
+            go |= ui.checkbox(&mut e.fastened, "geschlossen").changed();
+            go |= color(ui, &mut e.color, "Bandfarbe");
+            ui.weak("Das Hakenband ist dunkel, das Flauschband hell gezeichnet.");
+            if go && e != *x {
+                self.run(Command::SetTrim(Trim::HookLoop(e)));
+            }
         } else if let Some(x) = t.buttons.iter().find(|x| x.id == id) {
             ui.label(egui::RichText::new("Knopf").strong());
             let mut e = x.clone();

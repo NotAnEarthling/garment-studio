@@ -100,6 +100,8 @@ pub struct PatternView {
     zipper_a: Option<SeamSide>,
     /// Heftstich im Aufbau: erste Stelle
     tack_a: Option<(String, P2)>,
+    /// Gesetzte Punkte des Klettverschlusses (Haken Anfang/Ende, Flausch Anfang)
+    hook_loop_pts: Vec<(String, P2)>,
 }
 
 /// Legt ein neues Teil aus einer Kontur in Blattkoordinaten an. Der Ursprung des
@@ -206,6 +208,7 @@ impl PatternView {
         self.inner_points.clear();
         self.zipper_a = None;
         self.tack_a = None;
+        self.hook_loop_pts.clear();
     }
 
     /// Anteil auf Kante `edge` von Teil `id`, der dem Zeiger am nächsten liegt.
@@ -901,7 +904,8 @@ impl PatternView {
             | Tool::Zipper
             | Tool::Trace
             | Tool::Steam
-            | Tool::Tack => {
+            | Tool::Tack
+            | Tool::HookLoop => {
                 self.trims_input(ui, rect, resp, app, project, offsets);
             }
         }
@@ -910,6 +914,9 @@ impl PatternView {
         }
         if app.tool != Tool::Tack {
             self.tack_a = None;
+        }
+        if app.tool != Tool::HookLoop {
+            self.hook_loop_pts.clear();
         }
         if app.tool != Tool::Draw {
             self.draw_points.clear();

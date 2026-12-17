@@ -5,7 +5,7 @@ use crate::geometry::{
     P2, bounds, dist_to_polygon, edge_control_points, edge_length, edge_table_default, is_straight,
     outline_polygon, param_at_fraction, point_at_fraction, point_in_polygon, split_bezier,
 };
-use crate::trims::{Button, Buttonhole, Tack, Topstitch, Zipper};
+use crate::trims::{Button, Buttonhole, HookLoop, Tack, Topstitch, Zipper};
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,7 @@ pub enum Trim {
     Buttonhole(Buttonhole),
     Zipper(Zipper),
     Tack(Tack),
+    HookLoop(HookLoop),
 }
 
 impl Trim {
@@ -31,6 +32,7 @@ impl Trim {
             Trim::Buttonhole(x) => &x.id,
             Trim::Zipper(x) => &x.id,
             Trim::Tack(x) => &x.id,
+            Trim::HookLoop(x) => &x.id,
         }
     }
 }
@@ -474,6 +476,7 @@ fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
         Trim::Buttonhole(_) => t.buttonholes.iter().any(|x| x.id == id),
         Trim::Zipper(_) => t.zippers.iter().any(|x| x.id == id),
         Trim::Tack(_) => t.tacks.iter().any(|x| x.id == id),
+        Trim::HookLoop(_) => t.hook_loops.iter().any(|x| x.id == id),
     };
     if exists && !kind_matches {
         return Err(format!("Kennung {id} gehört zu anderem Zubehör"));
@@ -570,6 +573,31 @@ fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
                 ..x.clone()
             };
             upsert(&mut t.zippers, x, |e| e.id == id);
+        }
+        Trim::HookLoop(x) => {
+            for (pid, a, b) in x.strips() {
+                let pc = p
+                    .piece(pid)
+                    .ok_or_else(|| format!("Teil {pid} gibt es nicht"))?;
+                if !inside_piece(pc, a) || !inside_piece(pc, b) {
+                    return Err("Klettband muss ganz im Teil liegen".into());
+                }
+                if (a[0] - b[0]).hypot(a[1] - b[1]) < 5.0 {
+                    return Err("Klettband muss mindestens 5 mm lang sein".into());
+                }
+            }
+            if x.hook_piece == x.loop_piece {
+                let mid = |a: Vec2, b: Vec2| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                let (m1, m2) = (mid(x.hook_start, x.hook_end), mid(x.loop_start, x.loop_end));
+                if (m1[0] - m2[0]).hypot(m1[1] - m2[1]) < 1.0 {
+                    return Err("Haken- und Flauschband liegen aufeinander".into());
+                }
+            }
+            let x = HookLoop {
+                width: pos(x.width, 10.0, 100.0),
+                ..x.clone()
+            };
+            upsert(&mut t.hook_loops, x, |e| e.id == id);
         }
     }
     Ok(next)

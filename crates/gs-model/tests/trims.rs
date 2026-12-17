@@ -157,3 +157,39 @@ fn knoepfe_wandern_beim_gradieren_mit() {
     // die Knopfleiste wird länger (Saum wandert nach unten): der Knopf wandert mit
     assert!(b.at[1] < a.at[1], "{:?} {:?}", a.at, b.at);
 }
+
+#[test]
+fn klett_wird_geprueft_und_gespeichert() {
+    let mut p = presets::empty_project();
+    p.pieces = vec![
+        presets::rectangle_piece("a", "A", 100.0, 150.0, 0.0, 0.0),
+        presets::rectangle_piece("b", "B", 100.0, 150.0, 0.0, 0.0),
+    ];
+    let h = HookLoop::new(
+        "k",
+        "a",
+        [[-40.0, 15.0], [40.0, 15.0]],
+        "b",
+        [[-40.0, 135.0], [40.0, 135.0]],
+    );
+    let next = Command::SetTrim(Trim::HookLoop(h.clone()))
+        .apply(&p)
+        .unwrap();
+    assert_eq!(next.trims.hook_loops, vec![h.clone()]);
+    let back = parse_project(&serialize_project(&next)).unwrap();
+    assert_eq!(back.trims, next.trims);
+    // Band außerhalb des Teils oder zu kurz
+    let out = HookLoop {
+        hook_end: [80.0, 15.0],
+        ..h.clone()
+    };
+    assert!(Command::SetTrim(Trim::HookLoop(out)).apply(&p).is_err());
+    let short = HookLoop {
+        hook_end: [-38.0, 15.0],
+        ..h.clone()
+    };
+    assert!(Command::SetTrim(Trim::HookLoop(short)).apply(&p).is_err());
+    // Teil weg: Klett weg
+    let gone = Command::RemovePiece("b".into()).apply(&next).unwrap();
+    assert!(gone.trims.hook_loops.is_empty());
+}

@@ -39,10 +39,11 @@ pub enum Tool {
     Trace,
     Steam,
     Tack,
+    HookLoop,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 19] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 20] = [
         (Tool::Select, "Auswählen", "V"),
         (Tool::Draw, "Polygon", "P"),
         (Tool::Rect, "Rechteck", "R"),
@@ -62,6 +63,7 @@ impl Tool {
         (Tool::Trace, "Nachzeichnen", "X"),
         (Tool::Steam, "Dampf", "U"),
         (Tool::Tack, "Heften", "J"),
+        (Tool::HookLoop, "Klett", "Q"),
     ];
 
     /// Kurzhilfe für die Statuszeile beim Wechsel auf das Werkzeug.
@@ -99,6 +101,9 @@ impl Tool {
                 "In ein Teil klicken: der Stoff dort schrumpft (Wert unter Verarbeitung einstellbar)."
             }
             Tool::Tack => "Erste Stelle anklicken, dann die zweite (auch auf einem anderen Teil).",
+            Tool::HookLoop => {
+                "Hakenband: Anfang und Ende anklicken, dann Flauschband in derselben Richtung."
+            }
             Tool::Trace => {
                 "In eine Fläche klicken, die Innenlinien oder eine Innenform begrenzen: sie wird \
                  ein neues Teil."

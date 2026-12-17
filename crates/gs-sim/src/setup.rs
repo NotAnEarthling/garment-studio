@@ -12,6 +12,8 @@ const TACK_COMPLIANCE: f64 = 1e-3;
 const FILL_MATCH_M: f32 = 0.06;
 /// Nachgiebigkeit der Füllung (m/N): Daunen geben unter Last nach, ohne zu kollabieren.
 const FILL_COMPLIANCE: f32 = 2e-3;
+/// Klettverschluss hält fest, gibt aber unter Last etwas nach (m/N)
+const HOOK_LOOP_COMPLIANCE: f32 = 1e-5;
 /// Nachgiebigkeit, mit der die Füllung zu weit aufgegangene Lagen zurückholt
 const FILL_PULL_COMPLIANCE: f32 = 2e-2;
 
@@ -334,6 +336,25 @@ fn add_trim_mass(project: &Project, mesh: &GarmentMesh, mass: &mut [f64]) {
             mass[v] += b.weight / 1000.0 / under.len() as f64;
         }
     }
+    // Klettbänder: Flächengewicht mal Bandfläche, auf die Stellen des Bandes verteilt
+    for h in &project.trims.hook_loops {
+        let samples = hook_loop_samples(h, 10.0);
+        let w = if h.width.is_finite() {
+            h.width.clamp(10.0, 100.0)
+        } else {
+            25.0
+        };
+        for (k, (pid, a, b)) in h.strips().into_iter().enumerate() {
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let kg = gs_model::HookLoop::TAPE_AREAL_KG_M2 * len * w / 1e6 / samples.len() as f64;
+            for s in &samples {
+                let p = if k == 0 { s.0 } else { s.1 };
+                if let Some(v) = mesh.nearest_vertex(pid, p) {
+                    mass[v as usize] += kg;
+                }
+            }
+        }
+    }
     for z in &project.trims.zippers {
         for side in z.sides() {
             let Some(pc) = project.piece(&side.piece_id) else {
@@ -352,6 +373,41 @@ fn add_trim_mass(project: &Project, mesh: &GarmentMesh, mass: &mut [f64]) {
             }
         }
     }
+}
+
+/// Stellen auf Haken- und Flauschband, die aufeinandergehören: drei Reihen über
+/// die Bandbreite, längs etwa alle `step` mm; je Paar (Haken, Flausch) im Teil.
+pub fn hook_loop_samples(h: &gs_model::HookLoop, step: f64) -> Vec<([f64; 2], [f64; 2])> {
+    let frame = |a: [f64; 2], b: [f64; 2]| {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let l = d[0].hypot(d[1]).max(1e-9);
+        (l, [-d[1] / l, d[0] / l])
+    };
+    let (lh, nh) = frame(h.hook_start, h.hook_end);
+    let (ll, nl) = frame(h.loop_start, h.loop_end);
+    let n = ((lh.max(ll) / step.max(1.0)).ceil() as usize).clamp(1, 2000);
+    let w = if h.width.is_finite() {
+        h.width.clamp(10.0, 100.0)
+    } else {
+        25.0
+    };
+    let lerp = |a: [f64; 2], b: [f64; 2], t: f64, nrm: [f64; 2], o: f64| {
+        [
+            a[0] + (b[0] - a[0]) * t + nrm[0] * o,
+            a[1] + (b[1] - a[1]) * t + nrm[1] * o,
+        ]
+    };
+    let mut out = Vec::with_capacity((n + 1) * 3);
+    for k in 0..=n {
+        let t = k as f64 / n as f64;
+        for o in [-w / 3.0, 0.0, w / 3.0] {
+            out.push((
+                lerp(h.hook_start, h.hook_end, t, nh, o),
+                lerp(h.loop_start, h.loop_end, t, nl, o),
+            ));
+        }
+    }
+    out
 }
 
 /// Faltlinien halten ihren Winkel deutlich steifer als normaler Stoff
@@ -591,6 +647,57 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             kind: ConstraintKind::Seam,
             min: (t.length.clamp(0.0, 500.0) / 1000.0) as f32,
         });
+    }
+
+    // Klettverschluss (geschlossen): jeder Netzpunkt unter dem Hakenband wird an
+    // die entsprechende Stelle des Flauschbands gezogen. Die Netze beider Bänder
+    // passen nicht Punkt auf Punkt; der Versatz in der Fläche bleibt als
+    // Mindestabstand stehen, sonst zögen sich die Paare gegenseitig schief.
+    for h in project.trims.hook_loops.iter().filter(|h| h.fastened) {
+        let (Some(ih), Some(_)) = (mesh.piece(&h.hook_piece), mesh.piece(&h.loop_piece)) else {
+            continue;
+        };
+        let w = if h.width.is_finite() {
+            h.width.clamp(10.0, 100.0)
+        } else {
+            25.0
+        };
+        let frame = |a: [f64; 2], b: [f64; 2]| {
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let l = d[0].hypot(d[1]).max(1e-9);
+            (l, [d[0] / l, d[1] / l], [-d[1] / l, d[0] / l])
+        };
+        let (lh, th, nh) = frame(h.hook_start, h.hook_end);
+        let (ll, tl, nl) = frame(h.loop_start, h.loop_end);
+        for v in ih.vertex_start..ih.vertex_start + ih.vertex_count {
+            let p = [r[v][0] - h.hook_start[0], r[v][1] - h.hook_start[1]];
+            let along = p[0] * th[0] + p[1] * th[1];
+            let across = p[0] * nh[0] + p[1] * nh[1];
+            if !(-1.0..=lh + 1.0).contains(&along) || across.abs() > w / 2.0 {
+                continue;
+            }
+            let s = along.clamp(0.0, lh) / lh * ll;
+            let q = [
+                h.loop_start[0] + tl[0] * s + nl[0] * across,
+                h.loop_start[1] + tl[1] * s + nl[1] * across,
+            ];
+            let Some(wv) = mesh.nearest_vertex(&h.loop_piece, q) else {
+                continue;
+            };
+            let wu = wv as usize;
+            if wu == v {
+                continue;
+            }
+            let off = (r[wu][0] - q[0]).hypot(r[wu][1] - q[1]) / 1000.0;
+            list.push(Raw {
+                i: v as u32,
+                j: wv,
+                rest: initial[v].distance(initial[wu]),
+                compliance: HOOK_LOOP_COMPLIANCE,
+                kind: ConstraintKind::Seam,
+                min: (contact[v][0].max(contact[wu][0]) * 1.2).max(off as f32),
+            });
+        }
     }
 
     // Füllung: die beiden Lagen einer Kammer auseinanderdrücken (Kissenprofil) und

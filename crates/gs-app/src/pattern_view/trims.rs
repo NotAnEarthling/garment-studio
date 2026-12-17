@@ -7,8 +7,8 @@ use egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2};
 use gs_model::geometry::{P2, edge_table_default, outline_polygon, point_in_polygon};
 use gs_model::trims::{Rgb, side_polyline, stitches, topstitch_rows};
 use gs_model::{
-    Button, Buttonhole, Command, Project, SeamDirection, SeamSide, Steam, Tack, Topstitch, Trim,
-    Zipper,
+    Button, Buttonhole, Command, HookLoop, Project, SeamDirection, SeamSide, Steam, Tack,
+    Topstitch, Trim, Zipper,
 };
 
 const SELECT: Color32 = Color32::from_rgb(255, 120, 0);
@@ -47,6 +47,13 @@ pub fn trim_label(project: &Project, id: &str) -> String {
             format!("Heftstich auf {}", piece(&x.a_piece))
         } else {
             format!("Heftstich {} – {}", piece(&x.a_piece), piece(&x.b_piece))
+        };
+    }
+    if let Some(x) = t.hook_loops.iter().find(|x| x.id == id) {
+        return if x.hook_piece == x.loop_piece {
+            format!("Klett auf {}", piece(&x.hook_piece))
+        } else {
+            format!("Klett {} – {}", piece(&x.hook_piece), piece(&x.loop_piece))
         };
     }
     if let Some(x) = t.buttonholes.iter().find(|x| x.id == id) {
@@ -92,6 +99,12 @@ pub fn trim_piece(project: &Project, id: &str) -> Option<String> {
                 .iter()
                 .find(|x| x.id == id)
                 .map(|x| x.a_piece.clone())
+        })
+        .or_else(|| {
+            t.hook_loops
+                .iter()
+                .find(|x| x.id == id)
+                .map(|x| x.hook_piece.clone())
         })
 }
 
@@ -341,6 +354,45 @@ impl PatternView {
                     }
                 }
             },
+            Tool::HookLoop => {
+                if let Some((first, _)) = self.hook_loop_pts.last()
+                    && self.hook_loop_pts.len() % 2 == 1
+                    && first != &piece_id
+                {
+                    app.status = "Das Bandende muss auf demselben Teil liegen.".into();
+                    return;
+                }
+                self.hook_loop_pts.push((piece_id, at));
+                let pts = &self.hook_loop_pts;
+                if pts.len() < 4 {
+                    app.status = match pts.len() {
+                        1 => "Hakenband: jetzt das Ende anklicken.",
+                        2 => "Flauschband: Anfang anklicken (gleiche Richtung wie das Hakenband).",
+                        _ => "Flauschband: jetzt das Ende anklicken.",
+                    }
+                    .into();
+                    return;
+                }
+                let pts = std::mem::take(&mut self.hook_loop_pts);
+                let id = project.fresh_id("klett");
+                let mut h = HookLoop::new(
+                    &id,
+                    &pts[0].0,
+                    [pts[0].1, pts[1].1],
+                    &pts[2].0,
+                    [pts[2].1, pts[3].1],
+                );
+                if let Some(last) = project.trims.hook_loops.last() {
+                    h.width = last.width;
+                    h.color = last.color;
+                }
+                if app.run(Command::SetTrim(Trim::HookLoop(h))) {
+                    app.selected_trim = Some(id);
+                    app.status =
+                        "Klettverschluss gesetzt; beim Nähen werden die Bänder aufeinandergelegt."
+                            .into();
+                }
+            }
             Tool::Trace => {
                 let new_id = project.fresh_id("teil");
                 if app.run(Command::TraceArea {
@@ -515,6 +567,36 @@ impl PatternView {
             painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.6, col), 4.0, 3.0));
             painter.circle_filled(a, 3.0, col);
             painter.circle_filled(b, 3.0, col);
+        }
+        // Klettbänder: Haken dunkel, Flausch heller, Breite maßstäblich
+        for h in &t.hook_loops {
+            let selected = sel == Some(h.id.as_str());
+            for (k, (pid, a, b)) in h.strips().into_iter().enumerate() {
+                let (Some(a), Some(b)) = (at(pid, a), at(pid, b)) else {
+                    continue;
+                };
+                let base = ink(h.color);
+                let col = if selected {
+                    SELECT
+                } else if k == 0 {
+                    base
+                } else {
+                    base.gamma_multiply(0.55)
+                };
+                let w = (h.width as f32 * self.scale).max(2.0);
+                painter.line_segment([a, b], Stroke::new(w, col.gamma_multiply(0.8)));
+                // Pfeil zeigt die Richtung (Anfang auf Anfang)
+                let d = (b - a).normalized();
+                let tip = a + (b - a) * 0.5;
+                let n = egui::vec2(-d.y, d.x) * 4.0;
+                painter.line_segment([tip - d * 6.0 + n, tip], Stroke::new(1.4, Color32::WHITE));
+                painter.line_segment([tip - d * 6.0 - n, tip], Stroke::new(1.4, Color32::WHITE));
+            }
+        }
+        for (pid, p) in &self.hook_loop_pts {
+            if let Some(a) = at(pid, *p) {
+                painter.circle_stroke(a, 5.0, Stroke::new(1.6, SELECT));
+            }
         }
         if let Some((pid, p)) = &self.tack_a
             && let Some(a) = at(pid, *p)

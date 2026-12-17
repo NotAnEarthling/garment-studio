@@ -287,3 +287,89 @@ fn heftstich_zieht_zwei_stellen_zusammen() {
     let loose = run(30.0);
     assert!((loose - 30.0).abs() < 3.0, "Abstand {loose:.1} mm");
 }
+
+#[test]
+fn klettverschluss_haelt_die_baender_aufeinander() {
+    // Oben festgehaltenes Teil A, Teil B hängt nur am Klett: Hakenband unten auf A,
+    // Flauschband oben auf B, 30 mm Überlappung, Lagen 3 mm auseinander
+    use gs_model::HookLoop;
+    let run = |fastened: bool| {
+        let mut project = presets::empty_project();
+        project.sim.sew_time = 0.5;
+        let mut a = rectangle_piece("a", "A", 100.0, 150.0, 0.0, 0.0);
+        a.layer = 1;
+        let b = rectangle_piece("b", "B", 100.0, 150.0, 0.0, 0.0);
+        project.pieces = vec![a, b];
+        project.trims.hook_loops.push(HookLoop {
+            fastened,
+            ..HookLoop::new(
+                "k",
+                "a",
+                [[-40.0, 15.0], [40.0, 15.0]],
+                "b",
+                [[-40.0, 135.0], [40.0, 135.0]],
+            )
+        });
+        let mesh = gs_mesh::build_garment_mesh(&project);
+        let ib = mesh.piece("b").unwrap();
+        let in_b = |v: usize| (ib.vertex_start..ib.vertex_start + ib.vertex_count).contains(&v);
+        let initial: Vec<Vec3> = mesh
+            .rest2d
+            .iter()
+            .enumerate()
+            .map(|(v, q)| {
+                let (dy, z) = if in_b(v) {
+                    (-0.120, -0.003)
+                } else {
+                    (0.0, 0.0)
+                };
+                Vec3::new(
+                    2.0 + q[0] as f32 / 1000.0,
+                    1.0 + dy + q[1] as f32 / 1000.0,
+                    z,
+                )
+            })
+            .collect();
+        let mut setup = build_sim_setup(&project, &mesh, &initial);
+        for v in 0..setup.count {
+            if !in_b(v) && mesh.rest2d[v][1] > 149.0 {
+                setup.particles[v][3] = 0.0;
+            }
+        }
+        let mut solver = CpuSolver::new(setup, drape_sdf(&drape_stand()));
+        solver.step(180, 1.0 / 60.0);
+        let x = solver.positions();
+        let p = |pid: &str, pt: [f64; 2]| {
+            let v = mesh.nearest_vertex(pid, pt).unwrap() as usize;
+            let off = (mesh.rest2d[v][0] - pt[0]).hypot(mesh.rest2d[v][1] - pt[1]) as f32;
+            (Vec3::from_slice(&x[v]), off)
+        };
+        // Abstand der Bandmitten abzüglich des Netzversatzes in der Fläche
+        let gaps: Vec<f32> = [-40.0, 0.0, 40.0]
+            .iter()
+            .map(|&s| {
+                let ((pa, oa), (pb, ob)) = (p("a", [s, 15.0]), p("b", [s, 135.0]));
+                pa.distance(pb) * 1000.0 - oa - ob
+            })
+            .collect();
+        // Länge des Flauschbands im Verhältnis zur Ruhelage der gemessenen Punkte
+        let (v1, v2) = (
+            mesh.nearest_vertex("b", [-40.0, 135.0]).unwrap() as usize,
+            mesh.nearest_vertex("b", [40.0, 135.0]).unwrap() as usize,
+        );
+        let rest = (mesh.rest2d[v1][0] - mesh.rest2d[v2][0])
+            .hypot(mesh.rest2d[v1][1] - mesh.rest2d[v2][1]) as f32;
+        let strip =
+            80.0 * Vec3::from_slice(&x[v1]).distance(Vec3::from_slice(&x[v2])) * 1000.0 / rest;
+        (gaps, strip)
+    };
+    let (closed, strip) = run(true);
+    let (open, _) = run(false);
+    println!("Klett: zu {closed:?} mm, Flauschband {strip:.1} mm, offen {open:?} mm");
+    for g in &closed {
+        assert!(*g < 3.0, "Klett hält nicht: {g:.1} mm");
+    }
+    assert!((strip - 80.0).abs() < 4.0, "Band verzogen: {strip:.1} mm");
+    // offen fällt B herunter (frei, ohne Boden)
+    assert!(open.iter().all(|g| *g > 50.0), "{open:?}");
+}

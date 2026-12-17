@@ -198,6 +198,76 @@ pub struct Trims {
     pub zippers: Vec<Zipper>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tacks: Vec<Tack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hook_loops: Vec<HookLoop>,
+}
+
+/// Klettverschluss: ein Hakenband auf einem Teil und ein Flauschband auf einem
+/// anderen (oder demselben) Teil, je als Strecke `start` → `end` im Teil (mm). Ist
+/// er geschlossen, werden die Bänder beim Nähen Stelle für Stelle aufeinander
+/// gezogen, gleiche Richtung vorausgesetzt (Anfang auf Anfang).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookLoop {
+    pub id: String,
+    pub hook_piece: String,
+    pub hook_start: Vec2,
+    pub hook_end: Vec2,
+    pub loop_piece: String,
+    pub loop_start: Vec2,
+    pub loop_end: Vec2,
+    /// Bandbreite (mm)
+    #[serde(default = "hook_loop_width")]
+    pub width: f64,
+    #[serde(default = "yes")]
+    pub fastened: bool,
+    #[serde(default = "hook_loop_color")]
+    pub color: Rgb,
+}
+
+fn hook_loop_width() -> f64 {
+    25.0
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn hook_loop_color() -> Rgb {
+    [30, 30, 33]
+}
+
+impl HookLoop {
+    /// Flächengewicht eines Bandes (kg/m²): 25-mm-Band wiegt um 9 g/m
+    pub const TAPE_AREAL_KG_M2: f64 = 0.36;
+
+    pub fn new(
+        id: &str,
+        hook_piece: &str,
+        hook: [Vec2; 2],
+        loop_piece: &str,
+        loops: [Vec2; 2],
+    ) -> Self {
+        Self {
+            id: id.into(),
+            hook_piece: hook_piece.into(),
+            hook_start: hook[0],
+            hook_end: hook[1],
+            loop_piece: loop_piece.into(),
+            loop_start: loops[0],
+            loop_end: loops[1],
+            width: hook_loop_width(),
+            fastened: true,
+            color: hook_loop_color(),
+        }
+    }
+    /// Die beiden Bänder: (Teil, Anfang, Ende), Haken zuerst
+    pub fn strips(&self) -> [(&str, Vec2, Vec2); 2] {
+        [
+            (self.hook_piece.as_str(), self.hook_start, self.hook_end),
+            (self.loop_piece.as_str(), self.loop_start, self.loop_end),
+        ]
+    }
 }
 
 /// Heftstich: zieht zwei Stoffstellen (auch auf verschiedenen Teilen) beim Nähen
@@ -244,6 +314,7 @@ impl Trims {
             && self.buttonholes.is_empty()
             && self.zippers.is_empty()
             && self.tacks.is_empty()
+            && self.hook_loops.is_empty()
     }
     pub fn ids(&self) -> impl Iterator<Item = &str> {
         self.topstitches
@@ -253,6 +324,7 @@ impl Trims {
             .chain(self.buttonholes.iter().map(|x| x.id.as_str()))
             .chain(self.zippers.iter().map(|x| x.id.as_str()))
             .chain(self.tacks.iter().map(|x| x.id.as_str()))
+            .chain(self.hook_loops.iter().map(|x| x.id.as_str()))
     }
     pub fn contains(&self, id: &str) -> bool {
         self.ids().any(|x| x == id)
@@ -269,6 +341,8 @@ impl Trims {
             .retain(|z| z.a.piece_id != piece_id && z.b.piece_id != piece_id);
         self.tacks
             .retain(|t| t.a_piece != piece_id && t.b_piece != piece_id);
+        self.hook_loops
+            .retain(|h| h.hook_piece != piece_id && h.loop_piece != piece_id);
         self.unlink_missing();
     }
     /// Entfernt ein Teil des Zubehörs nach Kennung.
@@ -279,6 +353,7 @@ impl Trims {
         self.buttonholes.retain(|b| b.id != id);
         self.zippers.retain(|z| z.id != id);
         self.tacks.retain(|t| t.id != id);
+        self.hook_loops.retain(|h| h.id != id);
         self.unlink_missing();
         self.ids().count() != before
     }
@@ -299,6 +374,16 @@ impl Trims {
             }
             if t.b_piece == piece_id {
                 t.b_at = f(t.b_at);
+            }
+        }
+        for h in &mut self.hook_loops {
+            if h.hook_piece == piece_id {
+                h.hook_start = f(h.hook_start);
+                h.hook_end = f(h.hook_end);
+            }
+            if h.loop_piece == piece_id {
+                h.loop_start = f(h.loop_start);
+                h.loop_end = f(h.loop_end);
             }
         }
         for b in self.buttons.iter_mut().filter(|b| b.piece_id == piece_id) {

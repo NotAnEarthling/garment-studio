@@ -179,7 +179,9 @@ pub fn list() -> Vec<Value> {
              \"fillPower\"} oder {\"type\": \"batting\", \"thickness\"}, \"weight\"}}: Daunen- oder \
              Vliesfüllung zwischen zwei Lagen, Gewicht in g/m²), \
              SetTrim mit {\"Tack\": {\"id\", \"aPiece\", \"aAt\", \"bPiece\", \"bAt\", \"length\", \
-             \"strength\"}} (Heftstich), \
+             \"strength\"}} (Heftstich), SetTrim mit {\"HookLoop\": {\"id\", \"hookPiece\", \
+             \"hookStart\", \"hookEnd\", \"loopPiece\", \"loopStart\", \"loopEnd\", \"width\", \
+             \"fastened\"}} (Klettverschluss, Bänder in gleicher Richtung), \
              CutPiece ({\"id\", \"lineId\", \"newId\", \"seamId\"}: Schneiden und Nähen an einer \
              Innenlinie), TraceArea ({\"id\", \"at\": [x, y], \"newId\"}: Fläche nachzeichnen). \
              Längen in mm. \
