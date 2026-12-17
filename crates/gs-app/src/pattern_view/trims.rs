@@ -278,6 +278,19 @@ impl PatternView {
                     };
                 }
             }
+            Tool::Trace => {
+                let new_id = project.fresh_id("teil");
+                if app.run(Command::TraceArea {
+                    id: piece_id,
+                    at,
+                    new_id: new_id.clone(),
+                }) {
+                    app.selected_piece = Some(new_id);
+                    app.status = "Fläche als neues Teil nachgezeichnet; es liegt eine Lage weiter \
+                                  außen."
+                        .into();
+                }
+            }
             _ => {}
         }
     }

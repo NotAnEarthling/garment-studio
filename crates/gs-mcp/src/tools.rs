@@ -170,7 +170,10 @@ pub fn list() -> Vec<Value> {
              SetShapeHole, AddPin, RemovePin, ClearPins, SetTrim, RemoveTrim, SetHandles, \
              SetSeamAllowance, SetEdgeAllowance, MirrorPiece, DuplicateMirrored, Unfold, \
              AddElastic, SetElastic, RemoveElastic, AddInterfacing, SetInterfacing, \
-             RemoveInterfacing, SetGrading, SetActiveSize, SetGrade, AutoGrade. Längen in mm. \
+             RemoveInterfacing, SetGrading, SetActiveSize, SetGrade, AutoGrade, \
+             CutPiece ({\"id\", \"lineId\", \"newId\", \"seamId\"}: Schneiden und Nähen an einer \
+             Innenlinie), TraceArea ({\"id\", \"at\": [x, y], \"newId\"}: Fläche nachzeichnen). \
+             Längen in mm. \
              Bei einem Fehler werden mit `alles_oder_nichts` (Vorgabe) alle Befehle dieses \
              Aufrufs zurückgenommen.",
             json!({

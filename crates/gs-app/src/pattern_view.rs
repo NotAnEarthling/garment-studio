@@ -892,7 +892,7 @@ impl PatternView {
             Tool::Rect | Tool::Ellipse | Tool::Curve | Tool::Dart | Tool::Measure => {
                 self.construction_input(ui, rect, resp, app, project, offsets);
             }
-            Tool::Topstitch | Tool::Button | Tool::Buttonhole | Tool::Zipper => {
+            Tool::Topstitch | Tool::Button | Tool::Buttonhole | Tool::Zipper | Tool::Trace => {
                 self.trims_input(ui, rect, resp, app, project, offsets);
             }
         }

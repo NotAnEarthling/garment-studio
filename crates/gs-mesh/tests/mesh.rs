@@ -242,3 +242,53 @@ fn deaktivierte_teile_und_ihre_naehte_fehlen() {
     p.pieces[1].state = PieceState::Frozen;
     assert_eq!(build_garment_mesh(&p).vertex_count(), full.vertex_count());
 }
+
+#[test]
+fn schneiden_und_naehen_verbindet_die_schnittkanten_punktgenau() {
+    use gs_model::geometry::bounds;
+    let mut p = tshirt_project();
+    let b = bounds(&outline_polygon(&p.pieces[0].outline, 16));
+    let y = b.min_y + 0.4 * (b.max_y - b.min_y);
+    p.pieces[0].internal_lines.push(InternalLine {
+        id: "schnitt".into(),
+        points: vec![[b.min_x - 5.0, y], [b.max_x + 5.0, y]],
+        fold_angle: 180.0,
+    });
+    let q = gs_model::Command::CutPiece {
+        id: "front".into(),
+        line_id: "schnitt".into(),
+        new_id: "front2".into(),
+        seam_id: Some("schnittnaht".into()),
+    }
+    .apply(&p)
+    .unwrap();
+    let m = build_garment_mesh(&q);
+    let si = q.seams.iter().position(|s| s.id == "schnittnaht").unwrap();
+    let pairs: Vec<_> = m
+        .seam_pairs
+        .iter()
+        .zip(&m.seam_of_pair)
+        .filter(|&(_, &s)| s == si)
+        .map(|(p, _)| *p)
+        .collect();
+    // ganze Breite belegt (Netzweite des Teils), Partner an derselben Stelle
+    let width = seam_length(&q, &q.seams[si].a);
+    assert!(pairs.len() as f64 >= width / q.pieces[0].resolution, "{}", pairs.len());
+    for [a, c] in pairs {
+        let (pa, pc) = (m.rest2d[a as usize], m.rest2d[c as usize]);
+        assert!((pa[1] - y).abs() < 0.5 && (pc[1] - y).abs() < 0.5);
+        assert!((pa[0] - pc[0]).abs() < 0.5, "{pa:?} {pc:?}");
+    }
+    // Seitennähte hängen weiter an beiden Teilen des Vorderteils
+    for id in ["side-l", "side-r"] {
+        let si = q.seams.iter().position(|s| s.id == id).unwrap();
+        let on: std::collections::BTreeSet<u16> = m
+            .seam_pairs
+            .iter()
+            .zip(&m.seam_of_pair)
+            .filter(|&(_, &s)| s == si)
+            .flat_map(|(p, _)| p.iter().map(|&v| m.piece_of[v as usize]))
+            .collect();
+        assert_eq!(on.len(), 3, "{id}: {on:?}");
+    }
+}

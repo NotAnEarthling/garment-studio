@@ -9,6 +9,9 @@ use crate::trims::{Button, Buttonhole, Topstitch, Zipper};
 use crate::types::*;
 use serde::{Deserialize, Serialize};
 
+mod cut;
+mod trace;
+
 /// Ein Stück Zubehör (für [`Command::SetTrim`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Trim {
@@ -246,6 +249,28 @@ pub enum Command {
         id: String,
         width: f64,
         length: f64,
+    },
+    /// Teilt ein Teil entlang der Innenlinie `line_id` in zwei; der Teil auf der
+    /// rechten Seite der Linie (in Laufrichtung) wird zum neuen Teil `new_id`. Mit
+    /// `seam_id` verbindet eine Naht die Schnittkanten (Schneiden und Nähen), ohne
+    /// werden nur die Teile getrennt. Reicht die Linie nicht ganz bis an die Kontur,
+    /// wird sie bis dorthin verlängert (höchstens 5 cm).
+    CutPiece {
+        id: String,
+        line_id: String,
+        new_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seam_id: Option<String>,
+    },
+    /// Zeichnet die Fläche um den Punkt `at` (mm im Teil) als neues Teil `new_id`
+    /// nach. Begrenzt wird sie von der Kontur und den Innenlinien, die von Kontur zu
+    /// Kontur reichen; liegt der Punkt in einer Innenform, wird deren Kontur das
+    /// neue Teil. Das Ausgangsteil bleibt unverändert, das neue liegt eine Lage
+    /// weiter außen (z. B. aufgesetzte Tasche aus eingezeichneten Linien).
+    TraceArea {
+        id: String,
+        at: Vec2,
+        new_id: String,
     },
 }
 
@@ -955,6 +980,13 @@ impl Command {
                 depth,
                 seam_id,
             } => add_dart(p, id, *edge, *fraction, *width, *depth, seam_id),
+            Command::CutPiece {
+                id,
+                line_id,
+                new_id,
+                seam_id,
+            } => cut::cut_piece(p, id, line_id, new_id, seam_id.as_deref()),
+            Command::TraceArea { id, at, new_id } => trace::trace_area(p, id, *at, new_id),
         }
     }
 }

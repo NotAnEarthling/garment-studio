@@ -36,10 +36,11 @@ pub enum Tool {
     Button,
     Buttonhole,
     Zipper,
+    Trace,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 16] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 17] = [
         (Tool::Select, "Auswählen", "V"),
         (Tool::Draw, "Polygon", "P"),
         (Tool::Rect, "Rechteck", "R"),
@@ -56,6 +57,7 @@ impl Tool {
         (Tool::Button, "Knopf", "B"),
         (Tool::Buttonhole, "Knopfloch", "H"),
         (Tool::Zipper, "Reißverschluss", "Z"),
+        (Tool::Trace, "Nachzeichnen", "X"),
     ];
 
     /// Kurzhilfe für die Statuszeile beim Wechsel auf das Werkzeug.
@@ -89,6 +91,10 @@ impl Tool {
                 "In ein Teil klicken. Liegt dort ein Knopf eines anderen Teils, wird zugeknöpft."
             }
             Tool::Zipper => "Erste Kante anklicken (oder Abschnitt ziehen), dann die Gegenkante.",
+            Tool::Trace => {
+                "In eine Fläche klicken, die Innenlinien oder eine Innenform begrenzen: sie wird \
+                 ein neues Teil."
+            }
         }
     }
 }
@@ -1231,6 +1237,33 @@ impl GarmentApp {
                             piece_id: pc.id.clone(),
                             id: line.id.clone(),
                             angle,
+                        });
+                    }
+                    if ui
+                        .small_button("✂")
+                        .on_hover_text("Teil an dieser Linie zerschneiden (ohne Naht)")
+                        .clicked()
+                    {
+                        self.run(Command::CutPiece {
+                            id: pc.id.clone(),
+                            line_id: line.id.clone(),
+                            new_id: project.fresh_id("teil"),
+                            seam_id: None,
+                        });
+                    }
+                    if ui
+                        .small_button("✂+")
+                        .on_hover_text(
+                            "Schneiden und nähen: Teil an dieser Linie teilen und die \
+                             Schnittkanten wieder zusammennähen",
+                        )
+                        .clicked()
+                    {
+                        self.run(Command::CutPiece {
+                            id: pc.id.clone(),
+                            line_id: line.id.clone(),
+                            new_id: project.fresh_id("teil"),
+                            seam_id: Some(project.fresh_id("naht")),
                         });
                     }
                     if ui
