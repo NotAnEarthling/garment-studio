@@ -171,7 +171,7 @@ pub fn side_label(project: &Project, s: &SeamSide) -> String {
 }
 
 /// Lage eines Teils auf dem Blatt; Teile ohne Angabe werden nebeneinander gelegt.
-fn sheet_offsets(project: &Project) -> Vec<P2> {
+pub(crate) fn sheet_offsets(project: &Project) -> Vec<P2> {
     let mut cursor = 0.0;
     project
         .pieces

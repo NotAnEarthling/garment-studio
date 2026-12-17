@@ -100,11 +100,25 @@ impl GarmentApp {
                         )
                         .clicked()
                     {
+                        // jedes Teil an seiner Lage auf dem Blatt, linke untere Ecke bei 0
+                        let offs = crate::pattern_view::sheet_offsets(&project);
+                        let (mut mx, mut my) = (f64::INFINITY, f64::INFINITY);
+                        for (pc, o) in project.pieces.iter().zip(&offs) {
+                            let b = gs_model::geometry::bounds(&outline_polygon(&pc.outline, 8));
+                            mx = mx.min(b.min_x + o[0]);
+                            my = my.min(b.min_y + o[1]);
+                        }
                         self.history.begin_gesture();
-                        for (id, u, _) in islands(&project) {
+                        for (pc, o) in project.pieces.iter().zip(&offs) {
+                            let c = uv_center(pc);
+                            let mm = UvIsland::MM_PER_UV;
                             self.run(Command::SetUv {
-                                piece_id: id,
-                                uv: Some(UvIsland { scale: 1.0, ..u }),
+                                piece_id: pc.id.clone(),
+                                uv: Some(UvIsland {
+                                    offset: [(c[0] + o[0] - mx) / mm, (c[1] + o[1] - my) / mm],
+                                    rotation: 0.0,
+                                    scale: 1.0,
+                                }),
                             });
                         }
                         self.history.end_gesture();
