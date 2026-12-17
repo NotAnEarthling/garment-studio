@@ -208,3 +208,54 @@ fn schnitt_durch_eine_kurve_aendert_die_kurvenform_nicht() {
         }
     }
 }
+
+#[test]
+fn schnuerung_klett_und_masspunkte_wandern_mit_auf_ihr_teil() {
+    use gs_model::geometry::point_in_polygon;
+    use gs_model::{Eyelet, HookLoop, Lacing, Measure, MeasureKind, MeasurePoint, Trim};
+    let (mut p, y) = with_cut_line(0.4, 10.0);
+    let e = |dy: f64| Eyelet {
+        piece_id: "front".into(),
+        at: [0.0, y + dy],
+    };
+    p = Command::SetTrim(Trim::Lacing(Lacing::new("s", vec![e(-40.0), e(40.0)])))
+        .apply(&p)
+        .unwrap();
+    let h = HookLoop::new(
+        "k",
+        "front",
+        [[-30.0, y + 50.0], [30.0, y + 50.0]],
+        "front",
+        [[-30.0, y - 50.0], [30.0, y - 50.0]],
+    );
+    p = Command::SetTrim(Trim::HookLoop(h)).apply(&p).unwrap();
+    // Saum (Kante 0) ganz: bleibt ein Maß über die ganze Kante
+    let mp = |t| MeasurePoint {
+        piece_id: "front".into(),
+        edge: 0,
+        t,
+    };
+    let m = Measure {
+        id: "m".into(),
+        name: "Saum".into(),
+        a: mp(0.0),
+        b: mp(1.0),
+        kind: MeasureKind::Along,
+    };
+    let before = m.length(&p).unwrap();
+    p = Command::SetMeasure(m).apply(&p).unwrap();
+    let q = cut(&p, false).unwrap();
+    let inside = |pid: &str, at: [f64; 2]| {
+        point_in_polygon(at, &outline_polygon(&q.piece(pid).unwrap().outline, 16))
+    };
+    let l = &q.trims.lacings[0];
+    assert_ne!(l.eyelets[0].piece_id, l.eyelets[1].piece_id);
+    for e in &l.eyelets {
+        assert!(inside(&e.piece_id, e.at), "{e:?}");
+    }
+    let h = &q.trims.hook_loops[0];
+    assert_ne!(h.hook_piece, h.loop_piece);
+    assert!(inside(&h.hook_piece, h.hook_start) && inside(&h.loop_piece, h.loop_start));
+    let m = &q.measures[0];
+    assert!((m.length(&q).unwrap() - before).abs() < 0.5, "{m:?}");
+}

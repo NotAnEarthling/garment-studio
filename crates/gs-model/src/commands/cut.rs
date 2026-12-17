@@ -378,6 +378,25 @@ pub(super) fn cut_piece(
             t.b_piece = new_id.into();
         }
     }
+    for h in &mut next.trims.hook_loops {
+        let mid = |a: Vec2, b: Vec2| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+        if h.hook_piece == id && in2(mid(h.hook_start, h.hook_end)) {
+            h.hook_piece = new_id.into();
+        }
+        if h.loop_piece == id && in2(mid(h.loop_start, h.loop_end)) {
+            h.loop_piece = new_id.into();
+        }
+    }
+    for e in next
+        .trims
+        .lacings
+        .iter_mut()
+        .flat_map(|l| l.eyelets.iter_mut())
+    {
+        if e.piece_id == id && in2(e.at) {
+            e.piece_id = new_id.into();
+        }
+    }
     for pr in next.design.prints.iter_mut().filter(|x| x.piece_id == id) {
         if in2(pr.center) {
             pr.piece_id = new_id.into();
