@@ -295,6 +295,12 @@ pub enum Command {
     /// Entfernt eine Dampfstelle; ohne `id` alle des Teils.
     /// Legt einen Maßpunkt an oder ersetzt den mit gleicher `id`.
     SetMeasure(Measure),
+    /// Setzt die UV-Lage eines Teils (`None`: automatisch anordnen).
+    SetUv {
+        piece_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<UvIsland>,
+    },
     /// Speichert die aktuelle Oberfläche als Farbvariante (neu oder überschreibt
     /// die mit gleicher `id`).
     SaveColorway {
@@ -707,6 +713,20 @@ impl Command {
                 let mut next = p.clone();
                 next.pieces.push(piece.clone());
                 Ok(next)
+            }
+            Command::SetUv { piece_id, uv } => {
+                if let Some(u) = uv
+                    && !(u.offset.iter().all(|v| v.is_finite())
+                        && u.rotation.is_finite()
+                        && u.scale.is_finite()
+                        && u.scale > 0.0)
+                {
+                    return Err("UV-Lage ungültig".into());
+                }
+                map_piece(p, piece_id, |pc| {
+                    pc.uv = uv.clone();
+                    Ok(())
+                })
             }
             Command::SaveColorway { id, name } => {
                 if id.is_empty() || name.trim().is_empty() {

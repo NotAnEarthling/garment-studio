@@ -722,6 +722,7 @@ fn convert_piece(
         interfacings: vec![],
         steams: vec![],
         filling: None,
+        uv: None,
         layer: 0,
     };
     Some((piece, versions))

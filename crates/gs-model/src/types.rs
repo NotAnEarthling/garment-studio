@@ -190,6 +190,10 @@ pub struct Piece {
     /// Füllung (Daunen oder Vlies) zwischen diesem Teil und einer zweiten Lage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filling: Option<Filling>,
+    /// Lage im UV-Raum (eigene Anordnung); ohne sie ordnet der Export die Teile
+    /// selbst an.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<UvIsland>,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -449,6 +453,41 @@ impl Steam {
         }
         let t = (d - inner) / (r - inner).max(1e-9);
         a * (1.0 - t * t * (3.0 - 2.0 * t))
+    }
+}
+
+/// Lage eines Teils im UV-Raum: der Schnitt (mm) wird um seine Mitte gedreht,
+/// skaliert und an `offset` gesetzt. Eine UV-Einheit sind `UvIsland::MM_PER_UV` mm
+/// Stoff bei Maßstab 1.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UvIsland {
+    /// Mitte des Teils im UV-Raum (u nach rechts, v nach oben, 0..1 = eine Kachel)
+    pub offset: Vec2,
+    /// Drehung gegen den Uhrzeigersinn (Grad)
+    #[serde(default)]
+    pub rotation: f64,
+    /// Maßstab (1 = 1 m Stoff je UV-Einheit)
+    #[serde(default = "one_f64")]
+    pub scale: f64,
+}
+
+fn one_f64() -> f64 {
+    1.0
+}
+
+impl UvIsland {
+    pub const MM_PER_UV: f64 = 1000.0;
+
+    /// UV eines Punkts `p` des Teils (mm) mit Teilmitte `center` (mm).
+    pub fn map(&self, p: Vec2, center: Vec2) -> [f64; 2] {
+        let (s, c) = self.rotation.to_radians().sin_cos();
+        let k = self.scale.clamp(0.01, 100.0) / Self::MM_PER_UV;
+        let d = [p[0] - center[0], p[1] - center[1]];
+        [
+            self.offset[0] + k * (c * d[0] - s * d[1]),
+            self.offset[1] + k * (s * d[0] + c * d[1]),
+        ]
     }
 }
 

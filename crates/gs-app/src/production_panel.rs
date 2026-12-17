@@ -61,6 +61,13 @@ impl GarmentApp {
                 });
                 ui.data_mut(|d| d.insert_temp(name_id, name));
             });
+        if ui
+            .button("UV-Editor …")
+            .on_hover_text("Lage der Teile im UV-Raum für Texturen und den Export.")
+            .clicked()
+        {
+            self.uv_open = true;
+        }
         egui::CollapsingHeader::new("Stückliste")
             .id_salt("stueckliste")
             .show(ui, |ui| {

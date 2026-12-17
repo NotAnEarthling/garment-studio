@@ -6,7 +6,7 @@
 //! gelesen wird mit einem wählbaren Faktor, voreingestellt Millimeter, weil
 //! Kleidungsprogramme OBJ meist in mm austauschen.
 
-use crate::{finalize_geometry, layout_uvs};
+use crate::{finalize_geometry, piece_uvs};
 use glam::Vec3;
 use gs_avatar::{AvatarData, estimate_landmarks};
 use gs_mesh::GarmentMesh;
@@ -66,7 +66,7 @@ pub fn write_garment_obj(
     mtl_name: &str,
 ) -> ObjFiles {
     let (positions, normals) = finalize_geometry(mesh, pos);
-    let uvs = layout_uvs(mesh, 20.0);
+    let uvs = piece_uvs(project, mesh);
     let s = unit.per_meter();
     let mut o = String::new();
     let _ = writeln!(o, "# Garment Studio – {}", project.name);

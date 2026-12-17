@@ -18,6 +18,7 @@ mod production_panel;
 mod remote;
 mod sim;
 mod trims_panel;
+mod uv_panel;
 mod view3d;
 
 fn main() -> eframe::Result {

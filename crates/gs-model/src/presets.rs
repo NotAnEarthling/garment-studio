@@ -197,6 +197,7 @@ fn piece(
         interfacings: vec![],
         steams: vec![],
         filling: None,
+        uv: None,
     }
 }
 
@@ -611,6 +612,7 @@ pub fn rectangle_piece(id: &str, name: &str, w: f64, h: f64, x: f64, y: f64) -> 
         interfacings: vec![],
         steams: vec![],
         filling: None,
+        uv: None,
     }
 }
 

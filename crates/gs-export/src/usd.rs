@@ -4,7 +4,7 @@
 //! `timeSamples` der Punkte geschrieben (Animation).
 
 use crate::obj::ObjUnit;
-use crate::{finalize_geometry, layout_uvs};
+use crate::{finalize_geometry, piece_uvs};
 use gs_mesh::GarmentMesh;
 use gs_model::Project;
 use std::fmt::Write as _;
@@ -54,7 +54,7 @@ pub fn write_garment_usda(
     assert!(!frames.is_empty(), "mindestens ein Bild");
     let s = unit.per_meter();
     let geo: Vec<_> = frames.iter().map(|f| finalize_geometry(mesh, f)).collect();
-    let uvs = layout_uvs(mesh, 20.0);
+    let uvs = piece_uvs(project, mesh);
     let root = ident(&project.name);
     let mut o = String::new();
     let _ = writeln!(o, "#usda 1.0\n(");

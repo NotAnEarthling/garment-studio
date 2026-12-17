@@ -38,6 +38,35 @@ impl Default for ExportOptions {
     }
 }
 
+/// UV je Netzpunkt: Teile mit eigener UV-Lage (UV-Editor) nach ihr, die übrigen
+/// automatisch angeordnet. v zählt wie bei glTF von oben.
+pub fn piece_uvs(project: &Project, mesh: &GarmentMesh) -> Vec<[f32; 2]> {
+    let mut uv = layout_uvs(mesh, 20.0);
+    if project.pieces.iter().all(|p| p.uv.is_none()) {
+        return uv;
+    }
+    // gemischt: Teile ohne eigene Lage bekommen die automatische Anordnung
+    let auto = gs_model::uv::auto_islands(project, 20.0);
+    for info in &mesh.pieces {
+        let Some(pc) = project.pieces.get(info.piece_index) else {
+            continue;
+        };
+        let Some(island) = pc
+            .uv
+            .as_ref()
+            .or_else(|| auto.iter().find(|(id, _)| id == &pc.id).map(|(_, i)| i))
+        else {
+            continue;
+        };
+        let center = gs_model::uv::uv_center(pc);
+        for v in info.vertex_start..info.vertex_start + info.vertex_count {
+            let q = island.map(mesh.rest2d[v], center);
+            uv[v] = [q[0] as f32, (1.0 - q[1]) as f32];
+        }
+    }
+    uv
+}
+
 /// Packt die Schnittteile nebeneinander in [0,1]², gleiche Texeldichte für alle
 /// Teile, damit Design-Masken und Texturen maßstabsgetreu bleiben.
 pub fn layout_uvs(mesh: &GarmentMesh, padding_mm: f64) -> Vec<[f32; 2]> {
@@ -234,7 +263,7 @@ pub fn export_garment_glb(
     opts: &ExportOptions,
 ) -> Vec<u8> {
     let (positions, normals) = finalize_geometry(mesh, pos);
-    let uvs = layout_uvs(mesh, 20.0);
+    let uvs = piece_uvs(project, mesh);
     let skinned = avatar.filter(|a| opts.skin && a.skin.is_some());
     let (joints, weights) = match skinned {
         Some(a) => {

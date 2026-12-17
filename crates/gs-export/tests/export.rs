@@ -202,3 +202,34 @@ fn glb_enthaelt_das_zubehoer_als_zweite_primitive() {
     let trims = mesh.primitives().nth(1).unwrap();
     assert!(trims.get(&gltf::Semantic::Colors(0)).is_some());
 }
+
+#[test]
+fn eigene_uv_lage_gilt_im_export_die_uebrigen_automatisch() {
+    let mut p = tshirt_project();
+    let mesh = gs_mesh::build_garment_mesh(&p);
+    // ohne eigene Lagen: genau die automatische Anordnung
+    assert_eq!(piece_uvs(&p, &mesh), layout_uvs(&mesh, 20.0));
+    let island = gs_model::UvIsland {
+        offset: [0.25, 0.75],
+        rotation: 0.0,
+        scale: 1.0,
+    };
+    p.pieces[0].uv = Some(island.clone());
+    let uv = piece_uvs(&p, &mesh);
+    let info = &mesh.pieces[0];
+    let c = gs_model::uv::uv_center(&p.pieces[0]);
+    for v in info.vertex_start..info.vertex_start + info.vertex_count {
+        let q = island.map(mesh.rest2d[v], c);
+        assert!(
+            (uv[v][0] - q[0] as f32).abs() < 1e-6 && (uv[v][1] - (1.0 - q[1]) as f32).abs() < 1e-6
+        );
+    }
+    // die anderen Teile liegen weiter in der Kachel
+    let other = &mesh.pieces[1];
+    assert!(
+        uv[other.vertex_start..other.vertex_start + other.vertex_count]
+            .iter()
+            .flatten()
+            .all(|c| (0.0..=1.0).contains(c))
+    );
+}

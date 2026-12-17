@@ -13,6 +13,7 @@ pub mod presets;
 pub mod serialize;
 pub mod trims;
 mod types;
+pub mod uv;
 
 pub use commands::{Command, History, MirrorAxis, Trim};
 pub use design::{Colorway, Design, FabricPattern, PieceColor, Print};
