@@ -43,6 +43,7 @@ pub fn structure_key(project: &Project) -> String {
     p.design = Default::default();
     // Maßpunkte messen nur
     p.measures.clear();
+    p.colorways.clear();
     p.trims = sim_trims(project);
     for pc in &mut p.pieces {
         if pc.state == PieceState::Frozen {

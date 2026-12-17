@@ -1166,6 +1166,7 @@ impl GarmentApp {
         let project = self.history.present().clone();
         self.sizes_panel(ui, &project);
         self.measures_panel(ui, &project);
+        self.production_panel(ui, &project);
         ui.heading("Schnittteile");
         for (i, pc) in project.pieces.iter().enumerate() {
             let c = piece_color(i);

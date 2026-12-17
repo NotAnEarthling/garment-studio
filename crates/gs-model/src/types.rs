@@ -837,6 +837,9 @@ pub struct Project {
     /// Maßpunkte (Messstrecken am Schnitt) für die Maßtabelle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub measures: Vec<Measure>,
+    /// Farbvarianten: gespeicherte Stände von Farben, Mustern und Motiven.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub colorways: Vec<crate::design::Colorway>,
 }
 
 /// Stelle auf der Kontur eines Teils: Kante und Anteil 0..1 entlang der Kante.

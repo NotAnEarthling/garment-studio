@@ -295,6 +295,15 @@ pub enum Command {
     /// Entfernt eine Dampfstelle; ohne `id` alle des Teils.
     /// Legt einen Maßpunkt an oder ersetzt den mit gleicher `id`.
     SetMeasure(Measure),
+    /// Speichert die aktuelle Oberfläche als Farbvariante (neu oder überschreibt
+    /// die mit gleicher `id`).
+    SaveColorway {
+        id: String,
+        name: String,
+    },
+    /// Übernimmt die Oberfläche einer Farbvariante.
+    ApplyColorway(String),
+    RemoveColorway(String),
     RemoveMeasure(String),
     RemoveSteam {
         piece_id: String,
@@ -697,6 +706,45 @@ impl Command {
                 }
                 let mut next = p.clone();
                 next.pieces.push(piece.clone());
+                Ok(next)
+            }
+            Command::SaveColorway { id, name } => {
+                if id.is_empty() || name.trim().is_empty() {
+                    return Err("Farbvariante braucht Kennung und Namen".into());
+                }
+                let mut next = p.clone();
+                let cw = crate::design::Colorway {
+                    id: id.clone(),
+                    name: name.trim().to_string(),
+                    design: p.design.clone(),
+                };
+                match next.colorways.iter_mut().find(|c| &c.id == id) {
+                    Some(c) => *c = cw,
+                    None => next.colorways.push(cw),
+                }
+                Ok(next)
+            }
+            Command::ApplyColorway(id) => {
+                let cw = p
+                    .colorways
+                    .iter()
+                    .find(|c| &c.id == id)
+                    .ok_or_else(|| format!("Farbvariante {id} gibt es nicht"))?;
+                let mut next = p.clone();
+                // nur Einträge zu Teilen, die es noch gibt
+                let mut d = cw.design.clone();
+                d.colors.retain(|c| p.piece(&c.piece_id).is_some());
+                d.prints.retain(|x| p.piece(&x.piece_id).is_some());
+                next.design = d;
+                Ok(next)
+            }
+            Command::RemoveColorway(id) => {
+                let mut next = p.clone();
+                let n = next.colorways.len();
+                next.colorways.retain(|c| &c.id != id);
+                if next.colorways.len() == n {
+                    return Err(format!("Farbvariante {id} gibt es nicht"));
+                }
                 Ok(next)
             }
             Command::SetMeasure(m) => {

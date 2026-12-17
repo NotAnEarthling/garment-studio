@@ -14,6 +14,7 @@ mod maps_panel;
 mod measures_panel;
 mod pattern_panel;
 mod pattern_view;
+mod production_panel;
 mod remote;
 mod sim;
 mod trims_panel;

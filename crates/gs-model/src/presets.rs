@@ -284,6 +284,7 @@ pub fn tshirt_project() -> Project {
         trims: Default::default(),
         design: Default::default(),
         measures: vec![],
+        colorways: vec![],
     }
 }
 

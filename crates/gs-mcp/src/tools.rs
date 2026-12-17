@@ -187,6 +187,8 @@ pub fn list() -> Vec<Value> {
              angezogen auf Reihenabstand gap), \
              SetMeasure ({\"id\", \"name\", \"a\": {\"pieceId\", \"edge\", \"t\"}, \"b\", \
              \"kind\": \"straight\"|\"along\"}: Maßpunkt), RemoveMeasure, \
+             SaveColorway ({\"id\", \"name\"}: aktuelle Farben als Variante), ApplyColorway, \
+             RemoveColorway, \
              CutPiece ({\"id\", \"lineId\", \"newId\", \"seamId\"}: Schneiden und Nähen an einer \
              Innenlinie), TraceArea ({\"id\", \"at\": [x, y], \"newId\"}: Fläche nachzeichnen). \
              Längen in mm. \
