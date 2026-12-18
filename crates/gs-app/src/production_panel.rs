@@ -85,6 +85,23 @@ impl GarmentApp {
         {
             self.animation_open = true;
         }
+        egui::CollapsingHeader::new("Auto-Anpassung")
+            .id_salt("autofit")
+            .show(ui, |ui| {
+                ui.label("Misst, wie stark jedes Teil auf der Figur gespannt ist, und weitet den Schnitt, bis nur eine Tragezugabe von 2 % bleibt. Zu weite Teile bleiben, wie sie sind.");
+                let mut pct = self.autofit_degree * 100.0;
+                if ui
+                    .add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix(" %").text("Spannung abbauen"))
+                    .changed()
+                {
+                    self.autofit_degree = pct / 100.0;
+                }
+                if ui.button("Schnitt an Figur anpassen").clicked() {
+                    self.status = match self.auto_fit() {
+                        Ok(m) | Err(m) => m,
+                    };
+                }
+            });
         egui::CollapsingHeader::new("Stückliste")
             .id_salt("stueckliste")
             .show(ui, |ui| {

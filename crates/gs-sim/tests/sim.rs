@@ -1002,3 +1002,83 @@ fn daunenkammer_bauscht_auf_die_berechnete_hoehe() {
     assert!(flat < 8.0, "{flat}");
     assert!(m.seam_max < 0.005);
 }
+
+/// Auto-Anpassung: ein um 25 % zu schmal geschnittenes T-Shirt spannt auf der Figur. Die
+/// gemessene Querdehnung führt zu einer Streckung des Schnitts, danach ist die Spannung
+/// wieder etwa wie beim richtig weiten Shirt.
+#[test]
+fn auto_anpassung_weitet_ein_zu_enges_shirt() {
+    use gs_sim::autofit::fit_pieces;
+    let avatar = build_mannequin();
+    let sdf = Sdf::for_avatar(&avatar);
+    let plain = gs_model::presets::tshirt_project();
+    let shrink = |p: &gs_model::Project, s: &[(String, f64, f64)]| {
+        let mut q = p.clone();
+        for (id, sx, sy) in s {
+            q = gs_model::Command::ScalePiece {
+                id: id.clone(),
+                sx: *sx,
+                sy: *sy,
+            }
+            .apply(&q)
+            .unwrap();
+        }
+        q
+    };
+    let ids: Vec<String> = plain.pieces.iter().map(|p| p.id.clone()).collect();
+    let tight = shrink(
+        &plain,
+        &ids.iter()
+            .map(|i| (i.clone(), 0.75, 1.0))
+            .collect::<Vec<_>>(),
+    );
+    let run = |p: &gs_model::Project| {
+        let prep = prepare_simulation(p, &avatar);
+        let mut solver = CpuSolver::new(prep.setup.clone(), sdf.clone());
+        solver.step(180, 1.0 / 60.0);
+        let x = solver.positions();
+        (
+            metrics(&prep.setup, &x, &sdf),
+            fit_pieces(&prep.mesh, &x, 1.0),
+        )
+    };
+    let (m_plain, f_plain) = run(&plain);
+    let (m_tight, f_tight) = run(&tight);
+    let fix: Vec<(String, f64, f64)> = f_tight
+        .iter()
+        .map(|f| (f.piece_id.clone(), f.scale[0], f.scale[1]))
+        .collect();
+    let (m_fixed, _) = run(&shrink(&tight, &fix));
+    for (a, b) in f_plain.iter().zip(&f_tight) {
+        println!(
+            "{}: Dehnung x {:.3} → eng {:.3}, Vorschlag x {:.3} y {:.3}",
+            a.piece_id, a.stretch[0], b.stretch[0], b.scale[0], b.scale[1]
+        );
+    }
+    println!(
+        "Dehnung mittel: richtig {:.2} %, eng {:.2} %, angepasst {:.2} %; Naht max angepasst {:.2} mm",
+        m_plain.strain_mean * 100.0,
+        m_tight.strain_mean * 100.0,
+        m_fixed.strain_mean * 100.0,
+        m_fixed.seam_max * 1000.0
+    );
+    let body = |f: &[gs_sim::autofit::PieceFit]| {
+        f.iter()
+            .filter(|p| p.piece_id == "front" || p.piece_id == "back")
+            .map(|p| p.scale[0])
+            .fold(f64::MAX, f64::min)
+    };
+    assert!(
+        body(&f_tight) > 1.05,
+        "Rumpf wird weiter: {}",
+        body(&f_tight)
+    );
+    assert!(m_tight.strain_mean > m_plain.strain_mean + 0.005);
+    assert!(
+        m_fixed.strain_mean
+            < m_tight.strain_mean - 0.5 * (m_tight.strain_mean - m_plain.strain_mean),
+        "Spannung mindestens zur Hälfte abgebaut"
+    );
+    assert_eq!(m_fixed.inside, 0);
+    assert!(m_fixed.seam_max < 0.01);
+}

@@ -171,6 +171,8 @@ pub struct GarmentApp {
     pub uv_open: bool,
     /// Fenster „Animation“ offen
     pub animation_open: bool,
+    /// Auto-Anpassung: wie weit die Spannung abgebaut wird (0 … 1)
+    pub autofit_degree: f64,
     /// Maschenprobe im Fenster „Strickstoff“ (None = zu)
     pub knit: Option<gs_model::knit::KnitSwatch>,
     /// zuletzt aufgenommene Animation (Punktlagen je Bild)
@@ -235,6 +237,7 @@ impl GarmentApp {
             export: Default::default(),
             uv_open: false,
             animation_open: false,
+            autofit_degree: 1.0,
             knit: None,
             recorded: None,
             size_moves_figure: true,
@@ -639,6 +642,56 @@ impl GarmentApp {
         self.upload_prop(None);
         self.status = "Animation läuft".into();
         Ok(())
+    }
+
+    /// Auto-Anpassung: misst die Spannung je Teil auf der Figur und streckt den Schnitt
+    /// (ein Rückgängig-Schritt). Die Simulation baut danach neu auf.
+    pub fn auto_fit(&mut self) -> Result<String, String> {
+        let up_to_date = self.built_revision == Some(self.history.revision());
+        let Some(sim) = &mut self.sim else {
+            return Err("Noch keine Simulation".into());
+        };
+        if !up_to_date || !sim.draped() || sim.refit.is_some() {
+            return Err("Erst anziehen lassen und warten, bis der Stoff ruht".into());
+        }
+        let x = sim.positions();
+        let fits = gs_sim::autofit::fit_pieces(&sim.prep.mesh, &x, self.autofit_degree);
+        let changes: Vec<_> = fits
+            .iter()
+            .filter(|f| f.scale.iter().any(|s| *s > 1.001))
+            .collect();
+        if changes.is_empty() {
+            return Ok("Schnitt passt: kein Teil ist über die Tragezugabe gespannt".into());
+        }
+        self.history.begin_gesture();
+        let mut ok = true;
+        for f in &changes {
+            ok &= self.run(Command::ScalePiece {
+                id: f.piece_id.clone(),
+                sx: f.scale[0],
+                sy: f.scale[1],
+            });
+        }
+        self.history.end_gesture();
+        let list: Vec<String> = changes
+            .iter()
+            .map(|f| {
+                format!(
+                    "{} +{:.1} % / +{:.1} %",
+                    f.piece_id,
+                    (f.scale[0] - 1.0) * 100.0,
+                    (f.scale[1] - 1.0) * 100.0
+                )
+            })
+            .collect();
+        if ok {
+            Ok(format!(
+                "Schnitt angepasst (Breite/Länge): {}",
+                list.join(", ")
+            ))
+        } else {
+            Err("Anpassung nur teilweise übernommen".into())
+        }
     }
 
     /// Gehen beenden: die Figur kehrt in ihre Haltung zurück, der Stoff folgt.

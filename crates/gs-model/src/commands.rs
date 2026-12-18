@@ -297,6 +297,13 @@ pub enum Command {
     SetMeasure(Measure),
     /// Animation der Figur setzen (leer = keine)
     SetAnimation(Vec<AnimationKey>),
+    /// Teil in 2D-x um `sx` und in 2D-y um `sy` um seine Mitte strecken (0,5 … 2),
+    /// samt Innenlinien, Innenformen, Dampfstellen, Nadeln und Zubehörpunkten
+    ScalePiece {
+        id: String,
+        sx: f64,
+        sy: f64,
+    },
     /// Preis je Einheit (€) einer Stücklistenzeile setzen (`None` entfernt ihn)
     SetBomPrice {
         key: String,
@@ -803,6 +810,7 @@ impl Command {
                 }
                 Ok(next)
             }
+            Command::ScalePiece { id, sx, sy } => scale_piece(p, id, *sx, *sy),
             Command::SetBomPrice { key, price } => {
                 let mut next = p.clone();
                 match price {
@@ -1556,6 +1564,55 @@ fn mirror_outline(
             }
         })
         .collect()
+}
+
+fn scale_piece(p: &Project, id: &str, sx: f64, sy: f64) -> Result<Project, String> {
+    let ok = |v: f64| v.is_finite() && (0.5..=2.0).contains(&v);
+    if !ok(sx) || !ok(sy) {
+        return Err("Streckung zwischen 0,5 und 2".into());
+    }
+    let pc = p
+        .piece(id)
+        .ok_or_else(|| format!("Schnittteil {id} gibt es nicht"))?;
+    let b = bounds(&outline_polygon(&pc.outline, 16));
+    let (cx, cy) = ((b.min_x + b.max_x) / 2.0, (b.min_y + b.max_y) / 2.0);
+    let f = move |q: P2| [cx + (q[0] - cx) * sx, cy + (q[1] - cy) * sy];
+    let fv = move |v: P2| [v[0] * sx, v[1] * sy];
+    let map_outline = |o: &[OutlinePoint]| -> Vec<OutlinePoint> {
+        o.iter()
+            .map(|pt| {
+                let q = f(pt.pos());
+                OutlinePoint {
+                    x: q[0],
+                    y: q[1],
+                    handle_in: pt.handle_in.map(fv),
+                    handle_out: pt.handle_out.map(fv),
+                    grade: pt.grade.map(fv),
+                    ..pt.clone()
+                }
+            })
+            .collect()
+    };
+    let mut next = p.clone();
+    let idx = next.piece_index(id).unwrap();
+    let pc = &mut next.pieces[idx];
+    pc.outline = map_outline(&pc.outline);
+    for l in &mut pc.internal_lines {
+        for q in &mut l.points {
+            *q = f(*q);
+        }
+    }
+    for sh in &mut pc.internal_shapes {
+        sh.outline = map_outline(&sh.outline);
+    }
+    for st in &mut pc.steams {
+        st.at = f(st.at);
+    }
+    for pin in next.pins.iter_mut().filter(|x| x.piece_id == id) {
+        pin.at = f(pin.at);
+    }
+    next.trims.map_points(id, f);
+    Ok(next)
 }
 
 /// Spiegelt ein Teil (ohne Nähte) an seiner Mitte.

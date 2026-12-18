@@ -192,6 +192,7 @@ pub fn list() -> Vec<Value> {
              \"scale\"}}: UV-Lage, ohne uv automatisch), \
              SetAnimation ([{\"time\": s, \"pose\": \"APose\"|\"TPose\"|\"Relaxed\"|\"Walking\"|\"HandsOnHips\"}]: \
              Haltungen der Figur zu Zeitpunkten, leer = keine Animation), \
+             ScalePiece ({\"id\", \"sx\", \"sy\"}: Teil um seine Mitte strecken, 0,5–2), \
              SetBomPrice ({\"key\", \"price\": €/Einheit oder null}: Preis einer Stücklistenzeile), \
              CutPiece ({\"id\", \"lineId\", \"newId\", \"seamId\"}: Schneiden und Nähen an einer \
              Innenlinie), TraceArea ({\"id\", \"at\": [x, y], \"newId\"}: Fläche nachzeichnen). \

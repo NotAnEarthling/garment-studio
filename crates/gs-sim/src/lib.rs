@@ -4,6 +4,7 @@
 //! allen Kernen), [`GpuSolver`] rechnet dieselben Schritte über wgpu
 //! (DirectX 12, Vulkan, Metal) mit dem WGSL-Shader aus der Web-Fassung.
 
+pub mod autofit;
 mod cpu;
 pub mod drape;
 pub mod finishing;
