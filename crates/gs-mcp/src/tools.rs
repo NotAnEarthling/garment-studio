@@ -195,7 +195,9 @@ pub fn list() -> Vec<Value> {
              ScalePiece ({\"id\", \"sx\", \"sy\"}: Teil um seine Mitte strecken, 0,5–2), \
              SetBomPrice ({\"key\", \"price\": €/Einheit oder null}: Preis einer Stücklistenzeile), \
              CutPiece ({\"id\", \"lineId\", \"newId\", \"seamId\"}: Schneiden und Nähen an einer \
-             Innenlinie), TraceArea ({\"id\", \"at\": [x, y], \"newId\"}: Fläche nachzeichnen). \
+             Innenlinie), TraceArea ({\"id\", \"at\": [x, y], \"newId\"}: Fläche nachzeichnen), \
+             TraceLines ({\"id\", \"edges\": [..], \"lines\": [..], \"newId\", \"asShape\"}: \
+             gewählte Kanten/Innenlinien als Teil oder Innenform). \
              Längen in mm. \
              Bei einem Fehler werden mit `alles_oder_nichts` (Vorgabe) alle Befehle dieses \
              Aufrufs zurückgenommen.",

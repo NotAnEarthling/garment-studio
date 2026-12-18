@@ -98,3 +98,54 @@ fn ohne_begrenzende_linie_gibt_es_nichts_nachzuzeichnen() {
     .unwrap_err();
     assert!(err.contains("Innenlinie"), "{err}");
 }
+
+/// Linienmodus: drei Innenlinien bilden ein Dreieck; daraus wird ein Teil bzw. eine
+/// Innenform. Eine offene Auswahl ergibt nichts.
+#[test]
+fn linienmodus_verkettet_gewaehlte_linien_zu_einer_flaeche() {
+    let mut p = tshirt_project();
+    let pc = &mut p.pieces[0];
+    let b = bounds(&outline_polygon(&pc.outline, 16));
+    let cx = (b.min_x + b.max_x) / 2.0;
+    let cy = (b.min_y + b.max_y) / 2.0;
+    let (a, bb, c) = ([cx - 60.0, cy], [cx + 60.0, cy], [cx, cy + 90.0]);
+    for (id, from, to) in [("t1", a, bb), ("t2", c, bb), ("t3", c, a)] {
+        pc.internal_lines.push(InternalLine {
+            id: id.into(),
+            points: vec![from, to],
+            fold_angle: 180.0,
+        });
+    }
+    let lines: Vec<String> = ["t1", "t2", "t3"].map(String::from).to_vec();
+    let cmd = |as_shape: bool, lines: Vec<String>| Command::TraceLines {
+        id: "front".into(),
+        edges: vec![],
+        lines,
+        new_id: "dreieck".into(),
+        as_shape,
+    };
+    let q = cmd(false, lines.clone()).apply(&p).unwrap();
+    let t = q.piece("dreieck").unwrap();
+    assert!((area(&t.outline).abs() - 0.5 * 120.0 * 90.0).abs() < 0.5);
+    assert_eq!(t.outline.len(), 3);
+    let q = cmd(true, lines.clone()).apply(&p).unwrap();
+    let sh: &InternalShape = q.piece("front").unwrap().internal_shapes.last().unwrap();
+    assert_eq!(sh.id, "dreieck");
+    assert!((area(&sh.outline).abs() - 5400.0).abs() < 0.5);
+    assert!(cmd(false, lines[..2].to_vec()).apply(&p).is_err());
+    // die ganze Kontur über ihre Kanten nachgezeichnet: gleiche Fläche wie das Teil
+    let n = p.pieces[0].outline.len();
+    let q = Command::TraceLines {
+        id: "front".into(),
+        edges: (0..n).rev().collect(),
+        lines: vec![],
+        new_id: "kopie".into(),
+        as_shape: false,
+    }
+    .apply(&p)
+    .unwrap();
+    let a0 = area(&p.pieces[0].outline).abs();
+    let a1 = area(&q.piece("kopie").unwrap().outline).abs();
+    assert!((a1 - a0).abs() / a0 < 0.01, "{a1} vs {a0}");
+    let _ = OutlinePoint::corner(0.0, 0.0);
+}

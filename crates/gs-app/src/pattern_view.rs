@@ -106,6 +106,8 @@ pub struct PatternView {
     lace_pts: Vec<gs_model::Eyelet>,
     /// erster Maßpunkt
     pom_a: Option<gs_model::MeasurePoint>,
+    /// Nachzeichnen im Linienmodus: Teil, gewählte Kanten und Innenlinien
+    trace_sel: Option<(String, Vec<usize>, Vec<String>)>,
 }
 
 /// Legt ein neues Teil aus einer Kontur in Blattkoordinaten an. Der Ursprung des
@@ -932,6 +934,9 @@ impl PatternView {
         }
         if app.tool != Tool::Pom {
             self.pom_a = None;
+        }
+        if app.tool != Tool::Trace {
+            self.trace_sel = None;
         }
         if app.tool != Tool::Draw {
             self.draw_points.clear();

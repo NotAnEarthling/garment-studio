@@ -127,7 +127,8 @@ impl Tool {
             }
             Tool::Trace => {
                 "In eine Fläche klicken, die Innenlinien oder eine Innenform begrenzen: sie wird \
-                 ein neues Teil."
+                 ein neues Teil. Linienmodus: Umschalt+Klick wählt Kanten und Innenlinien, \
+                 Eingabe zeichnet sie als Teil nach, Alt+Eingabe als Innenform."
             }
         }
     }

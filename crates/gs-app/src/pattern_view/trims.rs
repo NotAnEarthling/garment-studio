@@ -284,6 +284,10 @@ impl PatternView {
         if resp.dragged_by(egui::PointerButton::Primary) {
             self.pan += resp.drag_delta();
         }
+        if app.tool == Tool::Trace && self.trace_lines_input(ui, rect, resp, app, project, offsets)
+        {
+            return;
+        }
         if app.tool == Tool::Lacing
             && self.lace_pts.len() >= 2
             && ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -477,6 +481,145 @@ impl PatternView {
             }
             _ => {}
         }
+    }
+
+    /// Linienmodus des Nachzeichnens: Umschalt+Klick wählt Kanten und Innenlinien eines
+    /// Teils (erneut: abwählen), Eingabe zeichnet sie als Teil nach, Alt+Eingabe als
+    /// Innenform, Esc verwirft. Liefert true, wenn die Eingabe verbraucht ist.
+    fn trace_lines_input(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        resp: &egui::Response,
+        app: &mut GarmentApp,
+        project: &Project,
+        offsets: &[P2],
+    ) -> bool {
+        let (shift, alt, enter, esc) = ui.input(|i| {
+            (
+                i.modifiers.shift,
+                i.modifiers.alt,
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        // Auswahl hervorheben
+        if let Some((pid, edges, lines)) = &self.trace_sel
+            && let Some((k, pc)) = project
+                .pieces
+                .iter()
+                .enumerate()
+                .find(|(_, p)| &p.id == pid)
+        {
+            let off = offsets[k];
+            let painter = ui.painter_at(rect);
+            let stroke = Stroke::new(3.0, Color32::from_rgb(40, 110, 230));
+            for &e in edges {
+                if e < pc.outline.len() {
+                    let pts = self.edge_polyline(rect, pc, off, e, 0.0, 1.0);
+                    painter.add(Shape::line(pts, stroke));
+                }
+            }
+            for l in pc.internal_lines.iter().filter(|l| lines.contains(&l.id)) {
+                let pts = l
+                    .points
+                    .iter()
+                    .map(|q| self.to_screen(rect, add(*q, off)))
+                    .collect();
+                painter.add(Shape::line(pts, stroke));
+            }
+        }
+        if esc {
+            self.trace_sel = None;
+            return true;
+        }
+        if enter && let Some((pid, edges, lines)) = self.trace_sel.clone() {
+            let new_id = if alt {
+                project.fresh_id("form")
+            } else {
+                project.fresh_id("teil")
+            };
+            if app.run(Command::TraceLines {
+                id: pid,
+                edges,
+                lines,
+                new_id: new_id.clone(),
+                as_shape: alt,
+            }) {
+                self.trace_sel = None;
+                if !alt {
+                    app.selected_piece = Some(new_id);
+                }
+                app.status = if alt {
+                    "Auswahl als Innenform nachgezeichnet.".into()
+                } else {
+                    "Auswahl als neues Teil nachgezeichnet; es liegt eine Lage weiter außen.".into()
+                };
+            }
+            return true;
+        }
+        if !(resp.clicked() && shift) {
+            return self.trace_sel.is_some() && resp.clicked();
+        }
+        let Some(p) = resp.interact_pointer_pos() else {
+            return true;
+        };
+        let w = self.to_world(rect, p);
+        // nächste Innenlinie oder Kante innerhalb des Fangradius
+        let mut best: Option<(f64, String, Result<usize, String>)> = None;
+        for (pc, off) in project.pieces.iter().zip(offsets) {
+            let local = sub(w, *off);
+            for l in &pc.internal_lines {
+                for seg in l.points.windows(2) {
+                    let d = seg_dist(local, seg[0], seg[1]);
+                    if best.as_ref().is_none_or(|b| d < b.0) {
+                        best = Some((d, pc.id.clone(), Err(l.id.clone())));
+                    }
+                }
+            }
+        }
+        if let Some((id, e, _)) = self.pick_edge(rect, project, offsets, p) {
+            // Kante zählt, wenn sie mindestens so nah ist wie die beste Innenlinie
+            let pc = project.piece(&id).unwrap();
+            let k = project.pieces.iter().position(|x| x.id == id).unwrap();
+            let d = gs_model::geometry::nearest_edge(&pc.outline, sub(w, offsets[k])).dist;
+            if best.as_ref().is_none_or(|b| d <= b.0) {
+                best = Some((d, id, Ok(e)));
+            }
+        }
+        let Some((d, pid, hit)) = best.filter(|b| b.0 * self.scale as f64 <= PICK_PX as f64) else {
+            app.status = "Umschalt+Klick auf eine Kante oder Innenlinie".into();
+            return true;
+        };
+        let _ = d;
+        let sel = self
+            .trace_sel
+            .get_or_insert_with(|| (pid.clone(), vec![], vec![]));
+        if sel.0 != pid {
+            *sel = (pid.clone(), vec![], vec![]);
+        }
+        match hit {
+            Ok(e) => {
+                if let Some(i) = sel.1.iter().position(|x| *x == e) {
+                    sel.1.remove(i);
+                } else {
+                    sel.1.push(e);
+                }
+            }
+            Err(l) => {
+                if let Some(i) = sel.2.iter().position(|x| *x == l) {
+                    sel.2.remove(i);
+                } else {
+                    sel.2.push(l);
+                }
+            }
+        }
+        app.status = format!(
+            "{} Kanten, {} Innenlinien gewählt. Eingabe: als Teil, Alt+Eingabe: als Innenform, Esc: verwerfen.",
+            sel.1.len(),
+            sel.2.len()
+        );
+        true
     }
 
     fn add_topstitch(
@@ -992,4 +1135,16 @@ impl PatternView {
             })));
         }
     }
+}
+
+/// Abstand eines Punkts zur Strecke a–b (mm).
+fn seg_dist(p: P2, a: P2, b: P2) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 > 0.0 {
+        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
 }

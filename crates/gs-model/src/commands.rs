@@ -281,6 +281,18 @@ pub enum Command {
         at: Vec2,
         new_id: String,
     },
+    /// Nachzeichnen im Linienmodus: gewählte Konturkanten und Innenlinien, die zusammen eine
+    /// Fläche umschließen, als neues Teil (`new_id`) oder mit `as_shape` als Innenform
+    TraceLines {
+        id: String,
+        #[serde(default)]
+        edges: Vec<usize>,
+        #[serde(default)]
+        lines: Vec<String>,
+        new_id: String,
+        #[serde(default)]
+        as_shape: bool,
+    },
     /// Setzt eine Dampfstelle (Schrumpfen oder Weiten) oder ersetzt die mit derselben Kennung.
     SetSteam {
         piece_id: String,
@@ -1331,6 +1343,13 @@ impl Command {
                 seam_id,
             } => cut::cut_piece(p, id, line_id, new_id, seam_id.as_deref()),
             Command::TraceArea { id, at, new_id } => trace::trace_area(p, id, *at, new_id),
+            Command::TraceLines {
+                id,
+                edges,
+                lines,
+                new_id,
+                as_shape,
+            } => trace::trace_lines(p, id, edges, lines, new_id, *as_shape),
             Command::SetSteam { piece_id, steam } => map_piece(p, piece_id, |pc| {
                 if !inside_piece(pc, steam.at) {
                     return Err("Die Dampfstelle muss im Teil liegen".into());
