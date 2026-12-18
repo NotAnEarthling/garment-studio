@@ -45,6 +45,7 @@ pub fn structure_key(project: &Project) -> String {
     p.measures.clear();
     p.colorways.clear();
     p.animation.clear();
+    p.bom_prices.clear();
     p.trims = sim_trims(project);
     for pc in &mut p.pieces {
         if pc.state == PieceState::Frozen {

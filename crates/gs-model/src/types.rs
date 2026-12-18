@@ -899,6 +899,9 @@ pub struct Project {
     /// Animation der Figur: Haltungen zu Zeitpunkten (aufsteigend).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub animation: Vec<AnimationKey>,
+    /// Preise je Einheit (€) für die Stückliste, nach Kennung der Zeile.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub bom_prices: std::collections::BTreeMap<String, f64>,
 }
 
 /// Stelle auf der Kontur eines Teils: Kante und Anteil 0..1 entlang der Kante.

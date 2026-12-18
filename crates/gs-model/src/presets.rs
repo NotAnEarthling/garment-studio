@@ -287,6 +287,7 @@ pub fn tshirt_project() -> Project {
         measures: vec![],
         colorways: vec![],
         animation: vec![],
+        bom_prices: Default::default(),
     }
 }
 

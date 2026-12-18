@@ -70,6 +70,7 @@ pub(super) fn trace_area(p: &Project, id: &str, at: Vec2, new_id: &str) -> Resul
             measures: vec![],
             colorways: vec![],
             animation: vec![],
+            bom_prices: Default::default(),
             grading: None,
             ..p.clone()
         };

@@ -31,7 +31,9 @@ fn stueckliste_zaehlt_stoff_zubehoer_und_gewicht() {
     let sum: f64 = bom.lines.iter().map(|l| l.grams).sum();
     assert!((bom.total_grams() - sum).abs() < 1e-9);
     let csv = bom.to_csv();
-    assert!(csv.starts_with("Gruppe;Teil;Menge;Einheit;Gewicht (g)\n"));
+    assert!(
+        csv.starts_with("Gruppe;Teil;Menge;Einheit;Gewicht (g);Preis je Einheit (€);Kosten (€)\n")
+    );
     assert!(
         csv.contains("Stoff;") && csv.contains(";0,500;m²;"),
         "{csv}"
@@ -122,4 +124,67 @@ fn animation_prueft_zeiten_und_haltungen() {
     );
     // Farben und Animation ändern den Schnitt nicht
     assert_eq!(ok.pieces, p.pieces);
+}
+
+#[test]
+fn stueckliste_rechnet_preise_je_einheit() {
+    let mut p = empty_project();
+    p.pieces = vec![rectangle_piece("a", "A", 1000.0, 500.0, 0.0, 0.0)];
+    p.trims.buttons.push(Button::new("k1", "a", [0.0, 100.0]));
+    p.trims.buttons.push(Button::new("k2", "a", [0.0, 200.0]));
+    let bom = bill_of_materials(&p);
+    assert_eq!(bom.total_cost(), (0.0, 2));
+    let stoff = bom
+        .lines
+        .iter()
+        .find(|l| l.group == "Stoff")
+        .unwrap()
+        .key
+        .clone();
+    let knopf = bom
+        .lines
+        .iter()
+        .find(|l| l.item.starts_with("Knopf"))
+        .unwrap()
+        .key
+        .clone();
+    let p = Command::SetBomPrice {
+        key: stoff.clone(),
+        price: Some(12.0),
+    }
+    .apply(&p)
+    .unwrap();
+    let p = Command::SetBomPrice {
+        key: knopf,
+        price: Some(0.35),
+    }
+    .apply(&p)
+    .unwrap();
+    let bom = bill_of_materials(&p);
+    // 0,5 m² zu 12 €/m² und 2 Knöpfe zu 0,35 €
+    let (cost, missing) = bom.total_cost();
+    assert!(
+        (cost - 6.70).abs() < 1e-9 && missing == 0,
+        "{cost} {missing}"
+    );
+    assert!(bom.to_csv().contains(";12,00;6,00\n"), "{}", bom.to_csv());
+    assert_eq!(
+        parse_project(&serialize_project(&p)).unwrap().bom_prices,
+        p.bom_prices
+    );
+    assert!(
+        Command::SetBomPrice {
+            key: stoff.clone(),
+            price: Some(-1.0)
+        }
+        .apply(&p)
+        .is_err()
+    );
+    let p = Command::SetBomPrice {
+        key: stoff,
+        price: None,
+    }
+    .apply(&p)
+    .unwrap();
+    assert_eq!(bill_of_materials(&p).total_cost().1, 1);
 }

@@ -297,6 +297,11 @@ pub enum Command {
     SetMeasure(Measure),
     /// Animation der Figur setzen (leer = keine)
     SetAnimation(Vec<AnimationKey>),
+    /// Preis je Einheit (€) einer Stücklistenzeile setzen (`None` entfernt ihn)
+    SetBomPrice {
+        key: String,
+        price: Option<f64>,
+    },
     /// Setzt die UV-Lage eines Teils (`None`: automatisch anordnen).
     SetUv {
         piece_id: String,
@@ -791,6 +796,21 @@ impl Command {
                 match next.measures.iter_mut().find(|x| x.id == m.id) {
                     Some(x) => *x = m.clone(),
                     None => next.measures.push(m.clone()),
+                }
+                Ok(next)
+            }
+            Command::SetBomPrice { key, price } => {
+                let mut next = p.clone();
+                match price {
+                    Some(v) if !v.is_finite() || *v < 0.0 => {
+                        return Err("Preis muss eine Zahl ab 0 sein".into());
+                    }
+                    Some(v) => {
+                        next.bom_prices.insert(key.clone(), *v);
+                    }
+                    None => {
+                        next.bom_prices.remove(key);
+                    }
                 }
                 Ok(next)
             }

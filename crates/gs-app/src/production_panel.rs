@@ -93,21 +93,60 @@ impl GarmentApp {
                     ui.weak("Noch keine Teile.");
                     return;
                 }
+                let mut price_change: Option<(String, Option<f64>)> = None;
                 egui::Grid::new("bom").striped(true).show(ui, |ui| {
+                    ui.strong("Gruppe");
+                    ui.strong("Teil");
+                    ui.strong("Menge");
+                    ui.strong("Gewicht");
+                    ui.strong("€ je Einheit");
+                    ui.strong("Kosten");
+                    ui.end_row();
                     for l in &bom.lines {
                         ui.label(l.group);
                         ui.label(&l.item);
                         let d = if l.unit == "Stück" { 0 } else { 2 };
                         ui.label(format!("{} {}", num(l.quantity, d), l.unit));
                         ui.label(format!("{} g", num(l.grams, 1)));
+                        let mut on = l.unit_price.is_some();
+                        let mut v = l.unit_price.unwrap_or(0.0);
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut on, "").changed() {
+                                price_change = Some((l.key.clone(), on.then_some(v)));
+                            }
+                            if on
+                                && ui
+                                    .add(
+                                        egui::DragValue::new(&mut v)
+                                            .range(0.0..=100_000.0)
+                                            .speed(0.01)
+                                            .fixed_decimals(2)
+                                            .suffix(format!(" €/{}", l.unit)),
+                                    )
+                                    .changed()
+                            {
+                                price_change = Some((l.key.clone(), Some(v)));
+                            }
+                        });
+                        ui.label(l.cost().map_or("–".into(), |c| format!("{} €", num(c, 2))));
                         ui.end_row();
                     }
+                    let (cost, missing) = bom.total_cost();
                     ui.label("");
-                    ui.strong("Gewicht gesamt");
+                    ui.strong("Gesamt");
                     ui.label("");
                     ui.strong(format!("{} g", num(bom.total_grams(), 0)));
+                    ui.label(if missing > 0 {
+                        format!("{missing} ohne Preis")
+                    } else {
+                        String::new()
+                    });
+                    ui.strong(format!("{} €", num(cost, 2)));
                     ui.end_row();
                 });
+                if let Some((key, price)) = price_change {
+                    self.run(gs_model::Command::SetBomPrice { key, price });
+                }
                 ui.weak("Stoff als Nettofläche der Teile, ohne Nahtzugabe und Verschnitt.");
                 if ui.button("Als CSV speichern …").clicked()
                     && let Some(path) = rfd::FileDialog::new()
