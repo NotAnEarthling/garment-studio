@@ -170,7 +170,35 @@ pub fn list() -> Vec<Value> {
              SetShapeHole, AddPin, RemovePin, ClearPins, SetTrim, RemoveTrim, SetHandles, \
              SetSeamAllowance, SetEdgeAllowance, MirrorPiece, DuplicateMirrored, Unfold, \
              AddElastic, SetElastic, RemoveElastic, AddInterfacing, SetInterfacing, \
-             RemoveInterfacing, SetGrading, SetActiveSize, SetGrade, AutoGrade. Längen in mm. \
+             RemoveInterfacing, SetGrading, SetActiveSize, SetGrade, AutoGrade, \
+             AddPleats ({\"id\", \"start\", \"end\", \"left\", \"count\", \"depth\", \"spacing\", \
+             \"tackStart\", \"boxed\"}: Messer- oder Kellerfalten), SpreadFan ({\"id\", \"start\", \"end\", \"left\", \
+             \"amount\"}: Fülle auffächern), SetSteam ({\"pieceId\", \"steam\": {\"id\", \"at\", \
+             \"radius\", \"hardness\", \"amount\"}}: Dampf, negativ schrumpft), RemoveSteam, \
+             SetFilling ({\"pieceId\", \"filling\": {\"partner\", \"kind\": {\"type\": \"down\", \
+             \"fillPower\"} oder {\"type\": \"batting\", \"thickness\"}, \"weight\"}}: Daunen- oder \
+             Vliesfüllung zwischen zwei Lagen, Gewicht in g/m²), \
+             SetTrim mit {\"Tack\": {\"id\", \"aPiece\", \"aAt\", \"bPiece\", \"bAt\", \"length\", \
+             \"strength\"}} (Heftstich), SetTrim mit {\"HookLoop\": {\"id\", \"hookPiece\", \
+             \"hookStart\", \"hookEnd\", \"loopPiece\", \"loopStart\", \"loopEnd\", \"width\", \
+             \"fastened\"}} (Klettverschluss, Bänder in gleicher Richtung), SetTrim mit {\"Piping\": {\"id\", \
+             \"side\", \"diameter\", \"color\", \"caps\"}} (Paspel an einer Kante), SetTrim mit {\"Lacing\": {\"id\", \"eyelets\": [{\"pieceId\", \
+             \"at\"}], \"cord\", \"gap\", \"color\", \"eyeletColor\"}} (Schnürung durch Ösen, \
+             angezogen auf Reihenabstand gap), \
+             SetMeasure ({\"id\", \"name\", \"a\": {\"pieceId\", \"edge\", \"t\"}, \"b\", \
+             \"kind\": \"straight\"|\"along\"}: Maßpunkt), RemoveMeasure, \
+             SaveColorway ({\"id\", \"name\"}: aktuelle Farben als Variante), ApplyColorway, \
+             RemoveColorway, SetUv ({\"pieceId\", \"uv\": {\"offset\": [u, v], \"rotation\", \
+             \"scale\"}}: UV-Lage, ohne uv automatisch), \
+             SetAnimation ([{\"time\": s, \"pose\": \"APose\"|\"TPose\"|\"Relaxed\"|\"Walking\"|\"HandsOnHips\"}]: \
+             Haltungen der Figur zu Zeitpunkten, leer = keine Animation), \
+             ScalePiece ({\"id\", \"sx\", \"sy\"}: Teil um seine Mitte strecken, 0,5–2), \
+             SetBomPrice ({\"key\", \"price\": €/Einheit oder null}: Preis einer Stücklistenzeile), \
+             CutPiece ({\"id\", \"lineId\", \"newId\", \"seamId\"}: Schneiden und Nähen an einer \
+             Innenlinie), TraceArea ({\"id\", \"at\": [x, y], \"newId\"}: Fläche nachzeichnen), \
+             TraceLines ({\"id\", \"edges\": [..], \"lines\": [..], \"newId\", \"asShape\"}: \
+             gewählte Kanten/Innenlinien als Teil oder Innenform). \
+             Längen in mm. \
              Bei einem Fehler werden mit `alles_oder_nichts` (Vorgabe) alle Befehle dieses \
              Aufrufs zurückgenommen.",
             json!({

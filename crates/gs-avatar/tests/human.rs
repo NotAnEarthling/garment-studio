@@ -418,3 +418,61 @@ fn gang_hat_natuerliche_schrittlaenge_und_bodenkontakt() {
         }
     }
 }
+
+/// Animation zwischen zwei Haltungen: Anfang und Ende treffen die Haltungen genau, dazwischen
+/// drehen die Arme (sie werden nicht auf der Sehne verkürzt) und die Füße bleiben am Boden.
+#[test]
+fn animation_dreht_die_gelenke_zwischen_den_haltungen() {
+    let mut p = HumanParams::preset(Figure::Woman);
+    let mut h = build_human(&p);
+    let a_pose = h.avatar.positions.clone();
+    let near = |pos: &[Vec3], target: Vec3| {
+        (0..pos.len())
+            .min_by(|&i, &j| pos[i].distance(target).total_cmp(&pos[j].distance(target)))
+            .unwrap()
+    };
+    let hand = near(&a_pose, bone_pos(&h.avatar, "hand_l"));
+    let shoulder = near(&a_pose, bone_pos(&h.avatar, "upperarm_l"));
+    let reach = |pos: &[Vec3]| pos[hand].distance(pos[shoulder]);
+    let frames = h.animation_bodies(&[(0.0, Pose::APose), (1.0, Pose::TPose)], 0.125);
+    assert_eq!(frames.len(), 9);
+    p.pose = Pose::TPose;
+    h.repose(&p);
+    let t_pose = &h.avatar.positions;
+    let max_diff = |a: &[Vec3], b: &[Vec3]| {
+        a.iter()
+            .zip(b)
+            .map(|(x, y)| x.distance(*y))
+            .fold(0.0f32, f32::max)
+    };
+    assert!(max_diff(&frames[0], &a_pose) < 1e-3);
+    assert!(max_diff(&frames[8], t_pose) < 1e-3);
+    let r0 = reach(&a_pose);
+    let mid = &frames[4];
+    let lerp: Vec<Vec3> = a_pose
+        .iter()
+        .zip(t_pose)
+        .map(|(x, y)| x.lerp(*y, 0.5))
+        .collect();
+    let r1 = reach(t_pose);
+    println!(
+        "Hand–Schulter: Anfang {r0:.3}, Ende {r1:.3}, Mitte {:.3}, gemischt auf der Sehne {:.3}",
+        reach(mid),
+        reach(&lerp)
+    );
+    // die Haut an der Schulter dehnt sich mit der Haltung; die Mitte liegt dazwischen
+    let (lo, hi) = (r0.min(r1), r0.max(r1));
+    assert!(
+        reach(mid) > lo - 0.005 && reach(mid) < hi + 0.005,
+        "Arm bleibt lang"
+    );
+    assert!(reach(&lerp) < lo - 0.02, "Probe: Sehne verkürzt");
+    for f in &frames {
+        let min_y = f.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
+        assert!(min_y.abs() < 2e-3, "Füße am Boden: {min_y}");
+    }
+    // gleichmäßig: kein Bild springt weiter als 1,5 × der mittlere Schritt
+    let steps: Vec<f32> = frames.windows(2).map(|w| max_diff(&w[0], &w[1])).collect();
+    let mean = steps.iter().sum::<f32>() / steps.len() as f32;
+    assert!(steps.iter().all(|&s| s < 1.6 * mean), "{steps:?}");
+}

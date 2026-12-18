@@ -116,6 +116,15 @@ pub struct Design {
     pub patterns: Vec<FabricPattern>,
 }
 
+/// Farbvariante: ein benannter Stand der Oberfläche (Farben, Muster, Motive).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Colorway {
+    pub id: String,
+    pub name: String,
+    pub design: Design,
+}
+
 impl Design {
     pub fn is_empty(&self) -> bool {
         self.colors.is_empty() && self.prints.is_empty() && self.patterns.is_empty()

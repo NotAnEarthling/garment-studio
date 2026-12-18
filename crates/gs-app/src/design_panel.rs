@@ -61,6 +61,20 @@ pub struct EasyDesign {
     video_secs: f32,
     video_fps: u32,
     video_spin: bool,
+    /// Fotorealistisch (Pfadverfolgung) statt Ansichtsbild; Rauschschwelle; Licht 0 Studio, 1 Tag
+    photo: bool,
+    noise: f32,
+    light: usize,
+    /// zuletzt gebackene Oberfläche (für die Pfadverfolgung)
+    bake: Option<std::sync::Arc<gs_render::SurfaceBake>>,
+    /// laufende Pfadverfolgung
+    photo_job: Option<PhotoJob>,
+}
+
+/// Pfadverfolgung im Hintergrund: Fortschritt in Promille, Ergebnis gespeicherte Dateien.
+struct PhotoJob {
+    progress: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    handle: std::thread::JoinHandle<Result<Vec<String>, String>>,
 }
 
 impl Default for EasyDesign {
@@ -82,6 +96,11 @@ impl Default for EasyDesign {
             video_secs: 6.0,
             video_fps: 30,
             video_spin: true,
+            photo: false,
+            noise: 0.05,
+            light: 0,
+            bake: None,
+            photo_job: None,
         }
     }
 }
@@ -139,6 +158,7 @@ impl EasyDesign {
         if design.is_empty() {
             sim.cloth
                 .set_surface(&renderer, &ctx.device, &ctx.queue, None);
+            app.easy.bake = None;
             app.easy.stamp = Some((id, design, px_per_mm));
             return;
         }
@@ -171,6 +191,7 @@ impl EasyDesign {
         );
         sim.cloth
             .set_surface(&renderer, &ctx.device, &ctx.queue, Some(&bake));
+        app.easy.bake = Some(std::sync::Arc::new(bake));
         app.easy.stamp = Some((id, design, px_per_mm));
     }
 
@@ -635,7 +656,41 @@ impl EasyDesign {
             &mut app.easy.transparent,
             "Hintergrund durchsichtig (ohne Boden)",
         );
-        if ui
+        ui.checkbox(&mut app.easy.photo, "Fotorealistisch (Pfadverfolgung)")
+            .on_hover_text("Licht wird physikalisch verfolgt: weiche Schatten, Licht zwischen Stoff und Figur, Glanz je Stoffart. Dauert je nach Größe Sekunden bis Minuten.");
+        if app.easy.photo {
+            ui.horizontal(|ui| {
+                ui.label("Licht");
+                ui.selectable_value(&mut app.easy.light, 0, "Studio");
+                ui.selectable_value(&mut app.easy.light, 1, "Tageslicht");
+            });
+            ui.add(
+                egui::Slider::new(&mut app.easy.noise, 0.01..=0.2)
+                    .logarithmic(true)
+                    .text("Rauschschwelle"),
+            )
+            .on_hover_text("Kleiner = weniger Körnung, dauert länger");
+        }
+        if let Some(job) = &app.easy.photo_job {
+            let p = job.progress.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0;
+            ui.add(
+                egui::ProgressBar::new(p)
+                    .show_percentage()
+                    .text("Pfadverfolgung"),
+            );
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(200));
+            if job.handle.is_finished() {
+                let job = app.easy.photo_job.take().expect("gerade geprüft");
+                app.status = match job.handle.join() {
+                    Ok(Ok(saved)) => {
+                        format!("{} Foto(s) gespeichert: {}", saved.len(), saved.join(", "))
+                    }
+                    Ok(Err(e)) => e,
+                    Err(_) => "Pfadverfolgung abgebrochen".into(),
+                };
+            }
+        } else if ui
             .add_enabled(app.sim.is_some(), egui::Button::new("Bilder speichern …"))
             .clicked()
         {
@@ -706,6 +761,81 @@ impl EasyDesign {
             .file_stem()
             .map_or("bild".into(), |s| s.to_string_lossy().into_owned());
         let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        if app.easy.photo {
+            let cams: Vec<(std::path::PathBuf, gs_render::OrbitCamera)> = views
+                .iter()
+                .map(|(view, yaw)| {
+                    let cam = match yaw {
+                        Some(y) => frame_camera(pts(), *y, 0.08, aspect, 0.12),
+                        None => app.view3d.camera(),
+                    };
+                    let file = if views.len() == 1 {
+                        path.clone()
+                    } else {
+                        dir.join(format!("{stem}-{view}.png"))
+                    };
+                    (file, cam)
+                })
+                .collect();
+            let Some(sim) = app.sim.as_ref() else {
+                return;
+            };
+            let mut avatar = app.avatar.clone();
+            if let Some(r) = &sim.refit {
+                avatar.positions = r.body().to_vec();
+            }
+            let lighting = if app.easy.light == 1 {
+                gs_render::pathtrace::Lighting::daylight()
+            } else {
+                gs_render::pathtrace::Lighting::studio()
+            };
+            let mut project = sim.built_from.clone();
+            project.design = app.history.present().design.clone();
+            let trims = gs_mesh::build_trim_mesh(&sim.built_from, &sim.prep.mesh);
+            let pt = gs_render::pathtrace::garment_scene(
+                &project,
+                &sim.prep.mesh,
+                &x,
+                app.easy.bake.as_deref(),
+                Some(&trims),
+                app.show_avatar.then_some(&avatar),
+                lighting,
+                !app.easy.transparent,
+            );
+            let settings = gs_render::pathtrace::PtSettings {
+                noise_threshold: app.easy.noise,
+                transparent: app.easy.transparent,
+                ..Default::default()
+            };
+            let progress = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let prog = progress.clone();
+            let handle = std::thread::spawn(move || {
+                let n = cams.len() as f32;
+                let mut saved = Vec::new();
+                for (k, (file, cam)) in cams.iter().enumerate() {
+                    let img = gs_render::pathtrace::render_with_progress(
+                        &pt,
+                        cam,
+                        [w, h],
+                        &settings,
+                        |f| {
+                            prog.store(
+                                ((k as f32 + f) / n * 1000.0) as u32,
+                                std::sync::atomic::Ordering::Relaxed,
+                            )
+                        },
+                    );
+                    img.to_rgba8(settings.exposure)
+                        .save(file)
+                        .map_err(|e| format!("Bild nicht gespeichert: {e}"))?;
+                    saved.push(file.display().to_string());
+                }
+                Ok(saved)
+            });
+            app.easy.photo_job = Some(PhotoJob { progress, handle });
+            app.status = "Pfadverfolgung läuft …".into();
+            return;
+        }
         let mut saved = Vec::new();
         for (view, yaw) in &views {
             let cam = match yaw {

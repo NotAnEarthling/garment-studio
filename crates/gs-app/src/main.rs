@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod animation_panel;
 mod app;
 mod avatar_panel;
 mod design_panel;
@@ -9,13 +10,17 @@ mod export_panel;
 mod finishing_panel;
 mod grading_panel;
 mod interchange;
+mod knit_panel;
 mod library_panel;
 mod maps_panel;
+mod measures_panel;
 mod pattern_panel;
 mod pattern_view;
+mod production_panel;
 mod remote;
 mod sim;
 mod trims_panel;
+mod uv_panel;
 mod view3d;
 
 fn main() -> eframe::Result {

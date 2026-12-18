@@ -509,8 +509,11 @@ impl Human {
             let jobs: Vec<_> = (0..n)
                 .map(|k| {
                     scope.spawn(move || {
-                        let (a, _, floor) =
-                            pose_avatar_floor(&self.params, &self.rest, Some(k as f32 / n as f32));
+                        let (a, _, floor) = pose_avatar_floor(
+                            &self.params,
+                            &self.rest,
+                            Drive::Walk(k as f32 / n as f32),
+                        );
                         (a.positions, floor)
                     })
                 })
@@ -533,6 +536,57 @@ impl Human {
                 pos
             })
             .collect()
+    }
+
+    /// Animation zwischen Haltungen: `keys` sind (Zeit in s, Haltung), aufsteigend. Liefert
+    /// die Körperform alle `dt` Sekunden von der ersten bis zur letzten Zeit. Zwischen zwei
+    /// Schlüsseln drehen die Gelenke gleichmäßig beschleunigt und gebremst (Smoothstep),
+    /// Gliedmaßen behalten ihre Länge. Sitzen und Radfahren brauchen ein Requisit und
+    /// werden hier wie Stehen ohne Requisit behandelt (ohne Sitzfläche).
+    pub fn animation_bodies(&self, keys: &[(f32, Pose)], dt: f32) -> Vec<Vec<Vec3>> {
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let dt = dt.max(1e-3);
+        let mats: Vec<Vec<Mat4>> = keys
+            .iter()
+            .map(|k| pose_matrices(&self.rest, k.1))
+            .collect();
+        let t0 = keys[0].0;
+        let t1 = keys[keys.len() - 1].0;
+        let frames = ((t1 - t0) / dt).round().max(0.0) as usize + 1;
+        let bones: Vec<Vec<Mat4>> = (0..frames)
+            .map(|f| {
+                let t = t0 + f as f32 * dt;
+                let i = keys
+                    .windows(2)
+                    .position(|w| t <= w[1].0)
+                    .unwrap_or(keys.len().saturating_sub(2));
+                if keys.len() == 1 {
+                    return mats[0].clone();
+                }
+                let (a, b) = (keys[i], keys[i + 1]);
+                let s = ((t - a.0) / (b.0 - a.0).max(1e-6)).clamp(0.0, 1.0);
+                let s = s * s * (3.0 - 2.0 * s);
+                blend_bones(&self.rest, &mats[i], &mats[i + 1], s)
+            })
+            .collect();
+        let posed: Vec<(Vec<Vec3>, f32)> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = bones
+                .iter()
+                .map(|b| {
+                    scope.spawn(move || {
+                        let (a, _, floor) =
+                            pose_avatar_floor(&self.params, &self.rest, Drive::Bones(b));
+                        (a.positions, floor)
+                    })
+                })
+                .collect();
+            jobs.into_iter()
+                .map(|j| j.join().expect("Animationsbild"))
+                .collect()
+        });
+        posed.into_iter().map(|p| p.0).collect()
     }
 
     /// Länge eines Doppelschritts (m) im Gehzyklus von [`Human::walk_cycle`]. Geteilt durch
@@ -567,20 +621,96 @@ fn pose_avatar(
     rest: &Rest,
     walk: Option<f32>,
 ) -> (AvatarData, Option<SeatFit>) {
-    let (a, seat, _) = pose_avatar_floor(params, rest, walk);
+    let drive = match walk {
+        Some(p) => Drive::Walk(p),
+        None => Drive::Pose(params.pose),
+    };
+    let (a, seat, _) = pose_avatar_floor(params, rest, drive);
     (a, seat)
 }
 
-/// Wie [`pose_avatar`], liefert dazu, um wie viel die Figur abgesenkt wurde, damit sie auf
-/// dem Boden steht.
-fn pose_avatar_floor(
-    params: &HumanParams,
-    rest: &Rest,
-    walk: Option<f32>,
-) -> (AvatarData, Option<SeatFit>, f32) {
+/// Was die Knochen stellt: eine Haltung, eine Phase des Gehzyklus oder fertige
+/// Knochenmatrizen (Animation zwischen Haltungen).
+#[derive(Clone, Copy)]
+enum Drive<'a> {
+    Pose(Pose),
+    Walk(f32),
+    Bones(&'a [Mat4]),
+}
+
+/// Knochenmatrizen (Ruhe → Haltung, vor dem Absenken auf den Boden) einer Haltung.
+fn pose_matrices(rest: &Rest, pose: Pose) -> Vec<Mat4> {
     let m = model();
     let parents: Vec<Option<usize>> = m.bones.iter().map(|b| b.parent).collect();
     let mut poser = Poser::new(&parents, &rest.heads, &rest.tails);
+    let pb = pose_bones(m, rest);
+    apply_pose(&mut poser, &pb, pose);
+    poser.m
+}
+
+/// Mischt zwei Sätze Knochenmatrizen: Drehungen je Knochen relativ zum Elternknochen
+/// sphärisch, Gelenke folgen der Kette (so bleiben Arme und Beine gleich lang). Nur die
+/// Wurzel wird linear verschoben.
+fn blend_bones(rest: &Rest, a: &[Mat4], b: &[Mat4], t: f32) -> Vec<Mat4> {
+    let m = model();
+    let n = m.bones.len();
+    let rot = |x: &Mat4| x.to_scale_rotation_translation().1.normalize();
+    let mut out: Vec<Option<Mat4>> = vec![None; n];
+    let mut world_rot: Vec<glam::Quat> = vec![glam::Quat::IDENTITY; n];
+    // Eltern vor Kindern (die Reihenfolge der Daten ist nicht zugesichert)
+    fn solve(
+        i: usize,
+        m: &Model,
+        rest: &Rest,
+        a: &[Mat4],
+        b: &[Mat4],
+        t: f32,
+        out: &mut Vec<Option<Mat4>>,
+        world_rot: &mut Vec<glam::Quat>,
+        rot: &dyn Fn(&Mat4) -> glam::Quat,
+    ) {
+        if out[i].is_some() {
+            return;
+        }
+        let h = rest.heads[i];
+        let (ra, rb) = (rot(&a[i]), rot(&b[i]));
+        let (r, head) = match m.bones[i].parent {
+            Some(p) => {
+                solve(p, m, rest, a, b, t, out, world_rot, rot);
+                let (pa, pb) = (rot(&a[p]), rot(&b[p]));
+                let la = pa.inverse() * ra;
+                let mut lb = pb.inverse() * rb;
+                if la.dot(lb) < 0.0 {
+                    lb = -lb;
+                }
+                let local = la.slerp(lb, t).normalize();
+                let parent = out[p].expect("Elternknochen gerade gelöst");
+                (world_rot[p] * local, parent.transform_point3(h))
+            }
+            None => {
+                let mut rb2 = rb;
+                if ra.dot(rb2) < 0.0 {
+                    rb2 = -rb2;
+                }
+                (
+                    ra.slerp(rb2, t).normalize(),
+                    a[i].transform_point3(h).lerp(b[i].transform_point3(h), t),
+                )
+            }
+        };
+        world_rot[i] = r;
+        out[i] =
+            Some(Mat4::from_translation(head) * Mat4::from_quat(r) * Mat4::from_translation(-h));
+    }
+    for i in 0..n {
+        solve(i, m, rest, a, b, t, &mut out, &mut world_rot, &rot);
+    }
+    out.into_iter()
+        .map(|x| x.expect("alle Knochen gelöst"))
+        .collect()
+}
+
+fn pose_bones(m: &Model, rest: &Rest) -> PoseBones {
     let lr = |n: &str| [m.bone(&format!("{n}_l")), m.bone(&format!("{n}_r"))];
     let finger = |side: &str| {
         ["index", "middle", "ring", "pinky", "thumb"]
@@ -589,7 +719,7 @@ fn pose_avatar_floor(
     let body = &rest.positions[..m.body_vertex_count];
     let ground = body.iter().map(|p| p.y).fold(f32::INFINITY, f32::min);
     let height = body.iter().map(|p| p.y).fold(f32::NEG_INFINITY, f32::max) - ground;
-    let pb = PoseBones {
+    PoseBones {
         pelvis: m.bone("pelvis"),
         spine1: m.bone("spine_01"),
         neck: m.bone("neck_01"),
@@ -617,13 +747,30 @@ fn pose_avatar_floor(
                 .map(|(v, _)| *v)
                 .collect()
         }),
-    };
-    let mut seat = match walk {
-        Some(phase) => {
+    }
+}
+
+/// Wie [`pose_avatar`], liefert dazu, um wie viel die Figur abgesenkt wurde, damit sie auf
+/// dem Boden steht.
+fn pose_avatar_floor(
+    params: &HumanParams,
+    rest: &Rest,
+    drive: Drive,
+) -> (AvatarData, Option<SeatFit>, f32) {
+    let m = model();
+    let parents: Vec<Option<usize>> = m.bones.iter().map(|b| b.parent).collect();
+    let mut poser = Poser::new(&parents, &rest.heads, &rest.tails);
+    let pb = pose_bones(m, rest);
+    let mut seat = match drive {
+        Drive::Walk(phase) => {
             apply_walk(&mut poser, &pb, phase);
             None
         }
-        None => apply_pose(&mut poser, &pb, params.pose),
+        Drive::Pose(pose) => apply_pose(&mut poser, &pb, pose),
+        Drive::Bones(b) => {
+            poser.m = b.to_vec();
+            None
+        }
     };
 
     let rest_normals = vertex_normals(&rest.positions, &m.indices);

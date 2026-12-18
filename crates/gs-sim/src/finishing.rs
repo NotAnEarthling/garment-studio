@@ -1,4 +1,4 @@
-//! Stoffverarbeitung: Gummizug, Kräuseln und Einlagen.
+//! Stoffverarbeitung: Gummizug, Kräuseln, Einlagen und Dampf.
 //!
 //! Alles wirkt als Nachbearbeitung eines fertigen [`SimSetup`]: Gummizüge und
 //! Kräuselungen verkürzen die Ruhelänge der Netzkanten entlang ihrer Kante oder
@@ -96,7 +96,17 @@ pub struct FinishingReport {
     pub gathered_seam_edges: usize,
     /// Netzpunkte unter einer Einlage
     pub interfaced_vertices: usize,
+    /// Netzkanten, die Dampf schrumpft oder weitet
+    pub steamed_edges: usize,
+    /// Netzpunkte, deren Biegung eine Paspel versteift
+    pub piped_vertices: usize,
 }
+
+/// Elastizitätsmodul einer geflochtenen Baumwollkordel (Pa), grob geschätzt.
+pub const PIPING_CORD_MODULUS: f64 = 0.5e9;
+
+/// Höchstens so viel steifer wird der Stoff unter einer Paspel (hält den Löser stabil).
+pub const PIPING_MAX_STIFFENING: f64 = 2000.0;
 
 /// Punktfolge entlang des Abschnitts `from`..`to` der Kante `edge` (in Konturrichtung).
 pub fn edge_chain(info: &PieceMeshInfo, edges: usize, edge: usize, from: f64, to: f64) -> Vec<u32> {
@@ -219,6 +229,26 @@ pub fn apply_finishing(
                 report.elastic_edges += 1;
             }
         }
+        // Dampf: Ruhelänge der Kanten im Bereich ändert sich in alle Richtungen gleich
+        if !pc.steams.is_empty() {
+            let range = info.vertex_start..info.vertex_start + info.vertex_count;
+            for &k in &stretch {
+                let [a, b] = setup.pairs[k];
+                if !range.contains(&(a as usize)) || !range.contains(&(b as usize)) {
+                    continue;
+                }
+                let (pa, pb) = (r[a as usize], r[b as usize]);
+                let m = [(pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0];
+                let change: f64 = pc.steams.iter().map(|st| st.effect(m)).sum();
+                if change == 0.0 {
+                    continue;
+                }
+                // params[3] ist der Schrumpfanteil (positiv = kürzer)
+                let shrink = (setup.params[k][3] as f64 - change).clamp(-0.5, 0.8);
+                setup.params[k][3] = shrink as f32;
+                report.steamed_edges += 1;
+            }
+        }
         // Einlagen
         let range = info.vertex_start..info.vertex_start + info.vertex_count;
         for it in &pc.interfacings {
@@ -265,7 +295,10 @@ pub fn apply_finishing(
                 match ConstraintKind::from_f32(setup.params[k][2]) {
                     ConstraintKind::Stretch => setup.params[k][1] /= stretch as f32,
                     ConstraintKind::Bend => setup.params[k][1] /= bend as f32,
-                    ConstraintKind::Seam | ConstraintKind::Spread => {}
+                    ConstraintKind::Seam
+                    | ConstraintKind::Spread
+                    | ConstraintKind::Fill
+                    | ConstraintKind::Cord => {}
                 }
             }
             for (k, h) in setup.hinges.iter().enumerate() {
@@ -298,6 +331,70 @@ pub fn apply_finishing(
                     if setup.particles[v][3] > 0.0 {
                         setup.particles[v][3] = inv;
                     }
+                }
+            }
+        }
+        // Paspeln: die Kordel versteift die Kante gegen Biegen. Ihre Biegesteifigkeit EI
+        // wird auf einen Streifen von etwa einer Dreiecksbreite verteilt.
+        let fabric_b = project
+            .fabric(&pc.fabric_id)
+            .map_or(1.0e-6, |f| 0.5 * (f.bend_warp + f.bend_weft) * 1e-6)
+            .max(1e-9);
+        for pp in project
+            .trims
+            .pipings
+            .iter()
+            .filter(|x| x.side.piece_id == pc.id)
+        {
+            let line = gs_model::trims::side_polyline(pc, &pp.side, 2.0);
+            if line.len() < 2 {
+                continue;
+            }
+            let strip_mm = pc.resolution.max(2.0) * 1.1;
+            let mut mask = vec![false; setup.count];
+            let mut any = 0;
+            for v in range.clone() {
+                if line
+                    .windows(2)
+                    .any(|seg| dist_to_segment(r[v], seg[0], seg[1]) <= strip_mm)
+                {
+                    mask[v] = true;
+                    any += 1;
+                }
+            }
+            if any == 0 {
+                continue;
+            }
+            report.piped_vertices += any;
+            let factor = (1.0 + pp.bending_rigidity() / (strip_mm / 1000.0 * fabric_b))
+                .min(PIPING_MAX_STIFFENING) as f32;
+            let m = |v: u32| mask[v as usize];
+            // die Kordel dehnt sich auch kaum: Zugsteifigkeit EA einer Baumwollkordel
+            // (E ≈ 0,5 GPa) auf denselben Streifen, gemessen an der Zugsteifigkeit des Stoffs
+            let fabric_k = project
+                .fabric(&pc.fabric_id)
+                .map_or(1000.0, |f| 0.5 * (f.stretch_warp + f.stretch_weft))
+                .max(1.0);
+            let ea = PIPING_CORD_MODULUS
+                * std::f64::consts::PI
+                * (pp.diameter.clamp(1.0, 15.0) / 2000.0).powi(2);
+            let stretch_factor =
+                (1.0 + ea / (strip_mm / 1000.0) / fabric_k).min(PIPING_MAX_STIFFENING) as f32;
+            for (k, [a, b]) in setup.pairs.iter().enumerate() {
+                if !(m(*a) && m(*b)) {
+                    continue;
+                }
+                match ConstraintKind::from_f32(setup.params[k][2]) {
+                    ConstraintKind::Bend => setup.params[k][1] /= factor,
+                    ConstraintKind::Stretch => setup.params[k][1] /= stretch_factor,
+                    _ => {}
+                }
+            }
+            for (k, h) in setup.hinges.iter().enumerate() {
+                if m(h[0]) && m(h[1]) {
+                    setup.hinge_params[k][0] /= factor;
+                    // eine Kordel knickt nicht ein wie ein Gewebe: kein Einknicken
+                    setup.hinge_params[k][2] = 1.0;
                 }
             }
         }

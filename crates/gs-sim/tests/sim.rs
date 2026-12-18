@@ -830,3 +830,255 @@ fn wind_weht_den_stoff_auf_gpu_wie_auf_cpu() {
         .fold(0f32, f32::max);
     assert!(max < 0.0002, "GPU und CPU nach einem Bild mit Wind: {max}");
 }
+
+/// Faltenrock: drei Messerfalten im Vorderteil, oben zugeheftet und an den Bund
+/// genäht. Nähte schließen, nichts dringt in die Figur, der Bund bleibt so weit wie
+/// ohne Falten (die Falten legen sich zusammen statt den Bund zu dehnen).
+#[test]
+fn faltenrock_legt_die_falten_am_bund_zusammen() {
+    let avatar = build_mannequin();
+    let sdf = Sdf::for_avatar(&avatar);
+    let plain = gs_model::presets::skirt_project();
+    let project = gs_model::Command::AddPleats {
+        id: "front".into(),
+        start: [-120.0, 550.0],
+        end: [-120.0, 0.0],
+        left: true,
+        count: 3,
+        depth: 20.0,
+        spacing: 50.0,
+        tack_start: true,
+        boxed: false,
+    }
+    .apply(&plain)
+    .unwrap();
+    let run = |p: &gs_model::Project| {
+        let prep = prepare_simulation(p, &avatar);
+        let mut solver = CpuSolver::new(prep.setup.clone(), sdf.clone());
+        solver.step(180, 1.0 / 60.0);
+        metrics(&prep.setup, &solver.positions(), &sdf)
+    };
+    let (m0, m) = (run(&plain), run(&project));
+    println!(
+        "Faltenrock: Naht mittel {:.2} mm, max {:.2} mm, Dehnung mittel {:.2} % (glatt {:.2} %), max {:.1} % (glatt {:.1} %), in Figur {}, tiefster Punkt {:.3}",
+        m.seam_mean * 1000.0,
+        m.seam_max * 1000.0,
+        m.strain_mean * 100.0,
+        m0.strain_mean * 100.0,
+        m.strain_max * 100.0,
+        m0.strain_max * 100.0,
+        m.inside,
+        m.min_y
+    );
+    assert!(m.seam_mean < 0.002);
+    assert!(m.seam_max < 0.01);
+    assert_eq!(m.inside, 0);
+    assert!(m.min_y > 0.3, "der Rock hängt an der Hüfte");
+    assert!(
+        m.strain_mean < m0.strain_mean + 0.01,
+        "Falten dehnen den Rock nicht"
+    );
+}
+
+/// Kellerfaltenrock: zwei Kellerfalten im Vorderteil, oben zugeheftet und an den Bund
+/// genäht. Nähte schließen, nichts dringt in die Figur, der Bund bleibt so weit wie
+/// ohne Falten (die Falten legen sich zusammen statt den Bund zu dehnen).
+#[test]
+fn kellerfaltenrock_legt_die_falten_am_bund_zusammen() {
+    let avatar = build_mannequin();
+    let sdf = Sdf::for_avatar(&avatar);
+    let plain = gs_model::presets::skirt_project();
+    let project = gs_model::Command::AddPleats {
+        id: "front".into(),
+        start: [-120.0, 550.0],
+        end: [-120.0, 0.0],
+        left: true,
+        count: 2,
+        depth: 15.0,
+        spacing: 60.0,
+        tack_start: true,
+        boxed: true,
+    }
+    .apply(&plain)
+    .unwrap();
+    let run = |p: &gs_model::Project| {
+        let prep = prepare_simulation(p, &avatar);
+        let mut solver = CpuSolver::new(prep.setup.clone(), sdf.clone());
+        solver.step(180, 1.0 / 60.0);
+        metrics(&prep.setup, &solver.positions(), &sdf)
+    };
+    let (m0, m) = (run(&plain), run(&project));
+    println!(
+        "Kellerfaltenrock: Naht mittel {:.2} mm, max {:.2} mm, Dehnung mittel {:.2} % (glatt {:.2} %), max {:.1} % (glatt {:.1} %), in Figur {}, tiefster Punkt {:.3}",
+        m.seam_mean * 1000.0,
+        m.seam_max * 1000.0,
+        m.strain_mean * 100.0,
+        m0.strain_mean * 100.0,
+        m.strain_max * 100.0,
+        m0.strain_max * 100.0,
+        m.inside,
+        m.min_y
+    );
+    assert!(m.seam_mean < 0.002);
+    assert!(m.seam_max < 0.01);
+    assert_eq!(m.inside, 0);
+    assert!(m.min_y > 0.3, "der Rock hängt an der Hüfte");
+    assert!(
+        m.strain_mean < m0.strain_mean + 0.01,
+        "Falten dehnen den Rock nicht"
+    );
+}
+
+/// Daunenkammer: zwei gleich große Lagen vorn auf der Brust, rundum vernäht.
+/// Mit 100 g/m² Daunen (650 cuin) bauscht die Kammer in der Mitte etwa 3,8 cm auf.
+#[test]
+fn daunenkammer_bauscht_auf_die_berechnete_hoehe() {
+    // Steppkammer 300 × 300 mm flach liegend (wie eine Decke auf dem Tisch):
+    // Unterlage festgehalten, Oberstoff frei, Ränder rundum vernäht
+    use gs_model::{FillKind, Filling, Seam, SeamDirection, SeamSide};
+    let chamber = |fill: bool| {
+        let mut p = empty_project();
+        p.sim.sew_time = 0.0;
+        let mut outer = rectangle_piece("aussen", "Oberstoff", 300.0, 300.0, 0.0, 0.0);
+        outer.layer = 1;
+        let inner = rectangle_piece("innen", "Futter", 300.0, 300.0, 0.0, 0.0);
+        if fill {
+            outer.filling = Some(Filling {
+                partner: "innen".into(),
+                kind: FillKind::Down { fill_power: 650.0 },
+                weight: 100.0,
+            });
+        }
+        p.pieces = vec![outer, inner];
+        p.seams = (0..4)
+            .map(|e| {
+                Seam::simple(
+                    &format!("rand{e}"),
+                    SeamSide::whole("aussen", e),
+                    SeamSide::whole("innen", e),
+                    SeamDirection::Same,
+                )
+            })
+            .collect();
+        p
+    };
+    let stand = drape::drape_stand();
+    let sdf = drape::drape_sdf(&stand);
+    let run = |p: &Project| {
+        let mesh = build_garment_mesh(p);
+        let inner = mesh.piece("innen").unwrap();
+        let inner_range = inner.vertex_start..inner.vertex_start + inner.vertex_count;
+        // 2 m neben dem Teller, 0,8 m hoch, Oberstoff 3 mm über der Unterlage
+        let initial: Vec<Vec3> = mesh
+            .rest2d
+            .iter()
+            .enumerate()
+            .map(|(v, q)| {
+                let y = if inner_range.contains(&v) { 0.8 } else { 0.803 };
+                Vec3::new(2.0 + q[0] as f32 / 1000.0, y, -q[1] as f32 / 1000.0)
+            })
+            .collect();
+        let mut setup = build_sim_setup(p, &mesh, &initial);
+        for v in inner_range.clone() {
+            setup.particles[v][3] = 0.0;
+        }
+        let mut solver = CpuSolver::new(setup.clone(), sdf.clone());
+        solver.step(180, 1.0 / 60.0);
+        let x = solver.positions();
+        // Höhe des Oberstoffs über der Mitte
+        let a = mesh.nearest_vertex("aussen", [0.0, 150.0]).unwrap() as usize;
+        let gap = (x[a][1] - 0.8) * 1000.0;
+        (gap, metrics(&setup, &x, &sdf))
+    };
+    let loft = chamber(true).pieces[0].filling.as_ref().unwrap().loft_mm();
+    assert!((loft - 37.6).abs() < 0.1, "{loft}");
+    let (gap, m) = run(&chamber(true));
+    let (flat, _) = run(&chamber(false));
+    println!(
+        "Daunenkammer: Höhe in der Mitte {gap:.1} mm (berechnet {loft:.1} mm, ohne Füllung {flat:.1} mm), Naht max {:.2} mm",
+        m.seam_max * 1000.0
+    );
+    assert!(gap > 0.8 * loft as f32 && gap < 1.15 * loft as f32, "{gap}");
+    assert!(flat < 8.0, "{flat}");
+    assert!(m.seam_max < 0.005);
+}
+
+/// Auto-Anpassung: ein um 25 % zu schmal geschnittenes T-Shirt spannt auf der Figur. Die
+/// gemessene Querdehnung führt zu einer Streckung des Schnitts, danach ist die Spannung
+/// wieder etwa wie beim richtig weiten Shirt.
+#[test]
+fn auto_anpassung_weitet_ein_zu_enges_shirt() {
+    use gs_sim::autofit::fit_pieces;
+    let avatar = build_mannequin();
+    let sdf = Sdf::for_avatar(&avatar);
+    let plain = gs_model::presets::tshirt_project();
+    let shrink = |p: &gs_model::Project, s: &[(String, f64, f64)]| {
+        let mut q = p.clone();
+        for (id, sx, sy) in s {
+            q = gs_model::Command::ScalePiece {
+                id: id.clone(),
+                sx: *sx,
+                sy: *sy,
+            }
+            .apply(&q)
+            .unwrap();
+        }
+        q
+    };
+    let ids: Vec<String> = plain.pieces.iter().map(|p| p.id.clone()).collect();
+    let tight = shrink(
+        &plain,
+        &ids.iter()
+            .map(|i| (i.clone(), 0.75, 1.0))
+            .collect::<Vec<_>>(),
+    );
+    let run = |p: &gs_model::Project| {
+        let prep = prepare_simulation(p, &avatar);
+        let mut solver = CpuSolver::new(prep.setup.clone(), sdf.clone());
+        solver.step(180, 1.0 / 60.0);
+        let x = solver.positions();
+        (
+            metrics(&prep.setup, &x, &sdf),
+            fit_pieces(&prep.mesh, &x, 1.0),
+        )
+    };
+    let (m_plain, f_plain) = run(&plain);
+    let (m_tight, f_tight) = run(&tight);
+    let fix: Vec<(String, f64, f64)> = f_tight
+        .iter()
+        .map(|f| (f.piece_id.clone(), f.scale[0], f.scale[1]))
+        .collect();
+    let (m_fixed, _) = run(&shrink(&tight, &fix));
+    for (a, b) in f_plain.iter().zip(&f_tight) {
+        println!(
+            "{}: Dehnung x {:.3} → eng {:.3}, Vorschlag x {:.3} y {:.3}",
+            a.piece_id, a.stretch[0], b.stretch[0], b.scale[0], b.scale[1]
+        );
+    }
+    println!(
+        "Dehnung mittel: richtig {:.2} %, eng {:.2} %, angepasst {:.2} %; Naht max angepasst {:.2} mm",
+        m_plain.strain_mean * 100.0,
+        m_tight.strain_mean * 100.0,
+        m_fixed.strain_mean * 100.0,
+        m_fixed.seam_max * 1000.0
+    );
+    let body = |f: &[gs_sim::autofit::PieceFit]| {
+        f.iter()
+            .filter(|p| p.piece_id == "front" || p.piece_id == "back")
+            .map(|p| p.scale[0])
+            .fold(f64::MAX, f64::min)
+    };
+    assert!(
+        body(&f_tight) > 1.05,
+        "Rumpf wird weiter: {}",
+        body(&f_tight)
+    );
+    assert!(m_tight.strain_mean > m_plain.strain_mean + 0.005);
+    assert!(
+        m_fixed.strain_mean
+            < m_tight.strain_mean - 0.5 * (m_tight.strain_mean - m_plain.strain_mean),
+        "Spannung mindestens zur Hälfte abgebaut"
+    );
+    assert_eq!(m_fixed.inside, 0);
+    assert!(m_fixed.seam_max < 0.01);
+}

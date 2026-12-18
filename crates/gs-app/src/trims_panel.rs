@@ -46,7 +46,7 @@ impl GarmentApp {
         ui.heading("Zubehör");
         let t = &project.trims;
         if t.is_empty() {
-            ui.weak("Noch keins. Werkzeuge Steppnaht (T), Knopf (B), Knopfloch (H), Reißverschluss (Z).");
+            ui.weak("Noch keins. Werkzeuge Steppnaht (T), Knopf (B), Knopfloch (H), Reißverschluss (Z), Heften (J).");
             return;
         }
         egui::ScrollArea::vertical()
@@ -91,6 +91,60 @@ impl GarmentApp {
             go |= color(ui, &mut e.color, "Garnfarbe");
             if go && e != *x {
                 self.run(Command::SetTrim(Trim::Topstitch(e)));
+            }
+        } else if let Some(x) = t.tacks.iter().find(|x| x.id == id) {
+            ui.label(egui::RichText::new("Heftstich").strong());
+            let mut e = x.clone();
+            let mut go = false;
+            go |= slider(ui, &mut e.length, 0.0..=100.0, "Fadenlänge", " mm");
+            go |= slider(ui, &mut e.strength, 0.0..=1.0, "Heftstärke", "");
+            if go && e != *x {
+                self.run(Command::SetTrim(Trim::Tack(e)));
+            }
+        } else if let Some(x) = t.lacings.iter().find(|x| x.id == id) {
+            ui.label(egui::RichText::new("Schnürung").strong());
+            let mut e = x.clone();
+            let mut go = false;
+            go |= slider(
+                ui,
+                &mut e.gap,
+                0.0..=150.0,
+                "Reihenabstand angezogen",
+                " mm",
+            );
+            go |= slider(ui, &mut e.cord, 1.0..=12.0, "Schnur", " mm");
+            go |= color(ui, &mut e.color, "Schnurfarbe");
+            go |= color(ui, &mut e.eyelet_color, "Ösenfarbe");
+            let len: f64 = e.segment_targets().iter().sum();
+            ui.weak(format!(
+                "{} Ösen, Schnur zwischen den Ösen {:.0} mm",
+                e.eyelets.len(),
+                len
+            ));
+            if go && e != *x {
+                self.run(Command::SetTrim(Trim::Lacing(e)));
+            }
+        } else if let Some(x) = t.pipings.iter().find(|x| x.id == id) {
+            ui.label(egui::RichText::new("Paspel").strong());
+            let mut e = x.clone();
+            let mut go = false;
+            go |= slider(ui, &mut e.diameter, 1.0..=15.0, "Durchmesser", " mm");
+            go |= ui.checkbox(&mut e.caps, "Enden abgeschlossen").changed();
+            go |= color(ui, &mut e.color, "Farbe");
+            ui.weak(format!("Gewicht {:.1} g/m", e.grams_per_m()));
+            if go && e != *x {
+                self.run(Command::SetTrim(Trim::Piping(e)));
+            }
+        } else if let Some(x) = t.hook_loops.iter().find(|x| x.id == id) {
+            ui.label(egui::RichText::new("Klettverschluss").strong());
+            let mut e = x.clone();
+            let mut go = false;
+            go |= slider(ui, &mut e.width, 10.0..=100.0, "Bandbreite", " mm");
+            go |= ui.checkbox(&mut e.fastened, "geschlossen").changed();
+            go |= color(ui, &mut e.color, "Bandfarbe");
+            ui.weak("Das Hakenband ist dunkel, das Flauschband hell gezeichnet.");
+            if go && e != *x {
+                self.run(Command::SetTrim(Trim::HookLoop(e)));
             }
         } else if let Some(x) = t.buttons.iter().find(|x| x.id == id) {
             ui.label(egui::RichText::new("Knopf").strong());

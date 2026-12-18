@@ -6,6 +6,19 @@ use gs_mesh::GarmentMesh;
 use gs_model::{PieceState, Project, SimSettings};
 use std::collections::HashMap;
 
+/// Nachgiebigkeit eines halb so starken Heftstichs (m/N): gibt bei 1 N um 1 mm nach.
+const TACK_COMPLIANCE: f64 = 1e-3;
+/// Füllung: Lagenpunkte weiter als das gelten nicht als Gegenpunkte (m).
+const FILL_MATCH_M: f32 = 0.06;
+/// Nachgiebigkeit der Füllung (m/N): Daunen geben unter Last nach, ohne zu kollabieren.
+const FILL_COMPLIANCE: f32 = 2e-3;
+/// Klettverschluss hält fest, gibt aber unter Last etwas nach (m/N)
+const HOOK_LOOP_COMPLIANCE: f32 = 1e-5;
+/// Schnur dehnt sich unter Zug nur wenig (m/N)
+const CORD_COMPLIANCE: f32 = 1e-5;
+/// Nachgiebigkeit, mit der die Füllung zu weit aufgegangene Lagen zurückholt
+const FILL_PULL_COMPLIANCE: f32 = 2e-2;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConstraintKind {
     Stretch = 0,
@@ -14,6 +27,13 @@ pub enum ConstraintKind {
     /// Mindestabstand: schiebt nur auseinander, wenn die Punkte näher sind
     /// (offene Reißverschlusskanten)
     Spread = 3,
+    /// Füllung (Daunen, Watte): drückt fest auf die Bauschhöhe auseinander und
+    /// zieht weich zurück, wenn die Lagen weiter aufgehen (begrenztes
+    /// Füllvolumen); Raffung-Feld = Nachgiebigkeit beim Zurückziehen
+    Fill = 4,
+    /// Schnur: zieht wie eine Naht während der Nähzeit auf die Länge `min`
+    /// zusammen, wirkt aber nur auf Zug (eine Schnur drückt nicht)
+    Cord = 5,
 }
 
 impl ConstraintKind {
@@ -22,6 +42,8 @@ impl ConstraintKind {
             0 => Self::Stretch,
             1 => Self::Bend,
             3 => Self::Spread,
+            4 => Self::Fill,
+            5 => Self::Cord,
             _ => Self::Seam,
         }
     }
@@ -320,6 +342,59 @@ fn add_trim_mass(project: &Project, mesh: &GarmentMesh, mass: &mut [f64]) {
             mass[v] += b.weight / 1000.0 / under.len() as f64;
         }
     }
+    // Schnürungen: Ösen plus Schnur, jedes Schnurstück halb auf seine beiden Ösen
+    for l in &project.trims.lacings {
+        let vs: Vec<Option<u32>> = l
+            .eyelets
+            .iter()
+            .map(|e| mesh.nearest_vertex(&e.piece_id, e.at))
+            .collect();
+        for v in vs.iter().flatten() {
+            mass[*v as usize] += gs_model::Lacing::EYELET_GRAMS / 1000.0;
+        }
+        let per_mm = l.cord_grams_per_m() / 1000.0 / 1000.0;
+        for (k, len) in l.segment_targets().into_iter().enumerate() {
+            for v in [vs[k], vs[k + 1]].into_iter().flatten() {
+                mass[v as usize] += per_mm * len / 2.0;
+            }
+        }
+    }
+    // Paspeln: Gewicht je Meter entlang der Kante
+    for x in &project.trims.pipings {
+        let Some(pc) = project.piece(&x.side.piece_id) else {
+            continue;
+        };
+        let poly = gs_model::trims::side_polyline(pc, &x.side, pc.resolution.max(2.0));
+        let len: f64 = poly
+            .windows(2)
+            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .sum();
+        let kg = x.grams_per_m() / 1000.0 * len / 1000.0 / poly.len() as f64;
+        for p in &poly {
+            if let Some(v) = mesh.nearest_vertex(&x.side.piece_id, *p) {
+                mass[v as usize] += kg;
+            }
+        }
+    }
+    // Klettbänder: Flächengewicht mal Bandfläche, auf die Stellen des Bandes verteilt
+    for h in &project.trims.hook_loops {
+        let samples = hook_loop_samples(h, 10.0);
+        let w = if h.width.is_finite() {
+            h.width.clamp(10.0, 100.0)
+        } else {
+            25.0
+        };
+        for (k, (pid, a, b)) in h.strips().into_iter().enumerate() {
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let kg = gs_model::HookLoop::TAPE_AREAL_KG_M2 * len * w / 1e6 / samples.len() as f64;
+            for s in &samples {
+                let p = if k == 0 { s.0 } else { s.1 };
+                if let Some(v) = mesh.nearest_vertex(pid, p) {
+                    mass[v as usize] += kg;
+                }
+            }
+        }
+    }
     for z in &project.trims.zippers {
         for side in z.sides() {
             let Some(pc) = project.piece(&side.piece_id) else {
@@ -338,6 +413,41 @@ fn add_trim_mass(project: &Project, mesh: &GarmentMesh, mass: &mut [f64]) {
             }
         }
     }
+}
+
+/// Stellen auf Haken- und Flauschband, die aufeinandergehören: drei Reihen über
+/// die Bandbreite, längs etwa alle `step` mm; je Paar (Haken, Flausch) im Teil.
+pub fn hook_loop_samples(h: &gs_model::HookLoop, step: f64) -> Vec<([f64; 2], [f64; 2])> {
+    let frame = |a: [f64; 2], b: [f64; 2]| {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let l = d[0].hypot(d[1]).max(1e-9);
+        (l, [-d[1] / l, d[0] / l])
+    };
+    let (lh, nh) = frame(h.hook_start, h.hook_end);
+    let (ll, nl) = frame(h.loop_start, h.loop_end);
+    let n = ((lh.max(ll) / step.max(1.0)).ceil() as usize).clamp(1, 2000);
+    let w = if h.width.is_finite() {
+        h.width.clamp(10.0, 100.0)
+    } else {
+        25.0
+    };
+    let lerp = |a: [f64; 2], b: [f64; 2], t: f64, nrm: [f64; 2], o: f64| {
+        [
+            a[0] + (b[0] - a[0]) * t + nrm[0] * o,
+            a[1] + (b[1] - a[1]) * t + nrm[1] * o,
+        ]
+    };
+    let mut out = Vec::with_capacity((n + 1) * 3);
+    for k in 0..=n {
+        let t = k as f64 / n as f64;
+        for o in [-w / 3.0, 0.0, w / 3.0] {
+            out.push((
+                lerp(h.hook_start, h.hook_end, t, nh, o),
+                lerp(h.loop_start, h.loop_end, t, nl, o),
+            ));
+        }
+    }
+    out
 }
 
 /// Faltlinien halten ihren Winkel deutlich steifer als normaler Stoff
@@ -552,6 +662,163 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             min,
         });
     }
+    // Heftstiche: wie eine Naht zusammengezogen, aber nur bis auf die Fadenlänge
+    // und ohne Verschweißen
+    for t in &project.trims.tacks {
+        let (Some(v), Some(w)) = (
+            mesh.nearest_vertex(&t.a_piece, t.a_at),
+            mesh.nearest_vertex(&t.b_piece, t.b_at),
+        ) else {
+            continue;
+        };
+        let strength = if t.strength.is_finite() {
+            t.strength.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        if v == w || strength <= 0.0 {
+            continue;
+        }
+        list.push(Raw {
+            i: v,
+            j: w,
+            rest: initial[v as usize].distance(initial[w as usize]),
+            compliance: (TACK_COMPLIANCE * (1.0 - strength) / strength) as f32,
+            kind: ConstraintKind::Seam,
+            min: (t.length.clamp(0.0, 500.0) / 1000.0) as f32,
+        });
+    }
+
+    // Klettverschluss (geschlossen): jeder Netzpunkt unter dem Hakenband wird an
+    // die entsprechende Stelle des Flauschbands gezogen. Die Netze beider Bänder
+    // passen nicht Punkt auf Punkt; der Versatz in der Fläche bleibt als
+    // Mindestabstand stehen, sonst zögen sich die Paare gegenseitig schief.
+    for h in project.trims.hook_loops.iter().filter(|h| h.fastened) {
+        let (Some(ih), Some(_)) = (mesh.piece(&h.hook_piece), mesh.piece(&h.loop_piece)) else {
+            continue;
+        };
+        let w = if h.width.is_finite() {
+            h.width.clamp(10.0, 100.0)
+        } else {
+            25.0
+        };
+        let frame = |a: [f64; 2], b: [f64; 2]| {
+            let d = [b[0] - a[0], b[1] - a[1]];
+            let l = d[0].hypot(d[1]).max(1e-9);
+            (l, [d[0] / l, d[1] / l], [-d[1] / l, d[0] / l])
+        };
+        let (lh, th, nh) = frame(h.hook_start, h.hook_end);
+        let (ll, tl, nl) = frame(h.loop_start, h.loop_end);
+        for v in ih.vertex_start..ih.vertex_start + ih.vertex_count {
+            let p = [r[v][0] - h.hook_start[0], r[v][1] - h.hook_start[1]];
+            let along = p[0] * th[0] + p[1] * th[1];
+            let across = p[0] * nh[0] + p[1] * nh[1];
+            if !(-1.0..=lh + 1.0).contains(&along) || across.abs() > w / 2.0 {
+                continue;
+            }
+            let s = along.clamp(0.0, lh) / lh * ll;
+            let q = [
+                h.loop_start[0] + tl[0] * s + nl[0] * across,
+                h.loop_start[1] + tl[1] * s + nl[1] * across,
+            ];
+            let Some(wv) = mesh.nearest_vertex(&h.loop_piece, q) else {
+                continue;
+            };
+            let wu = wv as usize;
+            if wu == v {
+                continue;
+            }
+            let off = (r[wu][0] - q[0]).hypot(r[wu][1] - q[1]) / 1000.0;
+            list.push(Raw {
+                i: v as u32,
+                j: wv,
+                rest: initial[v].distance(initial[wu]),
+                compliance: HOOK_LOOP_COMPLIANCE,
+                kind: ConstraintKind::Seam,
+                min: (contact[v][0].max(contact[wu][0]) * 1.2).max(off as f32),
+            });
+        }
+    }
+
+    // Schnürungen: jedes Schnurstück zieht beim Nähen auf seine Ziellänge
+    for l in &project.trims.lacings {
+        let targets = l.segment_targets();
+        for (k, w) in l.eyelets.windows(2).enumerate() {
+            let (Some(v), Some(u)) = (
+                mesh.nearest_vertex(&w[0].piece_id, w[0].at),
+                mesh.nearest_vertex(&w[1].piece_id, w[1].at),
+            ) else {
+                continue;
+            };
+            if v == u {
+                continue;
+            }
+            list.push(Raw {
+                i: v,
+                j: u,
+                rest: initial[v as usize].distance(initial[u as usize]),
+                compliance: CORD_COMPLIANCE,
+                kind: ConstraintKind::Cord,
+                min: (targets[k] / 1000.0) as f32,
+            });
+        }
+    }
+
+    // Füllung: die beiden Lagen einer Kammer auseinanderdrücken (Kissenprofil) und
+    // das Füllgewicht auf beide verteilen
+    let mut fill_mass = vec![0f64; n];
+    for (pi, pc) in project.pieces.iter().enumerate() {
+        let Some(fill) = &pc.filling else { continue };
+        let (Some(ia), Some(ib)) = (
+            mesh.pieces.iter().find(|x| x.piece_index == pi),
+            mesh.piece(&fill.partner),
+        ) else {
+            continue;
+        };
+        let loft = fill.loft_mm();
+        if loft <= 0.0 {
+            continue;
+        }
+        let poly = gs_model::geometry::outline_polygon(&pc.outline, 16);
+        let b_range = ib.vertex_start..ib.vertex_start + ib.vertex_count;
+        // Rundung zum Rand: auf 1,5 Bauschhöhen steigt die Höhe von 0 auf voll
+        let ramp = 1.5 * loft;
+        for v in ia.vertex_start..ia.vertex_start + ia.vertex_count {
+            let d = gs_model::geometry::dist_to_polygon(r[v], &poly);
+            let s = (d / ramp).min(1.0);
+            let h = loft * (1.0 - (1.0 - s) * (1.0 - s));
+            // Gegenpunkt: nächster Punkt der Partnerlage in der Ausgangslage
+            let Some(w) = b_range.clone().min_by(|&a, &b| {
+                initial[a]
+                    .distance_squared(initial[v])
+                    .total_cmp(&initial[b].distance_squared(initial[v]))
+            }) else {
+                continue;
+            };
+            if initial[w].distance(initial[v]) > FILL_MATCH_M {
+                continue;
+            }
+            if h > 0.5 {
+                list.push(Raw {
+                    i: v as u32,
+                    j: w as u32,
+                    rest: (h / 1000.0) as f32,
+                    compliance: FILL_COMPLIANCE,
+                    kind: ConstraintKind::Fill,
+                    min: FILL_PULL_COMPLIANCE,
+                });
+            }
+        }
+        // Füllgewicht: Fläche des Teils mal g/m², halb auf jede Lage
+        let area_m2 = gs_model::geometry::area(&pc.outline) / 1e6;
+        let grams = area_m2 * fill.weight.clamp(0.0, 2000.0);
+        for info in [ia, ib] {
+            let per = grams / 2.0 / 1000.0 / info.vertex_count.max(1) as f64;
+            for v in info.vertex_start..info.vertex_start + info.vertex_count {
+                fill_mass[v] += per;
+            }
+        }
+    }
 
     for ([i, j], gap) in &mesh.open_pairs {
         list.push(Raw {
@@ -616,6 +883,17 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         weld_offsets,
         settings: project.sim.clone(),
     };
+    for (v, add) in fill_mass.into_iter().enumerate() {
+        let w = setup.free_inv_mass[v];
+        if add <= 0.0 || w <= 0.0 {
+            continue;
+        }
+        let inv = (1.0 / (1.0 / w as f64 + add)) as f32;
+        setup.free_inv_mass[v] = inv;
+        if setup.particles[v][3] > 0.0 {
+            setup.particles[v][3] = inv;
+        }
+    }
     // Gummizug, Kräuseln, Einlagen
     let before: Vec<[f32; 4]> = setup.params.clone();
     crate::finishing::apply_finishing(project, mesh, &mut setup);
@@ -644,8 +922,8 @@ fn finish_membranes(setup: &mut SimSetup, before: &[[f32; 4]]) {
             .iter()
             .filter_map(|&(a, b)| pair_of.get(&(a.min(b), a.max(b))).copied())
             .collect();
-        if ks.iter().any(|&k| setup.params[k][3] > 0.0) {
-            // gerafft: Kantenfedern statt Membran
+        if ks.iter().any(|&k| setup.params[k][3] != 0.0) {
+            // gerafft oder gedämpft: Kantenfedern statt Membran
             for &k in &ks {
                 keep[k] = true;
             }

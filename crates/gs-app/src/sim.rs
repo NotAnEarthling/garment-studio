@@ -41,6 +41,11 @@ pub fn structure_key(project: &Project) -> String {
     p.pins.clear();
     // Farben und Druckmotive ändern nur die Darstellung
     p.design = Default::default();
+    // Maßpunkte messen nur
+    p.measures.clear();
+    p.colorways.clear();
+    p.animation.clear();
+    p.bom_prices.clear();
     p.trims = sim_trims(project);
     for pc in &mut p.pieces {
         if pc.state == PieceState::Frozen {
@@ -64,6 +69,17 @@ fn sim_trims(project: &Project) -> gs_model::Trims {
         h.color = [0; 3];
         h.length = 0.0;
         h.angle = 0.0;
+    }
+    for x in &mut t.pipings {
+        x.color = [0; 3];
+        x.caps = false;
+    }
+    for l in &mut t.lacings {
+        l.color = [0; 3];
+        l.eyelet_color = [0; 3];
+    }
+    for h in &mut t.hook_loops {
+        h.color = [0; 3];
     }
     for z in &mut t.zippers {
         z.teeth_color = [0; 3];
@@ -127,6 +143,8 @@ pub const REFIT_SETTLE_FRAMES: usize = 30;
 
 /// Gehen: Phasen eines Doppelschritts und Bilder je Phase (ein Doppelschritt ≈ 1,2 s).
 pub const WALK_PHASES: usize = 18;
+/// Animation: Bilder (je 1/60 s) zwischen zwei berechneten Körperformen.
+pub const ANIMATION_FRAMES_PER_STAGE: usize = 4;
 pub const WALK_FRAMES_PER_PHASE: usize = 4;
 /// Dauer eines Doppelschritts (s) bei 60 Simulationsbildern je Sekunde
 pub const WALK_CYCLE_SECONDS: f32 = (WALK_PHASES * WALK_FRAMES_PER_PHASE) as f32 / 60.0;
@@ -288,6 +306,26 @@ impl Simulation {
         self.running = true;
     }
 
+    /// Animation starten (siehe [`RefitRun::animate`]).
+    pub fn start_animation(&mut self, plan: RefitPlan, start: usize, time: f32) {
+        self.walk_speed = 0.0;
+        self.solver.as_dyn().set_time(time);
+        self.refit = Some(RefitRun::animate(
+            plan,
+            &self.prep.setup,
+            ANIMATION_FRAMES_PER_STAGE,
+            start,
+            0,
+        ));
+        self.resume = true;
+        self.running = true;
+    }
+
+    /// Läuft gerade eine Animation?
+    pub fn animating(&self) -> bool {
+        self.refit.as_ref().is_some_and(|r| r.is_animation())
+    }
+
     /// Geht die Figur gerade?
     pub fn walking(&self) -> bool {
         self.refit.as_ref().is_some_and(|r| r.is_looping())
@@ -337,7 +375,7 @@ impl Simulation {
             }
         }
         // beim Gehen passt das Abstandsfeld der stehenden Figur nicht
-        if self.frames.is_multiple_of(30) && !self.walking() {
+        if self.frames.is_multiple_of(30) && !self.walking() && !self.animating() {
             self.update_metrics(sdf);
         }
         out

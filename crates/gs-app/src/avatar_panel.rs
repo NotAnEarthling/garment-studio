@@ -85,6 +85,17 @@ impl AvatarPanel {
         (avatar.positions == self.human.avatar.positions).then(|| self.human.walk_cycle(phases))
     }
 
+    /// Körperformen einer Animation (siehe [`gs_avatar::human::Human::animation_bodies`]).
+    pub fn animation_bodies(
+        &self,
+        avatar: &AvatarData,
+        keys: &[(f32, gs_avatar::human::Pose)],
+        dt: f32,
+    ) -> Option<Vec<Vec<glam::Vec3>>> {
+        (avatar.positions == self.human.avatar.positions)
+            .then(|| self.human.animation_bodies(keys, dt))
+    }
+
     /// Länge eines Doppelschritts (m) der Figur dieses Fensters.
     pub fn walk_stride(&self) -> f32 {
         self.human.walk_stride()
