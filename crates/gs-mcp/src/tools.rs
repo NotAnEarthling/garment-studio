@@ -172,7 +172,7 @@ pub fn list() -> Vec<Value> {
              AddElastic, SetElastic, RemoveElastic, AddInterfacing, SetInterfacing, \
              RemoveInterfacing, SetGrading, SetActiveSize, SetGrade, AutoGrade, \
              AddPleats ({\"id\", \"start\", \"end\", \"left\", \"count\", \"depth\", \"spacing\", \
-             \"tackStart\"}: Messerfalten), SpreadFan ({\"id\", \"start\", \"end\", \"left\", \
+             \"tackStart\", \"boxed\"}: Messer- oder Kellerfalten), SpreadFan ({\"id\", \"start\", \"end\", \"left\", \
              \"amount\"}: Fülle auffächern), SetSteam ({\"pieceId\", \"steam\": {\"id\", \"at\", \
              \"radius\", \"hardness\", \"amount\"}}: Dampf, negativ schrumpft), RemoveSteam, \
              SetFilling ({\"pieceId\", \"filling\": {\"partner\", \"kind\": {\"type\": \"down\", \

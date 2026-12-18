@@ -32,6 +32,7 @@ fn pleats(p: &Project, tack: bool) -> Project {
         depth: 30.0,
         spacing: 30.0,
         tack_start: tack,
+        boxed: false,
     }
     .apply(p)
     .unwrap()
@@ -130,4 +131,49 @@ fn fuelle_faechert_oben_auf_und_laesst_unten_gleich() {
     assert!((grow - tri).abs() < 1.0, "{grow} vs {tri}");
     // Naht rechts wandert mit und bleibt 600 mm lang
     assert!((seam_length(&q, &q.seams[0].a) - 600.0).abs() < 0.01);
+}
+
+#[test]
+fn kellerfalten_machen_das_teil_um_vier_tiefen_je_falte_breiter() {
+    let p = rect();
+    let q = Command::AddPleats {
+        id: "r".into(),
+        start: [-100.0, 600.0],
+        end: [-100.0, 0.0],
+        left: true,
+        count: 2,
+        depth: 25.0,
+        spacing: 60.0,
+        tack_start: true,
+        boxed: true,
+    }
+    .apply(&p)
+    .unwrap();
+    let pc = q.piece("r").unwrap();
+    let b = bounds(&outline_polygon(&pc.outline, 8));
+    // 2 Falten × 4 × 2,5 cm = 20 cm breiter
+    assert!((b.max_x - b.min_x - 600.0).abs() < 0.01, "{b:?}");
+    let lines = &pc.internal_lines;
+    assert_eq!(lines.len(), 8);
+    // sichtbare Brüche an den Lückenkanten (−100 und −100 + 100), verdeckte bei d und 3d
+    let mut xs: Vec<(f64, f64)> = lines
+        .iter()
+        .map(|l| (l.points[0][0], l.fold_angle))
+        .collect();
+    xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let expect = [
+        (-100.0, 360.0),
+        (-75.0, 0.0),
+        (-25.0, 0.0),
+        (0.0, 360.0),
+        (60.0, 360.0),
+        (85.0, 0.0),
+        (135.0, 0.0),
+        (160.0, 360.0),
+    ];
+    for (got, want) in xs.iter().zip(expect) {
+        assert!((got.0 - want.0).abs() < 0.01 && got.1 == want.1, "{xs:?}");
+    }
+    // zugeheftet: je Falte eine Naht, die die Lückenkante auf sich selbst faltet
+    assert_eq!(q.seams.len(), 1 + 2);
 }

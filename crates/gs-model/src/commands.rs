@@ -323,7 +323,7 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
     },
-    /// Legt `count` Messerfalten ein: das Teil wird parallel zur Linie `start`→`end`
+    /// Legt `count` Messer- oder Kellerfalten ein (`boxed`): das Teil wird parallel zur Linie `start`→`end`
     /// (von Kante zu Kante) aufgeschnitten und je Falte um 2 × `depth` mm breiter;
     /// die Falten folgen im Abstand `spacing` zur Seite `left` (links in
     /// Linienrichtung) bzw. rechts. Je Falte entstehen ein Innenbruch (360°) und ein
@@ -340,6 +340,10 @@ pub enum Command {
         spacing: f64,
         #[serde(default)]
         tack_start: bool,
+        /// Kellerfalten statt Messerfalten: je Falte 4 × `depth` breiter, zwei Brüche
+        /// stoßen außen in der Mitte aneinander, zwei liegen innen
+        #[serde(default)]
+        boxed: bool,
     },
     /// Fülle (Schlitzen und Spreizen): schneidet an der Linie `start`→`end` auf und
     /// dreht die Seite `left`/rechts um das Linienende, bis die Lücke am
@@ -1368,16 +1372,20 @@ impl Command {
                 depth,
                 spacing,
                 tack_start,
+                boxed,
             } => spread::add_pleats(
                 p,
                 id,
                 *start,
                 *end,
                 *left,
-                *count,
-                *depth,
-                *spacing,
-                *tack_start,
+                spread::PleatShape {
+                    count: *count,
+                    depth: *depth,
+                    spacing: *spacing,
+                    tack_start: *tack_start,
+                    boxed: *boxed,
+                },
             ),
             Command::SpreadFan {
                 id,

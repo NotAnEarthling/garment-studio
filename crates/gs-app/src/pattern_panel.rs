@@ -242,6 +242,7 @@ struct PleatSettings {
     tack: bool,
     left: bool,
     amount: f64,
+    boxed: bool,
 }
 
 impl Default for PleatSettings {
@@ -254,6 +255,7 @@ impl Default for PleatSettings {
             tack: true,
             left: true,
             amount: 100.0,
+            boxed: false,
         }
     }
 }
@@ -294,6 +296,10 @@ impl GarmentApp {
                 })
                 .response
                 .on_hover_text("In Laufrichtung der Linie gesehen");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut st.boxed, false, "Messerfalten");
+                    ui.selectable_value(&mut st.boxed, true, "Kellerfalten");
+                });
                 ui.add(egui::Slider::new(&mut st.count, 1..=20).text("Falten"));
                 ui.add(
                     egui::Slider::new(&mut st.depth, 5.0..=100.0)
@@ -308,10 +314,18 @@ impl GarmentApp {
                 ui.checkbox(&mut st.tack, "Am Linienanfang zuheften (Bund)");
                 let line = &pc.internal_lines[st.line];
                 let (start, end) = (line.points[0], line.points[1]);
-                if ui
-                    .button("Messerfalten einlegen")
-                    .on_hover_text("Teil wird je Falte um 2 × Tiefe breiter; Innen- und Außenbruch als Linien")
-                    .clicked()
+                let (label, hint) = if st.boxed {
+                    (
+                        "Kellerfalten einlegen",
+                        "Teil wird je Falte um 4 × Tiefe breiter; zwei Brüche stoßen außen in der Mitte aneinander",
+                    )
+                } else {
+                    (
+                        "Messerfalten einlegen",
+                        "Teil wird je Falte um 2 × Tiefe breiter; Innen- und Außenbruch als Linien",
+                    )
+                };
+                if ui.button(label).on_hover_text(hint).clicked()
                 {
                     self.run(Command::AddPleats {
                         id: pc.id.clone(),
@@ -322,6 +336,7 @@ impl GarmentApp {
                         depth: st.depth,
                         spacing: st.spacing,
                         tack_start: st.tack,
+                        boxed: st.boxed,
                     });
                 }
                 ui.separator();

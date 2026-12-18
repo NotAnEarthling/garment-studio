@@ -203,17 +203,30 @@ fn frame(a: P2, b: P2, left: bool) -> Result<(P2, P2), String> {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Anzahl, Tiefe, Abstand und Art der Falten.
+pub(super) struct PleatShape {
+    pub count: u32,
+    pub depth: f64,
+    pub spacing: f64,
+    pub tack_start: bool,
+    pub boxed: bool,
+}
+
 pub(super) fn add_pleats(
     p: &Project,
     id: &str,
     start: P2,
     end: P2,
     left: bool,
-    count: u32,
-    depth: f64,
-    spacing: f64,
-    tack_start: bool,
+    shape: PleatShape,
 ) -> Result<Project, String> {
+    let PleatShape {
+        count,
+        depth,
+        spacing,
+        tack_start,
+        boxed,
+    } = shape;
     if !(1..=60).contains(&count) {
         return Err("Anzahl der Falten: 1 bis 60".into());
     }
@@ -224,7 +237,15 @@ pub(super) fn add_pleats(
         return Err("Faltenabstand darf nicht negativ sein".into());
     }
     let (_, n) = frame(start, end, left)?;
-    let w = 2.0 * depth;
+    let w = if boxed { 4.0 * depth } else { 2.0 * depth };
+    // Brüche ab der Lückenkante: Messerfalte innen bei d (sichtbar), außen bei 2d;
+    // Kellerfalte: sichtbare Brüche an beiden Lückenkanten (stoßen beim Legen in der
+    // Mitte aneinander), verdeckte bei d und 3d (Unterlage)
+    let folds: Vec<(f64, f64)> = if boxed {
+        vec![(0.0, 360.0), (depth, 0.0), (3.0 * depth, 0.0), (w, 360.0)]
+    } else {
+        vec![(depth, 360.0), (w, 0.0)]
+    };
     let mut next = p.clone();
     let mut pos = 0.0; // Lage der aktuellen Falte (aktuelle Koordinaten) längs n
     for _ in 0..count {
@@ -232,10 +253,8 @@ pub(super) fn add_pleats(
         let (a, b) = (add(start, off), add(end, off));
         let (q, gaps) = spread_once(&next, id, a, b, n, Motion::Shift(scale(n, w)))?;
         next = q;
-        // Messerfalte: Innenbruch bei Tiefe d, Außenbruch bei 2d (dort liegt der
-        // Stoff jenseits der Falte nach dem Legen wieder an der Schnittlinie).
         let idx = next.piece_index(id).unwrap();
-        for (o, angle) in [(depth, 360.0), (w, 0.0)] {
+        for &(o, angle) in &folds {
             let line = InternalLine {
                 id: next.fresh_id("falte"),
                 points: vec![add(gaps.start, scale(n, o)), add(gaps.end, scale(n, o))],

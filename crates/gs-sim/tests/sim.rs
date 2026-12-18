@@ -848,6 +848,7 @@ fn faltenrock_legt_die_falten_am_bund_zusammen() {
         depth: 20.0,
         spacing: 50.0,
         tack_start: true,
+        boxed: false,
     }
     .apply(&plain)
     .unwrap();
@@ -860,6 +861,55 @@ fn faltenrock_legt_die_falten_am_bund_zusammen() {
     let (m0, m) = (run(&plain), run(&project));
     println!(
         "Faltenrock: Naht mittel {:.2} mm, max {:.2} mm, Dehnung mittel {:.2} % (glatt {:.2} %), max {:.1} % (glatt {:.1} %), in Figur {}, tiefster Punkt {:.3}",
+        m.seam_mean * 1000.0,
+        m.seam_max * 1000.0,
+        m.strain_mean * 100.0,
+        m0.strain_mean * 100.0,
+        m.strain_max * 100.0,
+        m0.strain_max * 100.0,
+        m.inside,
+        m.min_y
+    );
+    assert!(m.seam_mean < 0.002);
+    assert!(m.seam_max < 0.01);
+    assert_eq!(m.inside, 0);
+    assert!(m.min_y > 0.3, "der Rock hängt an der Hüfte");
+    assert!(
+        m.strain_mean < m0.strain_mean + 0.01,
+        "Falten dehnen den Rock nicht"
+    );
+}
+
+/// Kellerfaltenrock: zwei Kellerfalten im Vorderteil, oben zugeheftet und an den Bund
+/// genäht. Nähte schließen, nichts dringt in die Figur, der Bund bleibt so weit wie
+/// ohne Falten (die Falten legen sich zusammen statt den Bund zu dehnen).
+#[test]
+fn kellerfaltenrock_legt_die_falten_am_bund_zusammen() {
+    let avatar = build_mannequin();
+    let sdf = Sdf::for_avatar(&avatar);
+    let plain = gs_model::presets::skirt_project();
+    let project = gs_model::Command::AddPleats {
+        id: "front".into(),
+        start: [-120.0, 550.0],
+        end: [-120.0, 0.0],
+        left: true,
+        count: 2,
+        depth: 15.0,
+        spacing: 60.0,
+        tack_start: true,
+        boxed: true,
+    }
+    .apply(&plain)
+    .unwrap();
+    let run = |p: &gs_model::Project| {
+        let prep = prepare_simulation(p, &avatar);
+        let mut solver = CpuSolver::new(prep.setup.clone(), sdf.clone());
+        solver.step(180, 1.0 / 60.0);
+        metrics(&prep.setup, &solver.positions(), &sdf)
+    };
+    let (m0, m) = (run(&plain), run(&project));
+    println!(
+        "Kellerfaltenrock: Naht mittel {:.2} mm, max {:.2} mm, Dehnung mittel {:.2} % (glatt {:.2} %), max {:.1} % (glatt {:.1} %), in Figur {}, tiefster Punkt {:.3}",
         m.seam_mean * 1000.0,
         m.seam_max * 1000.0,
         m.strain_mean * 100.0,
