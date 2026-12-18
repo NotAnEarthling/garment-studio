@@ -102,6 +102,9 @@ pub struct FinishingReport {
     pub piped_vertices: usize,
 }
 
+/// Elastizitätsmodul einer geflochtenen Baumwollkordel (Pa), grob geschätzt.
+pub const PIPING_CORD_MODULUS: f64 = 0.5e9;
+
 /// Höchstens so viel steifer wird der Stoff unter einer Paspel (hält den Löser stabil).
 pub const PIPING_MAX_STIFFENING: f64 = 2000.0;
 
@@ -366,17 +369,32 @@ pub fn apply_finishing(
             let factor = (1.0 + pp.bending_rigidity() / (strip_mm / 1000.0 * fabric_b))
                 .min(PIPING_MAX_STIFFENING) as f32;
             let m = |v: u32| mask[v as usize];
+            // die Kordel dehnt sich auch kaum: Zugsteifigkeit EA einer Baumwollkordel
+            // (E ≈ 0,5 GPa) auf denselben Streifen, gemessen an der Zugsteifigkeit des Stoffs
+            let fabric_k = project
+                .fabric(&pc.fabric_id)
+                .map_or(1000.0, |f| 0.5 * (f.stretch_warp + f.stretch_weft))
+                .max(1.0);
+            let ea = PIPING_CORD_MODULUS
+                * std::f64::consts::PI
+                * (pp.diameter.clamp(1.0, 15.0) / 2000.0).powi(2);
+            let stretch_factor =
+                (1.0 + ea / (strip_mm / 1000.0) / fabric_k).min(PIPING_MAX_STIFFENING) as f32;
             for (k, [a, b]) in setup.pairs.iter().enumerate() {
-                if m(*a)
-                    && m(*b)
-                    && ConstraintKind::from_f32(setup.params[k][2]) == ConstraintKind::Bend
-                {
-                    setup.params[k][1] /= factor;
+                if !(m(*a) && m(*b)) {
+                    continue;
+                }
+                match ConstraintKind::from_f32(setup.params[k][2]) {
+                    ConstraintKind::Bend => setup.params[k][1] /= factor,
+                    ConstraintKind::Stretch => setup.params[k][1] /= stretch_factor,
+                    _ => {}
                 }
             }
             for (k, h) in setup.hinges.iter().enumerate() {
                 if m(h[0]) && m(h[1]) {
                     setup.hinge_params[k][0] /= factor;
+                    // eine Kordel knickt nicht ein wie ein Gewebe: kein Einknicken
+                    setup.hinge_params[k][2] = 1.0;
                 }
             }
         }

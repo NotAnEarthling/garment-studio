@@ -449,38 +449,60 @@ fn schnuerung_zieht_die_oesenreihen_auf_den_abstand() {
     }
 }
 
-/// Paspel rundum: die Kordel versteift den Rand, die Probe fällt in weniger, größeren
-/// Falten (höherer Fallkoeffizient), obwohl die Paspel den Rand auch beschwert
-/// (gemessen: ohne 0,273, mit 3-mm-Paspel 0,308).
+/// Paspel als Freiträger: ein 55 × 40 mm Jerseystreifen, 15 mm eingespannt (40 mm frei).
+/// Nach Peirce (Biegelänge c = (EI/w)^⅓): ohne Paspel c ≈ 8 mm, der Streifen hängt fast
+/// senkrecht (Spitze ≈ 4 cm tiefer). Zwei 3-mm-Paspeln an den Längskanten tragen ihn
+/// samt ihrem Gewicht mit c ≈ 3 cm: Sehnenwinkel um 15°, Spitze ≈ 1 cm tiefer.
 #[test]
-fn paspel_versteift_den_rand_im_fallversuch() {
-    let (_, plain) = drape_with(|_| {}, 3.0);
-    let piped = |diameter: f64| {
-        let mut project = drape_project(&jersey(), 12.0);
-        let n = project.pieces[0].outline.len();
-        for e in 0..n {
-            let mut x = Piping::new(&format!("p{e}"), SeamSide::whole(&project.pieces[0].id, e));
-            x.diameter = diameter;
-            project.trims.pipings.push(x);
+fn paspel_versteift_den_rand() {
+    let droop = |piped: bool| {
+        let mut p = presets::empty_project();
+        p.pins.clear();
+        let mut pc = rectangle_piece("s", "Streifen", 55.0, 40.0, 0.0, 0.0);
+        pc.fabric_id = jersey().id;
+        pc.resolution = 10.0;
+        p.fabrics = vec![jersey()];
+        p.pieces = vec![pc];
+        p.sim.sew_time = 0.0;
+        if piped {
+            for e in [0, 2] {
+                p.trims
+                    .pipings
+                    .push(Piping::new(&format!("p{e}"), SeamSide::whole("s", e)));
+            }
         }
-        project.sim.sew_time = 0.5;
-        let (mesh, initial) = drape_initial(&project);
-        let mut setup = build_sim_setup(&project, &mesh, &initial);
-        let report = apply_finishing(&project, &mesh, &mut setup);
-        assert!(report.piped_vertices > 20, "{report:?}");
-        let mut solver = CpuSolver::new(
-            build_sim_setup(&project, &mesh, &initial),
-            drape_sdf(&drape_stand()),
-        );
-        solver.step(180, 1.0 / 60.0);
-        evaluate_drape(&solver.positions()).coefficient
+        let mesh = gs_mesh::build_garment_mesh(&p);
+        let y0 = 1.5f32;
+        let initial: Vec<Vec3> = mesh
+            .rest2d
+            .iter()
+            .map(|q| Vec3::new(q[0] as f32 / 1000.0, y0, -q[1] as f32 / 1000.0))
+            .collect();
+        let mut setup = build_sim_setup(&p, &mesh, &initial);
+        let report = apply_finishing(&p, &mesh, &mut setup);
+        assert_eq!(report.piped_vertices > 0, piped, "{report:?}");
+        let x_min = initial.iter().map(|v| v.x).fold(f32::MAX, f32::min);
+        let x_max = initial.iter().map(|v| v.x).fold(f32::MIN, f32::max);
+        let mut solver = CpuSolver::new(setup, drape_sdf(&drape_stand()));
+        for (i, v) in initial.iter().enumerate() {
+            if v.x < x_min + 0.015 {
+                solver.set_fixed(i, Some(*v));
+            }
+        }
+        solver.step(240, 1.0 / 60.0);
+        let x = solver.positions();
+        initial
+            .iter()
+            .zip(&x)
+            .filter(|(v, _)| v.x > x_max - 0.005)
+            .map(|(_, q)| y0 - q[1])
+            .fold(0.0f32, f32::max)
     };
-    let a = evaluate_drape(&plain).coefficient;
-    let b = piped(3.0);
-    let c = piped(5.0);
-    println!("Fallkoeffizient ohne {a:.3}, Paspel 3 mm {b:.3}, 5 mm {c:.3}");
-    assert!(b > a + 0.025, "ohne {a}, mit Paspel {b}");
-    // dickere Kordel: Versteifung ist im Löser gesättigt, das höhere Gewicht zieht den
-    // Rand wieder etwas herunter; steifer als ohne Paspel bleibt sie
-    assert!(c > a, "ohne {a}, 5 mm {c}");
+    let (plain, piped) = (droop(false), droop(true));
+    println!("Freiträger 40 mm frei: Spitze sinkt ohne Paspel {plain:.3} m, mit {piped:.3} m");
+    assert!(plain > 0.03, "Jersey hängt herab: {plain}");
+    assert!(
+        piped < 0.02 && piped < 0.5 * plain,
+        "Paspel trägt: {piped} / {plain}"
+    );
 }
