@@ -4,6 +4,7 @@
 //! oder die als PNG gespeichert wird.
 
 mod camera;
+pub mod knit;
 pub mod mockup;
 pub mod pathtrace;
 mod renderer;
