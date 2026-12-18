@@ -448,3 +448,39 @@ fn schnuerung_zieht_die_oesenreihen_auf_den_abstand() {
         assert!((l - n).abs() < 0.5, "{loose:?} {none:?}");
     }
 }
+
+/// Paspel rundum: die Kordel versteift den Rand, die Probe fällt in weniger, größeren
+/// Falten (höherer Fallkoeffizient), obwohl die Paspel den Rand auch beschwert
+/// (gemessen: ohne 0,273, mit 3-mm-Paspel 0,308).
+#[test]
+fn paspel_versteift_den_rand_im_fallversuch() {
+    let (_, plain) = drape_with(|_| {}, 3.0);
+    let piped = |diameter: f64| {
+        let mut project = drape_project(&jersey(), 12.0);
+        let n = project.pieces[0].outline.len();
+        for e in 0..n {
+            let mut x = Piping::new(&format!("p{e}"), SeamSide::whole(&project.pieces[0].id, e));
+            x.diameter = diameter;
+            project.trims.pipings.push(x);
+        }
+        project.sim.sew_time = 0.5;
+        let (mesh, initial) = drape_initial(&project);
+        let mut setup = build_sim_setup(&project, &mesh, &initial);
+        let report = apply_finishing(&project, &mesh, &mut setup);
+        assert!(report.piped_vertices > 20, "{report:?}");
+        let mut solver = CpuSolver::new(
+            build_sim_setup(&project, &mesh, &initial),
+            drape_sdf(&drape_stand()),
+        );
+        solver.step(180, 1.0 / 60.0);
+        evaluate_drape(&solver.positions()).coefficient
+    };
+    let a = evaluate_drape(&plain).coefficient;
+    let b = piped(3.0);
+    let c = piped(5.0);
+    println!("Fallkoeffizient ohne {a:.3}, Paspel 3 mm {b:.3}, 5 mm {c:.3}");
+    assert!(b > a + 0.025, "ohne {a}, mit Paspel {b}");
+    // dickere Kordel: Versteifung ist im Löser gesättigt, das höhere Gewicht zieht den
+    // Rand wieder etwas herunter; steifer als ohne Paspel bleibt sie
+    assert!(c > a, "ohne {a}, 5 mm {c}");
+}

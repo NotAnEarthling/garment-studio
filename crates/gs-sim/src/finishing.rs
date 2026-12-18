@@ -98,7 +98,12 @@ pub struct FinishingReport {
     pub interfaced_vertices: usize,
     /// Netzkanten, die Dampf schrumpft oder weitet
     pub steamed_edges: usize,
+    /// Netzpunkte, deren Biegung eine Paspel versteift
+    pub piped_vertices: usize,
 }
+
+/// Höchstens so viel steifer wird der Stoff unter einer Paspel (hält den Löser stabil).
+pub const PIPING_MAX_STIFFENING: f64 = 2000.0;
 
 /// Punktfolge entlang des Abschnitts `from`..`to` der Kante `edge` (in Konturrichtung).
 pub fn edge_chain(info: &PieceMeshInfo, edges: usize, edge: usize, from: f64, to: f64) -> Vec<u32> {
@@ -323,6 +328,55 @@ pub fn apply_finishing(
                     if setup.particles[v][3] > 0.0 {
                         setup.particles[v][3] = inv;
                     }
+                }
+            }
+        }
+        // Paspeln: die Kordel versteift die Kante gegen Biegen. Ihre Biegesteifigkeit EI
+        // wird auf einen Streifen von etwa einer Dreiecksbreite verteilt.
+        let fabric_b = project
+            .fabric(&pc.fabric_id)
+            .map_or(1.0e-6, |f| 0.5 * (f.bend_warp + f.bend_weft) * 1e-6)
+            .max(1e-9);
+        for pp in project
+            .trims
+            .pipings
+            .iter()
+            .filter(|x| x.side.piece_id == pc.id)
+        {
+            let line = gs_model::trims::side_polyline(pc, &pp.side, 2.0);
+            if line.len() < 2 {
+                continue;
+            }
+            let strip_mm = pc.resolution.max(2.0) * 1.1;
+            let mut mask = vec![false; setup.count];
+            let mut any = 0;
+            for v in range.clone() {
+                if line
+                    .windows(2)
+                    .any(|seg| dist_to_segment(r[v], seg[0], seg[1]) <= strip_mm)
+                {
+                    mask[v] = true;
+                    any += 1;
+                }
+            }
+            if any == 0 {
+                continue;
+            }
+            report.piped_vertices += any;
+            let factor = (1.0 + pp.bending_rigidity() / (strip_mm / 1000.0 * fabric_b))
+                .min(PIPING_MAX_STIFFENING) as f32;
+            let m = |v: u32| mask[v as usize];
+            for (k, [a, b]) in setup.pairs.iter().enumerate() {
+                if m(*a)
+                    && m(*b)
+                    && ConstraintKind::from_f32(setup.params[k][2]) == ConstraintKind::Bend
+                {
+                    setup.params[k][1] /= factor;
+                }
+            }
+            for (k, h) in setup.hinges.iter().enumerate() {
+                if m(h[0]) && m(h[1]) {
+                    setup.hinge_params[k][0] /= factor;
                 }
             }
         }

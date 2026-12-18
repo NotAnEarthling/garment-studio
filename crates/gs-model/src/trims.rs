@@ -335,6 +335,19 @@ impl Piping {
             caps: true,
         }
     }
+    /// Biegesteifigkeit EI der Paspel (N·m²). Geschätzt aus der Biegelänge einer 3-mm-
+    /// Baumwollpaspel von etwa 3,5 cm (Freiträgerversuch nach Peirce: EI = w·c³ mit
+    /// w = 7,9 g/m · g), für andere Durchmesser wie ein Vollstab mit d⁴.
+    pub fn bending_rigidity(&self) -> f64 {
+        let d = if self.diameter.is_finite() {
+            self.diameter.clamp(1.0, 15.0)
+        } else {
+            3.0
+        };
+        let w = 7.94e-3 * 9.81;
+        w * 0.035f64.powi(3) * (d / 3.0).powi(4)
+    }
+
     /// Gewicht je Meter (g): Baumwollkordel (um 0,5 g/cm³ geflochten) plus
     /// Bezugsstreifen aus 150-g/m²-Stoff (Umfang + 2 × 10 mm Nahtzugabe).
     pub fn grams_per_m(&self) -> f64 {
