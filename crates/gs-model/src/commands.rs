@@ -5,9 +5,13 @@ use crate::geometry::{
     P2, bounds, dist_to_polygon, edge_control_points, edge_length, edge_table_default, is_straight,
     outline_polygon, param_at_fraction, point_at_fraction, point_in_polygon, split_bezier,
 };
-use crate::trims::{Button, Buttonhole, Topstitch, Zipper};
+use crate::trims::{Button, Buttonhole, HookLoop, Lacing, Piping, Tack, Topstitch, Zipper};
 use crate::types::*;
 use serde::{Deserialize, Serialize};
+
+mod cut;
+mod spread;
+mod trace;
 
 /// Ein Stück Zubehör (für [`Command::SetTrim`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -16,6 +20,10 @@ pub enum Trim {
     Button(Button),
     Buttonhole(Buttonhole),
     Zipper(Zipper),
+    Tack(Tack),
+    HookLoop(HookLoop),
+    Piping(Piping),
+    Lacing(Lacing),
 }
 
 impl Trim {
@@ -25,6 +33,10 @@ impl Trim {
             Trim::Button(x) => &x.id,
             Trim::Buttonhole(x) => &x.id,
             Trim::Zipper(x) => &x.id,
+            Trim::Tack(x) => &x.id,
+            Trim::HookLoop(x) => &x.id,
+            Trim::Piping(x) => &x.id,
+            Trim::Lacing(x) => &x.id,
         }
     }
 }
@@ -247,6 +259,122 @@ pub enum Command {
         width: f64,
         length: f64,
     },
+    /// Teilt ein Teil entlang der Innenlinie `line_id` in zwei; der Teil auf der
+    /// rechten Seite der Linie (in Laufrichtung) wird zum neuen Teil `new_id`. Mit
+    /// `seam_id` verbindet eine Naht die Schnittkanten (Schneiden und Nähen), ohne
+    /// werden nur die Teile getrennt. Reicht die Linie nicht ganz bis an die Kontur,
+    /// wird sie bis dorthin verlängert (höchstens 5 cm).
+    CutPiece {
+        id: String,
+        line_id: String,
+        new_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seam_id: Option<String>,
+    },
+    /// Zeichnet die Fläche um den Punkt `at` (mm im Teil) als neues Teil `new_id`
+    /// nach. Begrenzt wird sie von der Kontur und den Innenlinien, die von Kontur zu
+    /// Kontur reichen; liegt der Punkt in einer Innenform, wird deren Kontur das
+    /// neue Teil. Das Ausgangsteil bleibt unverändert, das neue liegt eine Lage
+    /// weiter außen (z. B. aufgesetzte Tasche aus eingezeichneten Linien).
+    TraceArea {
+        id: String,
+        at: Vec2,
+        new_id: String,
+    },
+    /// Nachzeichnen im Linienmodus: gewählte Konturkanten und Innenlinien, die zusammen eine
+    /// Fläche umschließen, als neues Teil (`new_id`) oder mit `as_shape` als Innenform
+    TraceLines {
+        id: String,
+        #[serde(default)]
+        edges: Vec<usize>,
+        #[serde(default)]
+        lines: Vec<String>,
+        new_id: String,
+        #[serde(default)]
+        as_shape: bool,
+    },
+    /// Setzt eine Dampfstelle (Schrumpfen oder Weiten) oder ersetzt die mit derselben Kennung.
+    SetSteam {
+        piece_id: String,
+        steam: Steam,
+    },
+    /// Setzt oder entfernt die Füllung (Daunen, Vlies) zwischen dem Teil und seiner Partnerlage.
+    SetFilling {
+        piece_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        filling: Option<Filling>,
+    },
+    /// Entfernt eine Dampfstelle; ohne `id` alle des Teils.
+    /// Legt einen Maßpunkt an oder ersetzt den mit gleicher `id`.
+    SetMeasure(Measure),
+    /// Animation der Figur setzen (leer = keine)
+    SetAnimation(Vec<AnimationKey>),
+    /// Teil in 2D-x um `sx` und in 2D-y um `sy` um seine Mitte strecken (0,5 … 2),
+    /// samt Innenlinien, Innenformen, Dampfstellen, Nadeln und Zubehörpunkten
+    ScalePiece {
+        id: String,
+        sx: f64,
+        sy: f64,
+    },
+    /// Preis je Einheit (€) einer Stücklistenzeile setzen (`None` entfernt ihn)
+    SetBomPrice {
+        key: String,
+        price: Option<f64>,
+    },
+    /// Setzt die UV-Lage eines Teils (`None`: automatisch anordnen).
+    SetUv {
+        piece_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uv: Option<UvIsland>,
+    },
+    /// Speichert die aktuelle Oberfläche als Farbvariante (neu oder überschreibt
+    /// die mit gleicher `id`).
+    SaveColorway {
+        id: String,
+        name: String,
+    },
+    /// Übernimmt die Oberfläche einer Farbvariante.
+    ApplyColorway(String),
+    RemoveColorway(String),
+    RemoveMeasure(String),
+    RemoveSteam {
+        piece_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
+    /// Legt `count` Messer- oder Kellerfalten ein (`boxed`): das Teil wird parallel zur Linie `start`→`end`
+    /// (von Kante zu Kante) aufgeschnitten und je Falte um 2 × `depth` mm breiter;
+    /// die Falten folgen im Abstand `spacing` zur Seite `left` (links in
+    /// Linienrichtung) bzw. rechts. Je Falte entstehen ein Innenbruch (360°) und ein
+    /// Außenbruch (0°). Mit `tack_start` werden die Falten an der Kante beim
+    /// Linienanfang zugeheftet (wie beim Annähen an den Bund).
+    AddPleats {
+        id: String,
+        start: Vec2,
+        end: Vec2,
+        #[serde(default)]
+        left: bool,
+        count: u32,
+        depth: f64,
+        spacing: f64,
+        #[serde(default)]
+        tack_start: bool,
+        /// Kellerfalten statt Messerfalten: je Falte 4 × `depth` breiter, zwei Brüche
+        /// stoßen außen in der Mitte aneinander, zwei liegen innen
+        #[serde(default)]
+        boxed: bool,
+    },
+    /// Fülle (Schlitzen und Spreizen): schneidet an der Linie `start`→`end` auf und
+    /// dreht die Seite `left`/rechts um das Linienende, bis die Lücke am
+    /// Linienanfang `amount` mm breit ist.
+    SpreadFan {
+        id: String,
+        start: Vec2,
+        end: Vec2,
+        #[serde(default)]
+        left: bool,
+        amount: f64,
+    },
 }
 
 /// Spiegelachse für [`Command::MirrorPiece`].
@@ -306,12 +434,51 @@ fn map_seam_sides(p: &mut Project, piece_id: &str, f: impl Fn(&SeamSide) -> Opti
             Some(s.clone())
         }
     };
+    // Maßpunkte: als winziger Abschnitt durch dieselbe Abbildung schicken
+    p.measures = p
+        .measures
+        .iter()
+        .filter_map(|m| {
+            let mut m = m.clone();
+            for pt in [&mut m.a, &mut m.b] {
+                if pt.piece_id != piece_id {
+                    continue;
+                }
+                const D: f64 = 1e-4;
+                let (from, to) = if pt.t + D <= 1.0 {
+                    (pt.t, pt.t + D)
+                } else {
+                    (pt.t - D, pt.t)
+                };
+                let s = f(&SeamSide {
+                    piece_id: piece_id.to_string(),
+                    edge: pt.edge,
+                    from,
+                    to,
+                })?;
+                pt.t = if from == pt.t { s.from } else { s.to };
+                pt.edge = s.edge;
+                pt.piece_id = s.piece_id;
+            }
+            Some(m)
+        })
+        .collect();
     let t = &mut p.trims;
     t.topstitches = t
         .topstitches
         .iter()
         .filter_map(|x| {
             Some(Topstitch {
+                side: one(&x.side)?,
+                ..x.clone()
+            })
+        })
+        .collect();
+    t.pipings = t
+        .pipings
+        .iter()
+        .filter_map(|x| {
+            Some(Piping {
                 side: one(&x.side)?,
                 ..x.clone()
             })
@@ -399,6 +566,10 @@ fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
         Trim::Button(_) => t.buttons.iter().any(|x| x.id == id),
         Trim::Buttonhole(_) => t.buttonholes.iter().any(|x| x.id == id),
         Trim::Zipper(_) => t.zippers.iter().any(|x| x.id == id),
+        Trim::Tack(_) => t.tacks.iter().any(|x| x.id == id),
+        Trim::HookLoop(_) => t.hook_loops.iter().any(|x| x.id == id),
+        Trim::Piping(_) => t.pipings.iter().any(|x| x.id == id),
+        Trim::Lacing(_) => t.lacings.iter().any(|x| x.id == id),
     };
     if exists && !kind_matches {
         return Err(format!("Kennung {id} gehört zu anderem Zubehör"));
@@ -462,6 +633,26 @@ fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
             }
             upsert(&mut t.buttonholes, x, |e| e.id == id);
         }
+        Trim::Tack(x) => {
+            for (pid, at) in [(&x.a_piece, x.a_at), (&x.b_piece, x.b_at)] {
+                let pc = p
+                    .piece(pid)
+                    .ok_or_else(|| format!("Teil {pid} gibt es nicht"))?;
+                if !inside_piece(pc, at) {
+                    return Err("Heftstelle muss im Teil liegen".into());
+                }
+            }
+            if x.a_piece == x.b_piece && (x.a_at[0] - x.b_at[0]).hypot(x.a_at[1] - x.b_at[1]) < 1.0
+            {
+                return Err("Die beiden Heftstellen fallen zusammen".into());
+            }
+            let x = Tack {
+                length: pos(x.length, 0.0, 500.0),
+                strength: pos(x.strength, 0.0, 1.0),
+                ..x.clone()
+            };
+            upsert(&mut t.tacks, x, |e| e.id == id);
+        }
         Trim::Zipper(x) => {
             check_side(p, &x.a)?;
             check_side(p, &x.b)?;
@@ -475,6 +666,65 @@ fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
                 ..x.clone()
             };
             upsert(&mut t.zippers, x, |e| e.id == id);
+        }
+        Trim::HookLoop(x) => {
+            for (pid, a, b) in x.strips() {
+                let pc = p
+                    .piece(pid)
+                    .ok_or_else(|| format!("Teil {pid} gibt es nicht"))?;
+                if !inside_piece(pc, a) || !inside_piece(pc, b) {
+                    return Err("Klettband muss ganz im Teil liegen".into());
+                }
+                if (a[0] - b[0]).hypot(a[1] - b[1]) < 5.0 {
+                    return Err("Klettband muss mindestens 5 mm lang sein".into());
+                }
+            }
+            if x.hook_piece == x.loop_piece {
+                let mid = |a: Vec2, b: Vec2| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                let (m1, m2) = (mid(x.hook_start, x.hook_end), mid(x.loop_start, x.loop_end));
+                if (m1[0] - m2[0]).hypot(m1[1] - m2[1]) < 1.0 {
+                    return Err("Haken- und Flauschband liegen aufeinander".into());
+                }
+            }
+            let x = HookLoop {
+                width: pos(x.width, 10.0, 100.0),
+                ..x.clone()
+            };
+            upsert(&mut t.hook_loops, x, |e| e.id == id);
+        }
+        Trim::Piping(x) => {
+            check_side(p, &x.side)?;
+            let x = Piping {
+                diameter: pos(x.diameter, 1.0, 15.0),
+                ..x.clone()
+            };
+            upsert(&mut t.pipings, x, |e| e.id == id);
+        }
+        Trim::Lacing(x) => {
+            if x.eyelets.len() < 2 {
+                return Err("Eine Schnürung braucht mindestens zwei Ösen".into());
+            }
+            for e in &x.eyelets {
+                let pc = p
+                    .piece(&e.piece_id)
+                    .ok_or_else(|| format!("Teil {} gibt es nicht", e.piece_id))?;
+                if !inside_piece(pc, e.at) {
+                    return Err("Öse muss im Teil liegen".into());
+                }
+            }
+            for w in x.eyelets.windows(2) {
+                if w[0].piece_id == w[1].piece_id
+                    && (w[0].at[0] - w[1].at[0]).hypot(w[0].at[1] - w[1].at[1]) < 3.0
+                {
+                    return Err("Zwei Ösen nacheinander fallen zusammen".into());
+                }
+            }
+            let x = Lacing {
+                cord: pos(x.cord, 1.0, 12.0),
+                gap: pos(x.gap, 0.0, 300.0),
+                ..x.clone()
+            };
+            upsert(&mut t.lacings, x, |e| e.id == id);
         }
     }
     Ok(next)
@@ -494,6 +744,130 @@ impl Command {
                 next.pieces.push(piece.clone());
                 Ok(next)
             }
+            Command::SetUv { piece_id, uv } => {
+                if let Some(u) = uv
+                    && !(u.offset.iter().all(|v| v.is_finite())
+                        && u.rotation.is_finite()
+                        && u.scale.is_finite()
+                        && u.scale > 0.0)
+                {
+                    return Err("UV-Lage ungültig".into());
+                }
+                map_piece(p, piece_id, |pc| {
+                    pc.uv = uv.clone();
+                    Ok(())
+                })
+            }
+            Command::SaveColorway { id, name } => {
+                if id.is_empty() || name.trim().is_empty() {
+                    return Err("Farbvariante braucht Kennung und Namen".into());
+                }
+                let mut next = p.clone();
+                let cw = crate::design::Colorway {
+                    id: id.clone(),
+                    name: name.trim().to_string(),
+                    design: p.design.clone(),
+                };
+                match next.colorways.iter_mut().find(|c| &c.id == id) {
+                    Some(c) => *c = cw,
+                    None => next.colorways.push(cw),
+                }
+                Ok(next)
+            }
+            Command::ApplyColorway(id) => {
+                let cw = p
+                    .colorways
+                    .iter()
+                    .find(|c| &c.id == id)
+                    .ok_or_else(|| format!("Farbvariante {id} gibt es nicht"))?;
+                let mut next = p.clone();
+                // nur Einträge zu Teilen, die es noch gibt
+                let mut d = cw.design.clone();
+                d.colors.retain(|c| p.piece(&c.piece_id).is_some());
+                d.prints.retain(|x| p.piece(&x.piece_id).is_some());
+                next.design = d;
+                Ok(next)
+            }
+            Command::RemoveColorway(id) => {
+                let mut next = p.clone();
+                let n = next.colorways.len();
+                next.colorways.retain(|c| &c.id != id);
+                if next.colorways.len() == n {
+                    return Err(format!("Farbvariante {id} gibt es nicht"));
+                }
+                Ok(next)
+            }
+            Command::SetMeasure(m) => {
+                if m.id.is_empty() {
+                    return Err("Maßpunkt braucht eine Kennung".into());
+                }
+                if m.a.piece_id != m.b.piece_id {
+                    return Err("Beide Maßpunkte müssen auf demselben Teil liegen".into());
+                }
+                for pt in [&m.a, &m.b] {
+                    let pc = p
+                        .piece(&pt.piece_id)
+                        .ok_or_else(|| format!("Teil {} gibt es nicht", pt.piece_id))?;
+                    if pt.edge >= pc.outline.len() || !(0.0..=1.0).contains(&pt.t) {
+                        return Err("Maßpunkt muss auf einer Kante liegen".into());
+                    }
+                }
+                if m.length(p).is_none_or(|l| l < 0.5) {
+                    return Err("Die Messstrecke hat keine Länge".into());
+                }
+                let mut next = p.clone();
+                match next.measures.iter_mut().find(|x| x.id == m.id) {
+                    Some(x) => *x = m.clone(),
+                    None => next.measures.push(m.clone()),
+                }
+                Ok(next)
+            }
+            Command::ScalePiece { id, sx, sy } => scale_piece(p, id, *sx, *sy),
+            Command::SetBomPrice { key, price } => {
+                let mut next = p.clone();
+                match price {
+                    Some(v) if !v.is_finite() || *v < 0.0 => {
+                        return Err("Preis muss eine Zahl ab 0 sein".into());
+                    }
+                    Some(v) => {
+                        next.bom_prices.insert(key.clone(), *v);
+                    }
+                    None => {
+                        next.bom_prices.remove(key);
+                    }
+                }
+                Ok(next)
+            }
+            Command::SetAnimation(keys) => {
+                let mut last = -1.0f64;
+                for k in keys {
+                    if !k.time.is_finite() || k.time < 0.0 || k.time > 120.0 {
+                        return Err("Zeiten liegen zwischen 0 und 120 s".into());
+                    }
+                    if k.time <= last + 0.05 {
+                        return Err(
+                            "Schlüssel brauchen aufsteigende Zeiten (mindestens 0,05 s Abstand)"
+                                .into(),
+                        );
+                    }
+                    if !ANIMATION_POSES.iter().any(|(id, _)| *id == k.pose) {
+                        return Err(format!("Haltung {} gibt es für Animationen nicht", k.pose));
+                    }
+                    last = k.time;
+                }
+                let mut next = p.clone();
+                next.animation = keys.clone();
+                Ok(next)
+            }
+            Command::RemoveMeasure(id) => {
+                let mut next = p.clone();
+                let n = next.measures.len();
+                next.measures.retain(|m| &m.id != id);
+                if next.measures.len() == n {
+                    return Err(format!("Maßpunkt {id} gibt es nicht"));
+                }
+                Ok(next)
+            }
             Command::RemovePiece(id) => {
                 let mut next = p.clone();
                 next.pieces.retain(|x| &x.id != id);
@@ -502,6 +876,13 @@ impl Command {
                 next.trims.remove_piece(id);
                 next.design.prints.retain(|x| &x.piece_id != id);
                 next.design.colors.retain(|x| &x.piece_id != id);
+                next.measures
+                    .retain(|m| &m.a.piece_id != id && &m.b.piece_id != id);
+                for pc in &mut next.pieces {
+                    if pc.filling.as_ref().is_some_and(|f| &f.partner == id) {
+                        pc.filling = None;
+                    }
+                }
                 Ok(next)
             }
             Command::RenamePiece { id, name } => map_piece(p, id, |pc| {
@@ -955,6 +1336,91 @@ impl Command {
                 depth,
                 seam_id,
             } => add_dart(p, id, *edge, *fraction, *width, *depth, seam_id),
+            Command::CutPiece {
+                id,
+                line_id,
+                new_id,
+                seam_id,
+            } => cut::cut_piece(p, id, line_id, new_id, seam_id.as_deref()),
+            Command::TraceArea { id, at, new_id } => trace::trace_area(p, id, *at, new_id),
+            Command::TraceLines {
+                id,
+                edges,
+                lines,
+                new_id,
+                as_shape,
+            } => trace::trace_lines(p, id, edges, lines, new_id, *as_shape),
+            Command::SetSteam { piece_id, steam } => map_piece(p, piece_id, |pc| {
+                if !inside_piece(pc, steam.at) {
+                    return Err("Die Dampfstelle muss im Teil liegen".into());
+                }
+                if !(steam.amount.is_finite() && (-0.5..=0.5).contains(&steam.amount)) {
+                    return Err("Dampf: Änderung zwischen −50 % und +50 %".into());
+                }
+                match pc.steams.iter_mut().find(|s| s.id == steam.id) {
+                    Some(s) => *s = steam.clone(),
+                    None => pc.steams.push(steam.clone()),
+                }
+                Ok(())
+            }),
+            Command::SetFilling { piece_id, filling } => {
+                if let Some(f) = filling {
+                    if p.piece(&f.partner).is_none() || &f.partner == piece_id {
+                        return Err("Die Füllung braucht eine zweite Lage (anderes Teil)".into());
+                    }
+                    if !(f.weight.is_finite() && (0.0..=2000.0).contains(&f.weight)) {
+                        return Err("Füllgewicht 0 bis 2000 g/m²".into());
+                    }
+                }
+                map_piece(p, piece_id, |pc| {
+                    pc.filling = filling.clone();
+                    Ok(())
+                })
+            }
+            Command::RemoveSteam { piece_id, id } => map_piece(p, piece_id, |pc| {
+                match id {
+                    Some(id) => {
+                        let n = pc.steams.len();
+                        pc.steams.retain(|s| &s.id != id);
+                        if pc.steams.len() == n {
+                            return Err(format!("Dampfstelle {id} gibt es nicht"));
+                        }
+                    }
+                    None => pc.steams.clear(),
+                }
+                Ok(())
+            }),
+            Command::AddPleats {
+                id,
+                start,
+                end,
+                left,
+                count,
+                depth,
+                spacing,
+                tack_start,
+                boxed,
+            } => spread::add_pleats(
+                p,
+                id,
+                *start,
+                *end,
+                *left,
+                spread::PleatShape {
+                    count: *count,
+                    depth: *depth,
+                    spacing: *spacing,
+                    tack_start: *tack_start,
+                    boxed: *boxed,
+                },
+            ),
+            Command::SpreadFan {
+                id,
+                start,
+                end,
+                left,
+                amount,
+            } => spread::spread_fan(p, id, *start, *end, *left, *amount),
         }
     }
 }
@@ -1119,6 +1585,55 @@ fn mirror_outline(
         .collect()
 }
 
+fn scale_piece(p: &Project, id: &str, sx: f64, sy: f64) -> Result<Project, String> {
+    let ok = |v: f64| v.is_finite() && (0.5..=2.0).contains(&v);
+    if !ok(sx) || !ok(sy) {
+        return Err("Streckung zwischen 0,5 und 2".into());
+    }
+    let pc = p
+        .piece(id)
+        .ok_or_else(|| format!("Schnittteil {id} gibt es nicht"))?;
+    let b = bounds(&outline_polygon(&pc.outline, 16));
+    let (cx, cy) = ((b.min_x + b.max_x) / 2.0, (b.min_y + b.max_y) / 2.0);
+    let f = move |q: P2| [cx + (q[0] - cx) * sx, cy + (q[1] - cy) * sy];
+    let fv = move |v: P2| [v[0] * sx, v[1] * sy];
+    let map_outline = |o: &[OutlinePoint]| -> Vec<OutlinePoint> {
+        o.iter()
+            .map(|pt| {
+                let q = f(pt.pos());
+                OutlinePoint {
+                    x: q[0],
+                    y: q[1],
+                    handle_in: pt.handle_in.map(fv),
+                    handle_out: pt.handle_out.map(fv),
+                    grade: pt.grade.map(fv),
+                    ..pt.clone()
+                }
+            })
+            .collect()
+    };
+    let mut next = p.clone();
+    let idx = next.piece_index(id).unwrap();
+    let pc = &mut next.pieces[idx];
+    pc.outline = map_outline(&pc.outline);
+    for l in &mut pc.internal_lines {
+        for q in &mut l.points {
+            *q = f(*q);
+        }
+    }
+    for sh in &mut pc.internal_shapes {
+        sh.outline = map_outline(&sh.outline);
+    }
+    for st in &mut pc.steams {
+        st.at = f(st.at);
+    }
+    for pin in next.pins.iter_mut().filter(|x| x.piece_id == id) {
+        pin.at = f(pin.at);
+    }
+    next.trims.map_points(id, f);
+    Ok(next)
+}
+
 /// Spiegelt ein Teil (ohne Nähte) an seiner Mitte.
 fn mirrored_piece(pc: &Piece, axis: MirrorAxis) -> Piece {
     let b = bounds(&outline_polygon(&pc.outline, 16));
@@ -1140,6 +1655,9 @@ fn mirrored_piece(pc: &Piece, axis: MirrorAxis) -> Piece {
     }
     for sh in &mut out.internal_shapes {
         sh.outline = mirror_outline(&sh.outline, &refl, &reflv);
+    }
+    for st in &mut out.steams {
+        st.at = refl(st.at);
     }
     out.grain = (-pc.grain).rem_euclid(180.0);
     out

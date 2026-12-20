@@ -184,6 +184,16 @@ pub struct Piece {
     /// Lage: Teile mit höherer Lage liegen außen (Knopfleiste, Tasche, Jacke über Hemd).
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub layer: u32,
+    /// Dampf: Stellen, an denen der Stoff geschrumpft oder geweitet wird.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steams: Vec<Steam>,
+    /// Füllung (Daunen oder Vlies) zwischen diesem Teil und einer zweiten Lage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filling: Option<Filling>,
+    /// Lage im UV-Raum (eigene Anordnung); ohne sie ordnet der Export die Teile
+    /// selbst an.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uv: Option<UvIsland>,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -385,6 +395,156 @@ impl Interfacing {
             0.0
         };
         (pos(self.stretch, 50.0), pos(self.bend, 500.0), w)
+    }
+}
+
+/// Dampfstelle: Der Stoff schrumpft (negativer Wert) oder weitet sich (positiver
+/// Wert) in einem runden Bereich, wie beim Bügeln mit Dampf. Innerhalb von
+/// `hardness` × `radius` wirkt der volle Wert, nach außen läuft er weich auf 0 aus.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Steam {
+    pub id: String,
+    /// Mitte im Teil (mm)
+    pub at: Vec2,
+    /// Radius (mm)
+    pub radius: f64,
+    /// Anteil des Radius mit voller Wirkung (0 bis 1)
+    pub hardness: f64,
+    /// Längenänderung (−0,5 bis +0,5; −0,03 = 3 % Schrumpf)
+    pub amount: f64,
+}
+
+impl Steam {
+    /// Vorgabe wie beim Dampfpinsel üblich: 3 % Schrumpf, Durchmesser 130 mm, Härte 70 %.
+    pub fn new(id: &str, at: Vec2) -> Self {
+        Self {
+            id: id.into(),
+            at,
+            radius: 65.0,
+            hardness: 0.7,
+            amount: -0.03,
+        }
+    }
+    /// Wirkung an der Stelle `p` (Längenänderung, 0 außerhalb).
+    pub fn effect(&self, p: Vec2) -> f64 {
+        let r = if self.radius.is_finite() {
+            self.radius.clamp(1.0, 2000.0)
+        } else {
+            65.0
+        };
+        let h = if self.hardness.is_finite() {
+            self.hardness.clamp(0.0, 1.0)
+        } else {
+            0.7
+        };
+        let a = if self.amount.is_finite() {
+            self.amount.clamp(-0.5, 0.5)
+        } else {
+            0.0
+        };
+        let d = (p[0] - self.at[0]).hypot(p[1] - self.at[1]);
+        if d >= r {
+            return 0.0;
+        }
+        let inner = h * r;
+        if d <= inner {
+            return a;
+        }
+        let t = (d - inner) / (r - inner).max(1e-9);
+        a * (1.0 - t * t * (3.0 - 2.0 * t))
+    }
+}
+
+/// Lage eines Teils im UV-Raum: der Schnitt (mm) wird um seine Mitte gedreht,
+/// skaliert und an `offset` gesetzt. Eine UV-Einheit sind `UvIsland::MM_PER_UV` mm
+/// Stoff bei Maßstab 1.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UvIsland {
+    /// Mitte des Teils im UV-Raum (u nach rechts, v nach oben, 0..1 = eine Kachel)
+    pub offset: Vec2,
+    /// Drehung gegen den Uhrzeigersinn (Grad)
+    #[serde(default)]
+    pub rotation: f64,
+    /// Maßstab (1 = 1 m Stoff je UV-Einheit)
+    #[serde(default = "one_f64")]
+    pub scale: f64,
+}
+
+fn one_f64() -> f64 {
+    1.0
+}
+
+impl UvIsland {
+    pub const MM_PER_UV: f64 = 1000.0;
+
+    /// UV eines Punkts `p` des Teils (mm) mit Teilmitte `center` (mm).
+    pub fn map(&self, p: Vec2, center: Vec2) -> [f64; 2] {
+        let (s, c) = self.rotation.to_radians().sin_cos();
+        let k = self.scale.clamp(0.01, 100.0) / Self::MM_PER_UV;
+        let d = [p[0] - center[0], p[1] - center[1]];
+        [
+            self.offset[0] + k * (c * d[0] - s * d[1]),
+            self.offset[1] + k * (s * d[0] + c * d[1]),
+        ]
+    }
+}
+
+/// Art der Füllung.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "type")]
+pub enum FillKind {
+    /// Daunen mit Bauschkraft (Fill Power, in³ je Unze; 550 einfach … 800 sehr gut).
+    Down {
+        #[serde(rename = "fillPower")]
+        fill_power: f64,
+    },
+    /// Vlies (Wattierung) mit fester Dicke in mm.
+    Batting { thickness: f64 },
+}
+
+/// Füllung einer Kammer aus zwei aufeinanderliegenden, rundum vernähten Lagen:
+/// dieses Teil und `partner` (z. B. Oberstoff und Futter einer Steppjacke). Die
+/// Lagen werden auseinandergedrückt, in der Mitte auf die Bauschhöhe, zum Rand
+/// hin weniger (wie ein Kissen), und die Füllung macht beide schwerer.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Filling {
+    pub partner: String,
+    pub kind: FillKind,
+    /// Füllgewicht in g/m² Kammerfläche.
+    pub weight: f64,
+}
+
+impl Filling {
+    /// Bauschhöhe in der Kammermitte (mm). Daunen: Volumen je Gramm aus der
+    /// Bauschkraft (1 in³/oz = 0,578 cm³/g) mal Füllgewicht je Fläche.
+    pub fn loft_mm(&self) -> f64 {
+        let w = if self.weight.is_finite() {
+            self.weight.clamp(0.0, 2000.0)
+        } else {
+            0.0
+        };
+        let h = match self.kind {
+            FillKind::Down { fill_power } => {
+                let fp = if fill_power.is_finite() {
+                    fill_power.clamp(300.0, 1000.0)
+                } else {
+                    650.0
+                };
+                // g/m² → g/cm², cm³/g · g/cm² = cm → mm
+                fp * 0.578 * (w / 1e4) * 10.0
+            }
+            FillKind::Batting { thickness } => {
+                if thickness.is_finite() {
+                    thickness.clamp(0.0, 100.0)
+                } else {
+                    0.0
+                }
+            }
+        };
+        h.min(150.0)
     }
 }
 
@@ -692,6 +852,23 @@ fn yes() -> bool {
     true
 }
 
+/// Haltungen, die eine Animation verwenden kann (ohne Requisit), mit Namen für die Anzeige.
+pub const ANIMATION_POSES: [(&str, &str); 5] = [
+    ("APose", "A-Pose"),
+    ("TPose", "T-Pose"),
+    ("Relaxed", "Stehen, Arme hängend"),
+    ("Walking", "Schritt"),
+    ("HandsOnHips", "Hände an der Hüfte"),
+];
+
+/// Schlüssel einer Animation: zur Zeit `time` (s) steht die Figur in Haltung `pose`
+/// (Name aus [`ANIMATION_POSES`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimationKey {
+    pub time: f64,
+    pub pose: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {
@@ -713,6 +890,138 @@ pub struct Project {
     /// Farben und Druckmotive (schneller Entwurf); nur Darstellung.
     #[serde(default, skip_serializing_if = "crate::design::Design::is_empty")]
     pub design: crate::design::Design,
+    /// Maßpunkte (Messstrecken am Schnitt) für die Maßtabelle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measures: Vec<Measure>,
+    /// Farbvarianten: gespeicherte Stände von Farben, Mustern und Motiven.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub colorways: Vec<crate::design::Colorway>,
+    /// Animation der Figur: Haltungen zu Zeitpunkten (aufsteigend).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub animation: Vec<AnimationKey>,
+    /// Preise je Einheit (€) für die Stückliste, nach Kennung der Zeile.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub bom_prices: std::collections::BTreeMap<String, f64>,
+}
+
+/// Stelle auf der Kontur eines Teils: Kante und Anteil 0..1 entlang der Kante.
+/// So wandert der Punkt beim Gradieren und Ändern der Kanten mit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MeasurePoint {
+    pub piece_id: String,
+    pub edge: usize,
+    pub t: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MeasureKind {
+    /// gerade Strecke zwischen den Punkten
+    #[default]
+    Straight,
+    /// entlang der Kontur von `a` nach `b` (in Kantenrichtung), nur auf einem Teil
+    Along,
+}
+
+/// Maßpunkt (Point of Measure): benannte Messstrecke am Schnitt.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Measure {
+    pub id: String,
+    pub name: String,
+    pub a: MeasurePoint,
+    pub b: MeasurePoint,
+    #[serde(default)]
+    pub kind: MeasureKind,
+}
+
+impl MeasurePoint {
+    /// Lage im Teil (mm) oder `None`, wenn Teil oder Kante fehlen.
+    pub fn position(&self, project: &Project) -> Option<crate::geometry::P2> {
+        let pc = project.piece(&self.piece_id)?;
+        if self.edge >= pc.outline.len() {
+            return None;
+        }
+        let t = crate::geometry::edge_table_default(&pc.outline, self.edge);
+        Some(crate::geometry::point_at_fraction(
+            &t,
+            self.t.clamp(0.0, 1.0),
+        ))
+    }
+}
+
+impl Measure {
+    /// Länge am Schnitt (mm).
+    pub fn length(&self, project: &Project) -> Option<f64> {
+        let (pa, pb) = (self.a.position(project)?, self.b.position(project)?);
+        match self.kind {
+            MeasureKind::Straight => {
+                if self.a.piece_id != self.b.piece_id {
+                    return None;
+                }
+                Some((pb[0] - pa[0]).hypot(pb[1] - pa[1]))
+            }
+            MeasureKind::Along => {
+                if self.a.piece_id != self.b.piece_id {
+                    return None;
+                }
+                let pc = project.piece(&self.a.piece_id)?;
+                let n = pc.outline.len();
+                let len = |e: usize| crate::geometry::edge_table_default(&pc.outline, e).length;
+                let (ta, tb) = (self.a.t.clamp(0.0, 1.0), self.b.t.clamp(0.0, 1.0));
+                if self.a.edge == self.b.edge && tb >= ta {
+                    return Some((tb - ta) * len(self.a.edge));
+                }
+                let mut total = (1.0 - ta) * len(self.a.edge);
+                let mut e = (self.a.edge + 1) % n;
+                while e != self.b.edge {
+                    total += len(e);
+                    e = (e + 1) % n;
+                }
+                Some(total + tb * len(self.b.edge))
+            }
+        }
+    }
+    /// Punkte der Messstrecke im Teil (mm), zum Zeichnen und für 3D.
+    pub fn path(&self, project: &Project, step: f64) -> Vec<crate::geometry::P2> {
+        let (Some(pa), Some(pb)) = (self.a.position(project), self.b.position(project)) else {
+            return vec![];
+        };
+        match self.kind {
+            MeasureKind::Straight => vec![pa, pb],
+            MeasureKind::Along => {
+                let Some(pc) = project.piece(&self.a.piece_id) else {
+                    return vec![];
+                };
+                let n = pc.outline.len();
+                let mut out = vec![pa];
+                let mut push_edge = |e: usize, t0: f64, t1: f64| {
+                    let tab = crate::geometry::edge_table_default(&pc.outline, e);
+                    let k = (((t1 - t0) * tab.length / step.max(0.5)).ceil() as usize).max(1);
+                    for i in 1..=k {
+                        out.push(crate::geometry::point_at_fraction(
+                            &tab,
+                            t0 + (t1 - t0) * i as f64 / k as f64,
+                        ));
+                    }
+                };
+                let (ta, tb) = (self.a.t.clamp(0.0, 1.0), self.b.t.clamp(0.0, 1.0));
+                if self.a.edge == self.b.edge && tb >= ta {
+                    push_edge(self.a.edge, ta, tb);
+                } else {
+                    push_edge(self.a.edge, ta, 1.0);
+                    let mut e = (self.a.edge + 1) % n;
+                    while e != self.b.edge {
+                        push_edge(e, 0.0, 1.0);
+                        e = (e + 1) % n;
+                    }
+                    push_edge(self.b.edge, 0.0, tb);
+                }
+                out
+            }
+        }
+    }
 }
 
 impl Project {

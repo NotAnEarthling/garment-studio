@@ -11,7 +11,7 @@
 
 use crate::obj::{ObjMesh, ObjUnit};
 use crate::usd::ident;
-use crate::{finalize_geometry, layout_uvs};
+use crate::{finalize_geometry, piece_uvs};
 use glam::{DMat4, DVec3, EulerRot, Vec3};
 use gs_mesh::GarmentMesh;
 use gs_model::Project;
@@ -709,7 +709,7 @@ fn header_ext() -> WN {
 /// Programme andere Zeichen in Knotennamen ablehnen.
 fn garment_tree(project: &Project, mesh: &GarmentMesh, pos: &[[f32; 4]], unit: ObjUnit) -> Vec<WN> {
     let (positions, normals) = finalize_geometry(mesh, pos);
-    let uvs = layout_uvs(mesh, 20.0);
+    let uvs = piece_uvs(project, mesh);
     let sc = unit.per_meter() as f64;
     // Zentimeter je Einheit
     let cm = 100.0 / sc;

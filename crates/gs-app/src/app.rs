@@ -36,10 +36,18 @@ pub enum Tool {
     Button,
     Buttonhole,
     Zipper,
+    Trace,
+    Steam,
+    Tack,
+    HookLoop,
+    Piping,
+    Lacing,
+    Pom,
+    Styleline,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 16] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 24] = [
         (Tool::Select, "Auswählen", "V"),
         (Tool::Draw, "Polygon", "P"),
         (Tool::Rect, "Rechteck", "R"),
@@ -56,6 +64,14 @@ impl Tool {
         (Tool::Button, "Knopf", "B"),
         (Tool::Buttonhole, "Knopfloch", "H"),
         (Tool::Zipper, "Reißverschluss", "Z"),
+        (Tool::Trace, "Nachzeichnen", "X"),
+        (Tool::Steam, "Dampf", "U"),
+        (Tool::Tack, "Heften", "J"),
+        (Tool::HookLoop, "Klett", "Q"),
+        (Tool::Piping, "Paspel", "W"),
+        (Tool::Lacing, "Schnürung", "L"),
+        (Tool::Pom, "Maßpunkt", "A"),
+        (Tool::Styleline, "Linie in 3D", "Y"),
     ];
 
     /// Kurzhilfe für die Statuszeile beim Wechsel auf das Werkzeug.
@@ -89,6 +105,31 @@ impl Tool {
                 "In ein Teil klicken. Liegt dort ein Knopf eines anderen Teils, wird zugeknöpft."
             }
             Tool::Zipper => "Erste Kante anklicken (oder Abschnitt ziehen), dann die Gegenkante.",
+            Tool::Steam => {
+                "In ein Teil klicken: der Stoff dort schrumpft (Wert unter Verarbeitung einstellbar)."
+            }
+            Tool::Tack => "Erste Stelle anklicken, dann die zweite (auch auf einem anderen Teil).",
+            Tool::Styleline => {
+                "Im 3D-Fenster Punkte auf den Stoff klicken; Doppelklick oder Eingabe legt sie \
+                 als Innenlinie in den Schnitt."
+            }
+            Tool::Pom => {
+                "Zwei Stellen auf Kanten eines Teils anklicken; Umschalt beim zweiten Klick misst \
+                 entlang der Kontur. Die Maße stehen in der Maßtabelle."
+            }
+            Tool::Lacing => {
+                "Ösen der Reihe nach anklicken (abwechselnd links und rechts); Eingabe oder \
+                 erneuter Klick auf die letzte Öse schließt die Schnürung ab."
+            }
+            Tool::Piping => "Kante anklicken (oder Abschnitt ziehen) für eine Paspel.",
+            Tool::HookLoop => {
+                "Hakenband: Anfang und Ende anklicken, dann Flauschband in derselben Richtung."
+            }
+            Tool::Trace => {
+                "In eine Fläche klicken, die Innenlinien oder eine Innenform begrenzen: sie wird \
+                 ein neues Teil. Linienmodus: Umschalt+Klick wählt Kanten und Innenlinien, \
+                 Eingabe zeichnet sie als Teil nach, Alt+Eingabe als Innenform."
+            }
         }
     }
 }
@@ -127,6 +168,14 @@ pub struct GarmentApp {
     pub library: crate::library_panel::LibraryPanel,
     /// Fenster „Schnitt ausgeben“
     pub export: crate::export_panel::PatternExport,
+    /// UV-Editor-Fenster offen
+    pub uv_open: bool,
+    /// Fenster „Animation“ offen
+    pub animation_open: bool,
+    /// Auto-Anpassung: wie weit die Spannung abgebaut wird (0 … 1)
+    pub autofit_degree: f64,
+    /// Maschenprobe im Fenster „Strickstoff“ (None = zu)
+    pub knit: Option<gs_model::knit::KnitSwatch>,
     /// zuletzt aufgenommene Animation (Punktlagen je Bild)
     pub recorded: Option<Vec<Vec<[f32; 4]>>>,
     /// Beim Größenwechsel wechselt die Menschenfigur mit
@@ -187,6 +236,10 @@ impl GarmentApp {
             avatar_panel,
             library: crate::library_panel::LibraryPanel::new(),
             export: Default::default(),
+            uv_open: false,
+            animation_open: false,
+            autofit_degree: 1.0,
+            knit: None,
             recorded: None,
             size_moves_figure: true,
             pose_after_dressing: None,
@@ -212,6 +265,86 @@ impl GarmentApp {
     /// Das Projekt in der eingestellten Größe: das, was simuliert und exportiert wird.
     pub fn sim_project(&self) -> Project {
         gs_model::grading::active(self.history.present())
+    }
+
+    /// Füllung einer Steppkammer: Partnerlage, Daunen oder Vlies, Füllgewicht.
+    fn filling_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        project: &gs_model::Project,
+        pc: &gs_model::Piece,
+    ) {
+        use gs_model::{FillKind, Filling};
+        let mut fill = pc.filling.clone();
+        let mut on = fill.is_some();
+        ui.checkbox(&mut on, "Füllung (Daunen/Vlies)")
+            .on_hover_text(
+                "Dieses Teil und eine zweite, rundum angenähte Lage bilden eine Kammer, die \
+             gefüllt aufbauscht (Steppjacke, Decke). Die Füllung macht beide Lagen schwerer.",
+            );
+        if on && fill.is_none() {
+            let Some(partner) = project.pieces.iter().find(|o| o.id != pc.id) else {
+                ui.weak("Dafür braucht es ein zweites Teil.");
+                return;
+            };
+            fill = Some(Filling {
+                partner: partner.id.clone(),
+                kind: FillKind::Down { fill_power: 650.0 },
+                weight: 100.0,
+            });
+        } else if !on {
+            fill = None;
+        }
+        if let Some(f) = &mut fill {
+            let name = |id: &str| {
+                project
+                    .piece(id)
+                    .map(|o| o.name.clone())
+                    .unwrap_or_default()
+            };
+            egui::ComboBox::from_label("zweite Lage")
+                .selected_text(name(&f.partner))
+                .show_ui(ui, |ui| {
+                    for o in project.pieces.iter().filter(|o| o.id != pc.id) {
+                        ui.selectable_value(&mut f.partner, o.id.clone(), &o.name);
+                    }
+                });
+            let mut down = matches!(f.kind, FillKind::Down { .. });
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut down, true, "Daunen");
+                ui.radio_value(&mut down, false, "Vlies");
+            });
+            match (&mut f.kind, down) {
+                (FillKind::Down { fill_power }, true) => {
+                    ui.add(
+                        egui::Slider::new(fill_power, 400.0..=900.0)
+                            .text("Bauschkraft (cuin)")
+                            .step_by(25.0),
+                    )
+                    .on_hover_text("Fill Power: 550 einfach, 650 gut, 800 sehr gut.");
+                }
+                (FillKind::Batting { thickness }, false) => {
+                    ui.add(egui::Slider::new(thickness, 1.0..=60.0).text("Vliesdicke (mm)"));
+                }
+                (_, true) => f.kind = FillKind::Down { fill_power: 650.0 },
+                (_, false) => f.kind = FillKind::Batting { thickness: 10.0 },
+            }
+            ui.add(
+                egui::Slider::new(&mut f.weight, 20.0..=400.0)
+                    .text("Füllgewicht (g/m²)")
+                    .step_by(5.0),
+            );
+            ui.weak(format!(
+                "Bauschhöhe in der Kammermitte: {:.0} mm",
+                f.loft_mm()
+            ));
+        }
+        if fill != pc.filling && !ui.ctx().egui_is_using_pointer() {
+            self.run(Command::SetFilling {
+                piece_id: pc.id.clone(),
+                filling: fill,
+            });
+        }
     }
 
     pub fn run(&mut self, cmd: Command) -> bool {
@@ -462,9 +595,113 @@ impl GarmentApp {
         Ok(())
     }
 
+    /// Animation des Projekts abspielen: die Figur geht von ihrer Form in die erste Haltung,
+    /// dann durch alle Schlüssel; der Stoff folgt durch Kollision und Trägheit.
+    pub fn start_animation(&mut self) -> Result<(), String> {
+        let keys: Vec<(f32, gs_avatar::human::Pose)> = self
+            .history
+            .present()
+            .animation
+            .iter()
+            .filter_map(|k| crate::animation_panel::pose_by_id(&k.pose).map(|p| (k.time as f32, p)))
+            .collect();
+        if keys.len() < 2 {
+            return Err("Eine Animation braucht mindestens zwei Schlüssel".into());
+        }
+        let up_to_date = self.built_revision == Some(self.history.revision());
+        let Some(sim) = &mut self.sim else {
+            return Err("Noch keine Simulation".into());
+        };
+        if !up_to_date || !sim.draped() {
+            return Err("Erst anziehen lassen, dann abspielen".into());
+        }
+        let dt = crate::sim::ANIMATION_FRAMES_PER_STAGE as f32 / 60.0;
+        let bodies = self
+            .avatar_panel
+            .animation_bodies(&self.avatar, &keys, dt)
+            .ok_or("Animation geht nur mit einer Menschenfigur")?;
+        let from: Vec<glam::Vec3> = match &sim.refit {
+            Some(r) => r.body().to_vec(),
+            None => self.avatar.positions.clone(),
+        };
+        let (plan, start) = RefitPlan::sequence(&from, &bodies, &self.avatar)
+            .ok_or("Animation passt nicht zur Figur")?;
+        let x: Vec<glam::Vec3> = sim
+            .positions()
+            .iter()
+            .map(|p| glam::Vec3::from_slice(p))
+            .collect();
+        let time = sim.time();
+        let placeholder = Sdf::far(&plan.grid);
+        let avatar = self.avatar.clone();
+        let mut s = self
+            .build_sim(&avatar, &placeholder, Some(&x))
+            .ok_or("Simulation ließ sich nicht aufbauen")?;
+        s.start_animation(plan, start, time);
+        self.sim = Some(s);
+        self.built_revision = Some(self.history.revision());
+        self.upload_prop(None);
+        self.status = "Animation läuft".into();
+        Ok(())
+    }
+
+    /// Auto-Anpassung: misst die Spannung je Teil auf der Figur und streckt den Schnitt
+    /// (ein Rückgängig-Schritt). Die Simulation baut danach neu auf.
+    pub fn auto_fit(&mut self) -> Result<String, String> {
+        let up_to_date = self.built_revision == Some(self.history.revision());
+        let Some(sim) = &mut self.sim else {
+            return Err("Noch keine Simulation".into());
+        };
+        if !up_to_date || !sim.draped() || sim.refit.is_some() {
+            return Err("Erst anziehen lassen und warten, bis der Stoff ruht".into());
+        }
+        let x = sim.positions();
+        let fits = gs_sim::autofit::fit_pieces(&sim.prep.mesh, &x, self.autofit_degree);
+        let changes: Vec<_> = fits
+            .iter()
+            .filter(|f| f.scale.iter().any(|s| *s > 1.001))
+            .collect();
+        if changes.is_empty() {
+            return Ok("Schnitt passt: kein Teil ist über die Tragezugabe gespannt".into());
+        }
+        self.history.begin_gesture();
+        let mut ok = true;
+        for f in &changes {
+            ok &= self.run(Command::ScalePiece {
+                id: f.piece_id.clone(),
+                sx: f.scale[0],
+                sy: f.scale[1],
+            });
+        }
+        self.history.end_gesture();
+        let list: Vec<String> = changes
+            .iter()
+            .map(|f| {
+                format!(
+                    "{} +{:.1} % / +{:.1} %",
+                    f.piece_id,
+                    (f.scale[0] - 1.0) * 100.0,
+                    (f.scale[1] - 1.0) * 100.0
+                )
+            })
+            .collect();
+        if ok {
+            Ok(format!(
+                "Schnitt angepasst (Breite/Länge): {}",
+                list.join(", ")
+            ))
+        } else {
+            Err("Anpassung nur teilweise übernommen".into())
+        }
+    }
+
     /// Gehen beenden: die Figur kehrt in ihre Haltung zurück, der Stoff folgt.
     pub fn stop_walk(&mut self) {
-        if !self.sim.as_ref().is_some_and(|s| s.walking()) {
+        if !self
+            .sim
+            .as_ref()
+            .is_some_and(|s| s.walking() || s.animating())
+        {
             return;
         }
         let avatar = self.avatar.clone();
@@ -1051,6 +1288,8 @@ impl GarmentApp {
     fn properties(&mut self, ui: &mut egui::Ui) {
         let project = self.history.present().clone();
         self.sizes_panel(ui, &project);
+        self.measures_panel(ui, &project);
+        self.production_panel(ui, &project);
         ui.heading("Schnittteile");
         for (i, pc) in project.pieces.iter().enumerate() {
             let c = piece_color(i);
@@ -1168,6 +1407,7 @@ impl GarmentApp {
                     layer,
                 });
             }
+            self.filling_controls(ui, &project, &pc);
             let mut res = pc.resolution;
             if ui
                 .add(
@@ -1231,6 +1471,33 @@ impl GarmentApp {
                             piece_id: pc.id.clone(),
                             id: line.id.clone(),
                             angle,
+                        });
+                    }
+                    if ui
+                        .small_button("Schneiden")
+                        .on_hover_text("Teil an dieser Linie zerschneiden (ohne Naht)")
+                        .clicked()
+                    {
+                        self.run(Command::CutPiece {
+                            id: pc.id.clone(),
+                            line_id: line.id.clone(),
+                            new_id: project.fresh_id("teil"),
+                            seam_id: None,
+                        });
+                    }
+                    if ui
+                        .small_button("Schneiden + Nähen")
+                        .on_hover_text(
+                            "Schneiden und nähen: Teil an dieser Linie teilen und die \
+                             Schnittkanten wieder zusammennähen",
+                        )
+                        .clicked()
+                    {
+                        self.run(Command::CutPiece {
+                            id: pc.id.clone(),
+                            line_id: line.id.clone(),
+                            new_id: project.fresh_id("teil"),
+                            seam_id: Some(project.fresh_id("naht")),
                         });
                     }
                     if ui
@@ -1396,6 +1663,14 @@ impl GarmentApp {
                     if s.walking() {
                         ui.label("Figur geht");
                         ui.separator();
+                    } else if let Some(r) = s.refit.as_ref().filter(|r| r.is_animation()) {
+                        let (k, n) = r.progress();
+                        ui.label(if k >= n {
+                            "Animation zu Ende".to_string()
+                        } else {
+                            format!("Animation: Stufe {k} von {n}")
+                        });
+                        ui.separator();
                     } else if let Some(r) = &s.refit {
                         let (k, n) = r.progress();
                         ui.label(format!("Figur wechselt: Stufe {k} von {n}"));
@@ -1403,7 +1678,7 @@ impl GarmentApp {
                     }
                     let kind = s.solver.as_dyn().kind();
                     let t = s.time();
-                    if let Some(m) = s.metrics.filter(|_| !s.walking()) {
+                    if let Some(m) = s.metrics.filter(|_| !s.walking() && !s.animating()) {
                         ui.label(format!(
                             "Naht {:.2} mm · Dehnung {:.1} % · in Figur {}",
                             m.seam_mean * 1000.0,
@@ -1466,6 +1741,9 @@ impl eframe::App for GarmentApp {
         }
         self.pattern_export_window(ui.ctx());
         self.library_window(ui.ctx());
+        self.uv_window(ui.ctx());
+        self.animation_window(ui.ctx());
+        self.knit_window(ui.ctx());
         crate::maps_panel::FitMaps::window(self, ui.ctx());
         egui::Panel::right("eigenschaften")
             .default_size(340.0)

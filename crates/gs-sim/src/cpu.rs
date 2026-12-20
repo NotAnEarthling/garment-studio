@@ -222,6 +222,7 @@ impl CpuSolver {
             }
             let prm = params[k];
             let kind = ConstraintKind::from_f32(prm[2]);
+            let mut compliance = prm[1];
             let rest = if kind == ConstraintKind::Seam {
                 (prm[0] * scale).max(prm[3])
             } else if kind == ConstraintKind::Spread {
@@ -229,12 +230,23 @@ impl CpuSolver {
                     return;
                 }
                 prm[0]
+            } else if kind == ConstraintKind::Cord {
+                let r = (prm[0] * scale).max(prm[3]);
+                if len <= r {
+                    return;
+                }
+                r
+            } else if kind == ConstraintKind::Fill {
+                if len > prm[0] {
+                    compliance = prm[3];
+                }
+                prm[0]
             } else {
                 // Gummizug/Kräuseln: zieht sich in der ersten Hälfte der Nähzeit
                 // zusammen, damit weite Teile nicht vorher abrutschen
                 prm[0] * (1.0 - prm[3] * (2.0 * (1.0 - scale)).min(1.0))
             };
-            let alpha = prm[1] * inv;
+            let alpha = compliance * inv;
             let dl = -(len - rest) / (wsum + alpha) / len;
             let (wa, wb) = (a[3] * dl, b[3] * dl);
             a[0] += wa * dx;

@@ -926,6 +926,9 @@ pub fn import_ref_project(file: &RefFile, base_fabric: &Fabric) -> RefImport {
             seam_allowance: 0.0,
             elastics: vec![],
             interfacings: vec![],
+            steams: vec![],
+            filling: None,
+            uv: None,
             layer: pc.layer,
         });
         outlines.push(Some((id, o)));

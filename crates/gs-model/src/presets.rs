@@ -195,6 +195,9 @@ fn piece(
         layer: 0,
         elastics: vec![],
         interfacings: vec![],
+        steams: vec![],
+        filling: None,
+        uv: None,
     }
 }
 
@@ -281,6 +284,10 @@ pub fn tshirt_project() -> Project {
         grading: None,
         trims: Default::default(),
         design: Default::default(),
+        measures: vec![],
+        colorways: vec![],
+        animation: vec![],
+        bom_prices: Default::default(),
     }
 }
 
@@ -605,6 +612,9 @@ pub fn rectangle_piece(id: &str, name: &str, w: f64, h: f64, x: f64, y: f64) -> 
         layer: 0,
         elastics: vec![],
         interfacings: vec![],
+        steams: vec![],
+        filling: None,
+        uv: None,
     }
 }
 

@@ -196,6 +196,276 @@ pub struct Trims {
     pub buttonholes: Vec<Buttonhole>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub zippers: Vec<Zipper>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tacks: Vec<Tack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hook_loops: Vec<HookLoop>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pipings: Vec<Piping>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lacings: Vec<Lacing>,
+}
+
+/// Öse einer Schnürung: Stelle im Teil (mm).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Eyelet {
+    pub piece_id: String,
+    pub at: Vec2,
+}
+
+/// Schnürung: eine Schnur läuft der Reihe nach durch die Ösen. Beim Nähen wird
+/// sie angezogen, bis die Ösenreihen verschiedener Teile `gap` mm auseinander
+/// liegen; eine Schnur zieht nur, sie drückt nicht.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lacing {
+    pub id: String,
+    pub eyelets: Vec<Eyelet>,
+    /// Schnurdurchmesser (mm)
+    #[serde(default = "lacing_cord")]
+    pub cord: f64,
+    /// Abstand der Ösenreihen, wenn die Schnur angezogen ist (mm)
+    #[serde(default = "lacing_gap")]
+    pub gap: f64,
+    pub color: Rgb,
+    pub eyelet_color: Rgb,
+}
+
+fn lacing_cord() -> f64 {
+    4.0
+}
+
+fn lacing_gap() -> f64 {
+    20.0
+}
+
+impl Lacing {
+    /// Gewicht einer Öse aus Messing (g)
+    pub const EYELET_GRAMS: f64 = 0.4;
+
+    pub fn new(id: &str, eyelets: Vec<Eyelet>) -> Self {
+        Self {
+            id: id.into(),
+            eyelets,
+            cord: lacing_cord(),
+            gap: lacing_gap(),
+            color: [235, 232, 222],
+            eyelet_color: [176, 150, 92],
+        }
+    }
+    /// Schnurgewicht je Meter (g): geflochtene Schnur, um 0,6 g/cm³
+    pub fn cord_grams_per_m(&self) -> f64 {
+        let d = if self.cord.is_finite() {
+            self.cord.clamp(1.0, 12.0)
+        } else {
+            4.0
+        };
+        0.6 * std::f64::consts::PI * (d / 20.0).powi(2) * 100.0
+    }
+    /// Länge jedes Schnurstücks im angezogenen Zustand (mm). Liegen beide Ösen
+    /// auf demselben Teil, bleibt es der Abstand im Teil. Sonst: Reihenabstand
+    /// `gap` quer, längs der Versatz der Ösen entlang ihrer Reihen (Reihe = erste
+    /// bis letzte Öse dieses Teils).
+    pub fn segment_targets(&self) -> Vec<f64> {
+        let gap = if self.gap.is_finite() {
+            self.gap.clamp(0.0, 300.0)
+        } else {
+            20.0
+        };
+        // Lage jeder Öse entlang ihrer Reihe
+        let along: Vec<f64> = self
+            .eyelets
+            .iter()
+            .map(|e| {
+                let row: Vec<&Eyelet> = self
+                    .eyelets
+                    .iter()
+                    .filter(|o| o.piece_id == e.piece_id)
+                    .collect();
+                let (a, b) = (row[0].at, row[row.len() - 1].at);
+                let d = [b[0] - a[0], b[1] - a[1]];
+                let l = d[0].hypot(d[1]);
+                if l < 1e-9 {
+                    return 0.0;
+                }
+                ((e.at[0] - a[0]) * d[0] + (e.at[1] - a[1]) * d[1]) / l
+            })
+            .collect();
+        self.eyelets
+            .windows(2)
+            .enumerate()
+            .map(|(k, w)| {
+                if w[0].piece_id == w[1].piece_id {
+                    (w[1].at[0] - w[0].at[0]).hypot(w[1].at[1] - w[0].at[1])
+                } else {
+                    gap.hypot(along[k + 1] - along[k])
+                }
+            })
+            .collect()
+    }
+}
+
+/// Paspel: mit Stoff bezogene Kordel, die an einer Kante aus der Naht schaut.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Piping {
+    pub id: String,
+    pub side: SeamSide,
+    /// Durchmesser der bezogenen Kordel (mm)
+    #[serde(default = "piping_diameter")]
+    pub diameter: f64,
+    pub color: Rgb,
+    /// Enden sauber abgeschlossen (sonst offen geschnitten)
+    #[serde(default = "yes")]
+    pub caps: bool,
+}
+
+fn piping_diameter() -> f64 {
+    3.0
+}
+
+impl Piping {
+    pub fn new(id: &str, side: SeamSide) -> Self {
+        Self {
+            id: id.into(),
+            side,
+            diameter: piping_diameter(),
+            color: [40, 40, 44],
+            caps: true,
+        }
+    }
+    /// Biegesteifigkeit EI der Paspel (N·m²). Geschätzt aus der Biegelänge einer 3-mm-
+    /// Baumwollpaspel von etwa 3,5 cm (Freiträgerversuch nach Peirce: EI = w·c³ mit
+    /// w = 7,9 g/m · g), für andere Durchmesser wie ein Vollstab mit d⁴.
+    pub fn bending_rigidity(&self) -> f64 {
+        let d = if self.diameter.is_finite() {
+            self.diameter.clamp(1.0, 15.0)
+        } else {
+            3.0
+        };
+        let w = 7.94e-3 * 9.81;
+        w * 0.035f64.powi(3) * (d / 3.0).powi(4)
+    }
+
+    /// Gewicht je Meter (g): Baumwollkordel (um 0,5 g/cm³ geflochten) plus
+    /// Bezugsstreifen aus 150-g/m²-Stoff (Umfang + 2 × 10 mm Nahtzugabe).
+    pub fn grams_per_m(&self) -> f64 {
+        let d = if self.diameter.is_finite() {
+            self.diameter.clamp(1.0, 15.0)
+        } else {
+            3.0
+        };
+        let r_cm = d / 20.0;
+        let cord = 0.5 * std::f64::consts::PI * r_cm * r_cm * 100.0;
+        let cover = 150.0 * (std::f64::consts::PI * d + 20.0) / 1000.0;
+        cord + cover
+    }
+}
+
+/// Klettverschluss: ein Hakenband auf einem Teil und ein Flauschband auf einem
+/// anderen (oder demselben) Teil, je als Strecke `start` → `end` im Teil (mm). Ist
+/// er geschlossen, werden die Bänder beim Nähen Stelle für Stelle aufeinander
+/// gezogen, gleiche Richtung vorausgesetzt (Anfang auf Anfang).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookLoop {
+    pub id: String,
+    pub hook_piece: String,
+    pub hook_start: Vec2,
+    pub hook_end: Vec2,
+    pub loop_piece: String,
+    pub loop_start: Vec2,
+    pub loop_end: Vec2,
+    /// Bandbreite (mm)
+    #[serde(default = "hook_loop_width")]
+    pub width: f64,
+    #[serde(default = "yes")]
+    pub fastened: bool,
+    #[serde(default = "hook_loop_color")]
+    pub color: Rgb,
+}
+
+fn hook_loop_width() -> f64 {
+    25.0
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn hook_loop_color() -> Rgb {
+    [30, 30, 33]
+}
+
+impl HookLoop {
+    /// Flächengewicht eines Bandes (kg/m²): 25-mm-Band wiegt um 9 g/m
+    pub const TAPE_AREAL_KG_M2: f64 = 0.36;
+
+    pub fn new(
+        id: &str,
+        hook_piece: &str,
+        hook: [Vec2; 2],
+        loop_piece: &str,
+        loops: [Vec2; 2],
+    ) -> Self {
+        Self {
+            id: id.into(),
+            hook_piece: hook_piece.into(),
+            hook_start: hook[0],
+            hook_end: hook[1],
+            loop_piece: loop_piece.into(),
+            loop_start: loops[0],
+            loop_end: loops[1],
+            width: hook_loop_width(),
+            fastened: true,
+            color: hook_loop_color(),
+        }
+    }
+    /// Die beiden Bänder: (Teil, Anfang, Ende), Haken zuerst
+    pub fn strips(&self) -> [(&str, Vec2, Vec2); 2] {
+        [
+            (self.hook_piece.as_str(), self.hook_start, self.hook_end),
+            (self.loop_piece.as_str(), self.loop_start, self.loop_end),
+        ]
+    }
+}
+
+/// Heftstich: zieht zwei Stoffstellen (auch auf verschiedenen Teilen) beim Nähen
+/// auf den Abstand `length` zusammen, z. B. Gürtelschlaufe, Raffung, Futter.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tack {
+    pub id: String,
+    pub a_piece: String,
+    /// Stelle im Teil `a_piece` (mm)
+    pub a_at: Vec2,
+    pub b_piece: String,
+    pub b_at: Vec2,
+    /// Fadenlänge (mm, 0 = Stellen liegen aufeinander)
+    #[serde(default)]
+    pub length: f64,
+    /// Heftstärke (0 bis 1; 1 = hält starr)
+    #[serde(default = "full")]
+    pub strength: f64,
+}
+
+fn full() -> f64 {
+    1.0
+}
+
+impl Tack {
+    pub fn new(id: &str, a_piece: &str, a_at: Vec2, b_piece: &str, b_at: Vec2) -> Self {
+        Self {
+            id: id.into(),
+            a_piece: a_piece.into(),
+            a_at,
+            b_piece: b_piece.into(),
+            b_at,
+            length: 0.0,
+            strength: 1.0,
+        }
+    }
 }
 
 impl Trims {
@@ -204,6 +474,10 @@ impl Trims {
             && self.buttons.is_empty()
             && self.buttonholes.is_empty()
             && self.zippers.is_empty()
+            && self.tacks.is_empty()
+            && self.hook_loops.is_empty()
+            && self.pipings.is_empty()
+            && self.lacings.is_empty()
     }
     pub fn ids(&self) -> impl Iterator<Item = &str> {
         self.topstitches
@@ -212,6 +486,10 @@ impl Trims {
             .chain(self.buttons.iter().map(|x| x.id.as_str()))
             .chain(self.buttonholes.iter().map(|x| x.id.as_str()))
             .chain(self.zippers.iter().map(|x| x.id.as_str()))
+            .chain(self.tacks.iter().map(|x| x.id.as_str()))
+            .chain(self.hook_loops.iter().map(|x| x.id.as_str()))
+            .chain(self.pipings.iter().map(|x| x.id.as_str()))
+            .chain(self.lacings.iter().map(|x| x.id.as_str()))
     }
     pub fn contains(&self, id: &str) -> bool {
         self.ids().any(|x| x == id)
@@ -226,6 +504,13 @@ impl Trims {
         self.buttonholes.retain(|b| b.piece_id != piece_id);
         self.zippers
             .retain(|z| z.a.piece_id != piece_id && z.b.piece_id != piece_id);
+        self.tacks
+            .retain(|t| t.a_piece != piece_id && t.b_piece != piece_id);
+        self.hook_loops
+            .retain(|h| h.hook_piece != piece_id && h.loop_piece != piece_id);
+        self.pipings.retain(|x| x.side.piece_id != piece_id);
+        self.lacings
+            .retain(|l| l.eyelets.iter().all(|e| e.piece_id != piece_id));
         self.unlink_missing();
     }
     /// Entfernt ein Teil des Zubehörs nach Kennung.
@@ -235,6 +520,10 @@ impl Trims {
         self.buttons.retain(|b| b.id != id);
         self.buttonholes.retain(|b| b.id != id);
         self.zippers.retain(|z| z.id != id);
+        self.tacks.retain(|t| t.id != id);
+        self.hook_loops.retain(|h| h.id != id);
+        self.pipings.retain(|x| x.id != id);
+        self.lacings.retain(|x| x.id != id);
         self.unlink_missing();
         self.ids().count() != before
     }
@@ -249,6 +538,29 @@ impl Trims {
     }
     /// Verschiebt Knöpfe und Knopflöcher eines Teils (etwa beim Spiegeln).
     pub fn map_points(&mut self, piece_id: &str, f: impl Fn(Vec2) -> Vec2) {
+        for t in &mut self.tacks {
+            if t.a_piece == piece_id {
+                t.a_at = f(t.a_at);
+            }
+            if t.b_piece == piece_id {
+                t.b_at = f(t.b_at);
+            }
+        }
+        for e in self.lacings.iter_mut().flat_map(|l| l.eyelets.iter_mut()) {
+            if e.piece_id == piece_id {
+                e.at = f(e.at);
+            }
+        }
+        for h in &mut self.hook_loops {
+            if h.hook_piece == piece_id {
+                h.hook_start = f(h.hook_start);
+                h.hook_end = f(h.hook_end);
+            }
+            if h.loop_piece == piece_id {
+                h.loop_start = f(h.loop_start);
+                h.loop_end = f(h.loop_end);
+            }
+        }
         for b in self.buttons.iter_mut().filter(|b| b.piece_id == piece_id) {
             b.at = f(b.at);
         }

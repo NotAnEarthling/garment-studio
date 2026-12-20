@@ -14,14 +14,17 @@
 //! `--transparent`, `--cpu` (auf der CPU rechnen), `--bilder N` (Simulationsschritte, Vorgabe 240), `--dreh N`, `-o ORDNER`,
 //! `--speichern DATEI` (Entwurf als Projektdatei; ohne `-o` nur speichern),
 //! `--wind GRAD,MS[,BOEEN]` (Wind aus Richtung GRAD, 0 = von vorn, mit MS m/s, Böigkeit 0…1),
-//! `--gehen` (Figur geht auf der Stelle), `--video DATEI.mp4` (360°-Drehvideo, mit Wind und
+//! `--gehen` (Figur geht auf der Stelle), `--animation 0:a,1.2:huefte,2.4:haengend`
+//! (Haltungen zu Zeiten in s: a, t, haengend, schritt, huefte; Video beginnt in der ersten), `--video DATEI.mp4` (360°-Drehvideo, mit Wind und
 //! Gehen in Bewegung), `--sekunden S` (Vorgabe 6), `--fps N` (Vorgabe 30),
-//! `--ohne-drehung` (Video aus fester Ansicht, erste von `--ansichten`).
+//! `--ohne-drehung` (Video aus fester Ansicht, erste von `--ansichten`),
+//! `--foto` (Ansichten fotorealistisch durch Pfadverfolgung), `--rauschschwelle X` (Vorgabe 0,05),
+//! `--licht studio|tag`.
 //!
 //! `gs-mockup --vorlage hemd --wind 30,6,0.6 --gehen --video hemd.mp4 -o bilder`
 
 use glam::Vec3;
-use gs_avatar::human::{Figure, HumanParams, build_human};
+use gs_avatar::human::{Figure, HumanParams, Pose, build_human};
 use gs_avatar::{Sdf, build_mannequin};
 use gs_model::design::suggested_placement;
 use gs_model::presets::*;
@@ -64,6 +67,8 @@ fn dyn_solver<'a>(
 /// Phasen eines Doppelschritts und Bilder je Phase (ein Doppelschritt ≈ 1,2 s).
 const WALK_PHASES: usize = 18;
 const WALK_FRAMES_PER_PHASE: usize = 4;
+/// Animation: Bilder je berechneter Körperform.
+const ANIM_FRAMES_PER_STAGE: usize = 4;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -78,9 +83,13 @@ fn main() {
     let mut turn = 0usize;
     let mut save: Option<PathBuf> = None;
     let mut out_given = false;
+    let mut photo = false;
+    let mut noise = 0.05f32;
+    let mut lighting = gs_render::pathtrace::Lighting::studio();
     let mut cpu = false;
     let mut wind = Wind::default();
     let mut walk = false;
+    let mut animation: Option<String> = None;
     let mut video: Option<PathBuf> = None;
     let mut seconds = 6.0f32;
     let mut fps = 30u32;
@@ -208,10 +217,20 @@ fn main() {
                 wind = Wind::from_direction(v[0], v[1], v.get(2).copied().unwrap_or(0.5));
             }
             "--gehen" => walk = true,
+            "--animation" => animation = Some(next(&mut it, a)),
             "--video" => video = Some(PathBuf::from(next(&mut it, a))),
             "--sekunden" => seconds = next(&mut it, a).parse().expect("Zahl"),
             "--fps" => fps = next(&mut it, a).parse().expect("Zahl"),
             "--ohne-drehung" => spin = false,
+            "--foto" => photo = true,
+            "--rauschschwelle" => noise = next(&mut it, a).parse().expect("Zahl"),
+            "--licht" => {
+                lighting = match next(&mut it, a).as_str() {
+                    "studio" => gs_render::pathtrace::Lighting::studio(),
+                    "tag" => gs_render::pathtrace::Lighting::daylight(),
+                    o => panic!("Licht {o} gibt es nicht (studio, tag)"),
+                }
+            }
             _ => panic!("unbekannte Option {a}"),
         }
     }
@@ -248,9 +267,37 @@ fn main() {
         );
         wind = wind.with_headwind(speed);
         Some(RefitPlan::cycle(&avatar.positions, &cycle, &avatar).expect("Gehzyklus"))
+    } else if let Some(spec) = &animation {
+        let h = human
+            .as_ref()
+            .expect("--animation braucht eine Menschenfigur");
+        let keys: Vec<(f32, Pose)> = spec
+            .split(',')
+            .map(|k| {
+                let (t, p) = k.split_once(':').expect("Schlüssel als ZEIT:HALTUNG");
+                let pose = match p {
+                    "a" | "APose" => Pose::APose,
+                    "t" | "TPose" => Pose::TPose,
+                    "haengend" | "Relaxed" => Pose::Relaxed,
+                    "schritt" | "Walking" => Pose::Walking,
+                    "huefte" | "HandsOnHips" => Pose::HandsOnHips,
+                    o => panic!("Haltung {o} (a, t, haengend, schritt, huefte)"),
+                };
+                (t.parse::<f32>().expect("Zeit in s"), pose)
+            })
+            .collect();
+        let bodies = h.animation_bodies(&keys, ANIM_FRAMES_PER_STAGE as f32 / 60.0);
+        println!(
+            "Animation: {} Schlüssel, {:.2} s, {} Körperformen",
+            keys.len(),
+            keys.last().map_or(0.0, |k| k.0 - keys[0].0),
+            bodies.len()
+        );
+        RefitPlan::sequence(&avatar.positions, &bodies, &avatar)
     } else {
         None
     };
+    let animation_start = walk_plan.as_ref().map_or(0, |p| p.1);
     let sdf = match &walk_plan {
         Some((plan, _)) => plan.sdf(0),
         None => Sdf::for_avatar(&avatar),
@@ -272,8 +319,13 @@ fn main() {
         t0.elapsed().as_secs_f32()
     );
     // Wind und Gehen: erst einschwingen lassen (Übergang in den Gang, zwei Doppelschritte)
-    let mut run = walk_plan
-        .map(|(plan, from)| RefitRun::looping(plan, &prep.setup, WALK_FRAMES_PER_PHASE, from));
+    let mut run = walk_plan.map(|(plan, from)| {
+        if walk {
+            RefitRun::looping(plan, &prep.setup, WALK_FRAMES_PER_PHASE, from)
+        } else {
+            RefitRun::animate(plan, &prep.setup, ANIM_FRAMES_PER_STAGE, from, 0)
+        }
+    });
     let mut body: Option<Vec<Vec3>> = None;
     let moving = run.is_some() || !wind.is_calm();
     dyn_solver(&mut cpu_solver, &mut gpu_solver).set_wind(wind);
@@ -300,9 +352,14 @@ fn main() {
         changed
     };
     if moving {
-        let lead =
-            run.as_ref().map_or(0, |r| r.plan.stages() - WALK_PHASES) * WALK_FRAMES_PER_PHASE;
-        let warm = lead + 2 * WALK_PHASES * WALK_FRAMES_PER_PHASE;
+        let warm = if walk || run.is_none() {
+            let lead =
+                run.as_ref().map_or(0, |r| r.plan.stages() - WALK_PHASES) * WALK_FRAMES_PER_PHASE;
+            lead + 2 * WALK_PHASES * WALK_FRAMES_PER_PHASE
+        } else {
+            // Animation: nur in die erste Haltung gehen; das Video beginnt dort
+            animation_start * ANIM_FRAMES_PER_STAGE
+        };
         for _ in 0..warm {
             if let Some(b) = tick(&mut cpu_solver, &mut gpu_solver, &mut run) {
                 body = Some(b);
@@ -353,12 +410,9 @@ fn main() {
         a
     };
     cloth.set_surface(&renderer, &ctx.device, &ctx.queue, Some(&bake));
-    let trims = TrimGpu::new(
-        &renderer,
-        &ctx.device,
-        &cloth,
-        &gs_mesh::build_trim_mesh(&project, &prep.mesh),
-    );
+    let trim_mesh = gs_mesh::build_trim_mesh(&project, &prep.mesh);
+    let trims = TrimGpu::new(&renderer, &ctx.device, &cloth, &trim_mesh);
+    let mut photo_scene: Option<gs_render::pathtrace::PtScene> = None;
     let mut avatar_gpu = AvatarGpu::new(&ctx.device, &shown(&body));
     let scene = Scene {
         avatar: Some(&avatar_gpu),
@@ -379,7 +433,40 @@ fn main() {
             })
             .1;
         let cam = frame_camera(pts(), yaw, 0.08, aspect, 0.12);
-        let img = renderer.capture_with(&ctx, size, &cam, &scene, opts);
+        let img = if photo {
+            photo_scene.get_or_insert_with(|| {
+                gs_render::pathtrace::garment_scene(
+                    &project,
+                    &prep.mesh,
+                    &x,
+                    Some(&bake),
+                    Some(&trim_mesh),
+                    Some(&shown(&body)),
+                    lighting,
+                    !transparent,
+                )
+            });
+            let settings = gs_render::pathtrace::PtSettings {
+                noise_threshold: noise,
+                transparent,
+                ..Default::default()
+            };
+            let t = Instant::now();
+            let pt = gs_render::pathtrace::render(
+                photo_scene.as_ref().expect("gerade gebaut"),
+                &cam,
+                size,
+                &settings,
+            );
+            println!(
+                "{name}: Pfadverfolgung in {:.1} s, im Mittel {:.0} Abtastungen je Bildpunkt",
+                t.elapsed().as_secs_f32(),
+                pt.mean_samples()
+            );
+            pt.to_rgba8(settings.exposure)
+        } else {
+            renderer.capture_with(&ctx, size, &cam, &scene, opts)
+        };
         let path = out.join(format!("{name}.png"));
         img.save(&path).expect("Bild speichern");
         println!("{}", path.display());

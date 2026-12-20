@@ -242,3 +242,145 @@ fn deaktivierte_teile_und_ihre_naehte_fehlen() {
     p.pieces[1].state = PieceState::Frozen;
     assert_eq!(build_garment_mesh(&p).vertex_count(), full.vertex_count());
 }
+
+#[test]
+fn schneiden_und_naehen_verbindet_die_schnittkanten_punktgenau() {
+    use gs_model::geometry::bounds;
+    let mut p = tshirt_project();
+    let b = bounds(&outline_polygon(&p.pieces[0].outline, 16));
+    let y = b.min_y + 0.4 * (b.max_y - b.min_y);
+    p.pieces[0].internal_lines.push(InternalLine {
+        id: "schnitt".into(),
+        points: vec![[b.min_x - 5.0, y], [b.max_x + 5.0, y]],
+        fold_angle: 180.0,
+    });
+    let q = gs_model::Command::CutPiece {
+        id: "front".into(),
+        line_id: "schnitt".into(),
+        new_id: "front2".into(),
+        seam_id: Some("schnittnaht".into()),
+    }
+    .apply(&p)
+    .unwrap();
+    let m = build_garment_mesh(&q);
+    let si = q.seams.iter().position(|s| s.id == "schnittnaht").unwrap();
+    let pairs: Vec<_> = m
+        .seam_pairs
+        .iter()
+        .zip(&m.seam_of_pair)
+        .filter(|&(_, &s)| s == si)
+        .map(|(p, _)| *p)
+        .collect();
+    // ganze Breite belegt (Netzweite des Teils), Partner an derselben Stelle
+    let width = seam_length(&q, &q.seams[si].a);
+    assert!(
+        pairs.len() as f64 >= width / q.pieces[0].resolution,
+        "{}",
+        pairs.len()
+    );
+    for [a, c] in pairs {
+        let (pa, pc) = (m.rest2d[a as usize], m.rest2d[c as usize]);
+        assert!((pa[1] - y).abs() < 0.5 && (pc[1] - y).abs() < 0.5);
+        assert!((pa[0] - pc[0]).abs() < 0.5, "{pa:?} {pc:?}");
+    }
+    // Seitennähte hängen weiter an beiden Teilen des Vorderteils
+    for id in ["side-l", "side-r"] {
+        let si = q.seams.iter().position(|s| s.id == id).unwrap();
+        let on: std::collections::BTreeSet<u16> = m
+            .seam_pairs
+            .iter()
+            .zip(&m.seam_of_pair)
+            .filter(|&(_, &s)| s == si)
+            .flat_map(|(p, _)| p.iter().map(|&v| m.piece_of[v as usize]))
+            .collect();
+        assert_eq!(on.len(), 3, "{id}: {on:?}");
+    }
+}
+
+#[test]
+fn paspel_liegt_als_rundschnur_an_der_kante() {
+    use gs_model::{Piping, SeamSide};
+    let mut p = gs_model::presets::empty_project();
+    p.pieces = vec![gs_model::presets::rectangle_piece(
+        "a", "A", 100.0, 80.0, 0.0, 0.0,
+    )];
+    p.trims
+        .pipings
+        .push(Piping::new("p", SeamSide::whole("a", 0)));
+    let mesh = build_garment_mesh(&p);
+    // flach ausgelegt: Raum-x/y = 2D-x/y in m
+    let x: Vec<[f32; 4]> = mesh
+        .rest2d
+        .iter()
+        .map(|q| [q[0] as f32 / 1000.0, q[1] as f32 / 1000.0, 0.0, 1.0])
+        .collect();
+    let tm = gs_mesh::trims::build_trim_mesh(&p, &mesh);
+    assert!(!tm.indices.is_empty());
+    let (pos, _) = tm.evaluate(&x);
+    let mm = |i: usize, k: usize| pos[i][k] * 1000.0;
+    let (mut xmin, mut xmax, mut ymin, mut ymax, mut zmin, mut zmax) =
+        (f32::MAX, f32::MIN, f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+    for i in 0..pos.len() {
+        xmin = xmin.min(mm(i, 0));
+        xmax = xmax.max(mm(i, 0));
+        ymin = ymin.min(mm(i, 1));
+        ymax = ymax.max(mm(i, 1));
+        zmin = zmin.min(mm(i, 2));
+        zmax = zmax.max(mm(i, 2));
+    }
+    println!("Paspel: x {xmin:.2}..{xmax:.2}, y {ymin:.2}..{ymax:.2}, z {zmin:.2}..{zmax:.2} mm");
+    // Kante y = 0, außen ist −y; Ø 3 mm (zehneckig), Mitte 1,05 mm außerhalb
+    assert!(
+        (ymin + 2.55).abs() < 0.1 && (ymax - 0.45).abs() < 0.1,
+        "{ymin} {ymax}"
+    );
+    assert!(
+        (zmax - 1.5).abs() < 0.1 && (zmin + 1.5).abs() < 0.1,
+        "{zmin} {zmax}"
+    );
+    assert!(
+        (xmin + 50.75).abs() < 0.1 && (xmax - 50.75).abs() < 0.1,
+        "{xmin} {xmax}"
+    );
+}
+
+#[test]
+fn masspunkt_misst_auf_dem_stoff_im_raum() {
+    use gs_model::{Measure, MeasureKind, MeasurePoint};
+    let mut p = empty_project();
+    p.pieces = vec![rectangle_piece("a", "A", 100.0, 80.0, 0.0, 0.0)];
+    let pt = |edge, t| MeasurePoint {
+        piece_id: "a".into(),
+        edge,
+        t,
+    };
+    let m = Measure {
+        id: "m".into(),
+        name: "Breite Mitte".into(),
+        a: pt(3, 0.5),
+        b: pt(1, 0.5),
+        kind: MeasureKind::Straight,
+    };
+    let mesh = build_garment_mesh(&p);
+    // flach: 100 mm; quer zur Messstrecke um einen Halbzylinder gelegt (Umfang
+    // bleibt): wieder 100 mm, obwohl die Enden nur 2r = 63,7 mm auseinander sind
+    let flat: Vec<[f32; 4]> = mesh
+        .rest2d
+        .iter()
+        .map(|q| [q[0] as f32 / 1000.0, q[1] as f32 / 1000.0, 0.0, 1.0])
+        .collect();
+    let r = 0.1 / std::f32::consts::PI;
+    let bent: Vec<[f32; 4]> = mesh
+        .rest2d
+        .iter()
+        .map(|q| {
+            let th = (q[0] as f32 / 1000.0 + 0.05) / r;
+            [-r * th.cos(), q[1] as f32 / 1000.0, r * th.sin(), 1.0]
+        })
+        .collect();
+    let lf = gs_mesh::trims::measure_length_3d(&p, &mesh, &flat, &m).unwrap();
+    let lb = gs_mesh::trims::measure_length_3d(&p, &mesh, &bent, &m).unwrap();
+    println!("Maßpunkt flach {lf:.2} mm, gebogen {lb:.2} mm");
+    assert!((lf - 100.0).abs() < 0.01, "{lf}");
+    assert!((lb - 100.0).abs() < 1.0, "{lb}");
+}

@@ -7,7 +7,8 @@ use egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2};
 use gs_model::geometry::{P2, edge_table_default, outline_polygon, point_in_polygon};
 use gs_model::trims::{Rgb, side_polyline, stitches, topstitch_rows};
 use gs_model::{
-    Button, Buttonhole, Command, Project, SeamDirection, SeamSide, Topstitch, Trim, Zipper,
+    Button, Buttonhole, Command, Eyelet, HookLoop, Lacing, Piping, Project, SeamDirection,
+    SeamSide, Steam, Tack, Topstitch, Trim, Zipper,
 };
 
 const SELECT: Color32 = Color32::from_rgb(255, 120, 0);
@@ -40,6 +41,26 @@ pub fn trim_label(project: &Project, id: &str) -> String {
     }
     if let Some(x) = t.buttons.iter().find(|x| x.id == id) {
         return format!("Knopf auf {}", piece(&x.piece_id));
+    }
+    if let Some(x) = t.tacks.iter().find(|x| x.id == id) {
+        return if x.a_piece == x.b_piece {
+            format!("Heftstich auf {}", piece(&x.a_piece))
+        } else {
+            format!("Heftstich {} – {}", piece(&x.a_piece), piece(&x.b_piece))
+        };
+    }
+    if let Some(x) = t.lacings.iter().find(|x| x.id == id) {
+        return format!("Schnürung mit {} Ösen", x.eyelets.len());
+    }
+    if let Some(x) = t.pipings.iter().find(|x| x.id == id) {
+        return format!("Paspel {} Kante {}", piece(&x.side.piece_id), x.side.edge);
+    }
+    if let Some(x) = t.hook_loops.iter().find(|x| x.id == id) {
+        return if x.hook_piece == x.loop_piece {
+            format!("Klett auf {}", piece(&x.hook_piece))
+        } else {
+            format!("Klett {} – {}", piece(&x.hook_piece), piece(&x.loop_piece))
+        };
     }
     if let Some(x) = t.buttonholes.iter().find(|x| x.id == id) {
         return format!("Knopfloch auf {}", piece(&x.piece_id));
@@ -78,6 +99,31 @@ pub fn trim_piece(project: &Project, id: &str) -> Option<String> {
                 .iter()
                 .find(|x| x.id == id)
                 .map(|x| x.a.piece_id.clone())
+        })
+        .or_else(|| {
+            t.tacks
+                .iter()
+                .find(|x| x.id == id)
+                .map(|x| x.a_piece.clone())
+        })
+        .or_else(|| {
+            t.lacings
+                .iter()
+                .find(|x| x.id == id)
+                .and_then(|x| x.eyelets.first())
+                .map(|e| e.piece_id.clone())
+        })
+        .or_else(|| {
+            t.pipings
+                .iter()
+                .find(|x| x.id == id)
+                .map(|x| x.side.piece_id.clone())
+        })
+        .or_else(|| {
+            t.hook_loops
+                .iter()
+                .find(|x| x.id == id)
+                .map(|x| x.hook_piece.clone())
         })
 }
 
@@ -159,8 +205,24 @@ impl PatternView {
     ) {
         let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
         let shift = ui.input(|i| i.modifiers.shift);
+        if app.tool == Tool::Pom {
+            if resp.dragged_by(egui::PointerButton::Primary) {
+                self.pan += resp.drag_delta();
+            }
+            if resp.clicked()
+                && let Some(p) = pointer
+            {
+                match self.pick_edge(rect, project, offsets, p) {
+                    Some((piece_id, edge, t)) => {
+                        self.pom_click(app, project, piece_id, edge, t, shift)
+                    }
+                    None => app.status = "Auf eine Kante klicken".into(),
+                }
+            }
+            return;
+        }
         // Abschnitt entlang einer Kante ziehen (Steppnaht, Reißverschluss)
-        if matches!(app.tool, Tool::Topstitch | Tool::Zipper) {
+        if matches!(app.tool, Tool::Topstitch | Tool::Zipper | Tool::Piping) {
             if resp.drag_started_by(egui::PointerButton::Primary)
                 && let Some(p) = resp.interact_pointer_pos()
             {
@@ -201,6 +263,18 @@ impl PatternView {
             if let Some(side) = picked {
                 if app.tool == Tool::Topstitch {
                     self.add_topstitch(app, project, side, shift);
+                } else if app.tool == Tool::Piping {
+                    let id = project.fresh_id("paspel");
+                    let mut x = Piping::new(&id, side);
+                    if let Some(last) = project.trims.pipings.last() {
+                        x.diameter = last.diameter;
+                        x.color = last.color;
+                        x.caps = last.caps;
+                    }
+                    if app.run(Command::SetTrim(Trim::Piping(x))) {
+                        app.selected_trim = Some(id);
+                        app.status = "Paspel angelegt; Durchmesser und Farbe rechts.".into();
+                    }
                 } else {
                     self.zipper_side(app, project, side);
                 }
@@ -209,6 +283,17 @@ impl PatternView {
         }
         if resp.dragged_by(egui::PointerButton::Primary) {
             self.pan += resp.drag_delta();
+        }
+        if app.tool == Tool::Trace && self.trace_lines_input(ui, rect, resp, app, project, offsets)
+        {
+            return;
+        }
+        if app.tool == Tool::Lacing
+            && self.lace_pts.len() >= 2
+            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+        {
+            self.finish_lacing(app, project);
+            return;
         }
         if !resp.clicked() {
             return;
@@ -278,8 +363,263 @@ impl PatternView {
                     };
                 }
             }
+            Tool::Steam => {
+                let Some(pc) = project.piece(&piece_id) else {
+                    return;
+                };
+                let id = (1..)
+                    .map(|i| format!("dampf{i}"))
+                    .find(|id| !pc.steams.iter().any(|s| &s.id == id))
+                    .unwrap();
+                // Stärke und Größe vom letzten Dampf übernehmen
+                let last = project.pieces.iter().flat_map(|p| p.steams.last()).last();
+                let steam = match last {
+                    Some(l) => Steam {
+                        id: id.clone(),
+                        at,
+                        ..l.clone()
+                    },
+                    None => Steam::new(&id, at),
+                };
+                if app.run(Command::SetSteam {
+                    piece_id,
+                    steam: steam.clone(),
+                }) {
+                    app.status = format!(
+                        "Dampf: {:+.0} % in {:.0} mm Durchmesser. Werte unter Verarbeitung.",
+                        steam.amount * 100.0,
+                        steam.radius * 2.0
+                    );
+                }
+            }
+            Tool::Tack => match self.tack_a.take() {
+                None => {
+                    self.tack_a = Some((piece_id, at));
+                    app.status = "Erste Heftstelle gesetzt, jetzt die zweite anklicken.".into();
+                }
+                Some((a_piece, a_at)) => {
+                    let id = project.fresh_id("heft");
+                    let mut t = Tack::new(&id, &a_piece, a_at, &piece_id, at);
+                    if let Some(last) = project.trims.tacks.last() {
+                        t.length = last.length;
+                        t.strength = last.strength;
+                    }
+                    if app.run(Command::SetTrim(Trim::Tack(t))) {
+                        app.selected_trim = Some(id);
+                        app.status =
+                            "Heftstich gesetzt; beim Nähen werden die Stellen zusammengezogen."
+                                .into();
+                    }
+                }
+            },
+            Tool::Lacing => {
+                // erneuter Klick auf die letzte Öse schließt ab
+                if let Some(last) = self.lace_pts.last()
+                    && last.piece_id == piece_id
+                    && (last.at[0] - at[0]).hypot(last.at[1] - at[1]) < 6.0
+                {
+                    self.finish_lacing(app, project);
+                    return;
+                }
+                self.lace_pts.push(Eyelet { piece_id, at });
+                app.status = format!(
+                    "{} Ösen gesetzt. Weiter klicken; Eingabe schließt ab.",
+                    self.lace_pts.len()
+                );
+            }
+            Tool::HookLoop => {
+                if let Some((first, _)) = self.hook_loop_pts.last()
+                    && self.hook_loop_pts.len() % 2 == 1
+                    && first != &piece_id
+                {
+                    app.status = "Das Bandende muss auf demselben Teil liegen.".into();
+                    return;
+                }
+                self.hook_loop_pts.push((piece_id, at));
+                let pts = &self.hook_loop_pts;
+                if pts.len() < 4 {
+                    app.status = match pts.len() {
+                        1 => "Hakenband: jetzt das Ende anklicken.",
+                        2 => "Flauschband: Anfang anklicken (gleiche Richtung wie das Hakenband).",
+                        _ => "Flauschband: jetzt das Ende anklicken.",
+                    }
+                    .into();
+                    return;
+                }
+                let pts = std::mem::take(&mut self.hook_loop_pts);
+                let id = project.fresh_id("klett");
+                let mut h = HookLoop::new(
+                    &id,
+                    &pts[0].0,
+                    [pts[0].1, pts[1].1],
+                    &pts[2].0,
+                    [pts[2].1, pts[3].1],
+                );
+                if let Some(last) = project.trims.hook_loops.last() {
+                    h.width = last.width;
+                    h.color = last.color;
+                }
+                if app.run(Command::SetTrim(Trim::HookLoop(h))) {
+                    app.selected_trim = Some(id);
+                    app.status =
+                        "Klettverschluss gesetzt; beim Nähen werden die Bänder aufeinandergelegt."
+                            .into();
+                }
+            }
+            Tool::Trace => {
+                let new_id = project.fresh_id("teil");
+                if app.run(Command::TraceArea {
+                    id: piece_id,
+                    at,
+                    new_id: new_id.clone(),
+                }) {
+                    app.selected_piece = Some(new_id);
+                    app.status = "Fläche als neues Teil nachgezeichnet; es liegt eine Lage weiter \
+                                  außen."
+                        .into();
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Linienmodus des Nachzeichnens: Umschalt+Klick wählt Kanten und Innenlinien eines
+    /// Teils (erneut: abwählen), Eingabe zeichnet sie als Teil nach, Alt+Eingabe als
+    /// Innenform, Esc verwirft. Liefert true, wenn die Eingabe verbraucht ist.
+    fn trace_lines_input(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        resp: &egui::Response,
+        app: &mut GarmentApp,
+        project: &Project,
+        offsets: &[P2],
+    ) -> bool {
+        let (shift, alt, enter, esc) = ui.input(|i| {
+            (
+                i.modifiers.shift,
+                i.modifiers.alt,
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Escape),
+            )
+        });
+        // Auswahl hervorheben
+        if let Some((pid, edges, lines)) = &self.trace_sel
+            && let Some((k, pc)) = project
+                .pieces
+                .iter()
+                .enumerate()
+                .find(|(_, p)| &p.id == pid)
+        {
+            let off = offsets[k];
+            let painter = ui.painter_at(rect);
+            let stroke = Stroke::new(3.0, Color32::from_rgb(40, 110, 230));
+            for &e in edges {
+                if e < pc.outline.len() {
+                    let pts = self.edge_polyline(rect, pc, off, e, 0.0, 1.0);
+                    painter.add(Shape::line(pts, stroke));
+                }
+            }
+            for l in pc.internal_lines.iter().filter(|l| lines.contains(&l.id)) {
+                let pts = l
+                    .points
+                    .iter()
+                    .map(|q| self.to_screen(rect, add(*q, off)))
+                    .collect();
+                painter.add(Shape::line(pts, stroke));
+            }
+        }
+        if esc {
+            self.trace_sel = None;
+            return true;
+        }
+        if enter && let Some((pid, edges, lines)) = self.trace_sel.clone() {
+            let new_id = if alt {
+                project.fresh_id("form")
+            } else {
+                project.fresh_id("teil")
+            };
+            if app.run(Command::TraceLines {
+                id: pid,
+                edges,
+                lines,
+                new_id: new_id.clone(),
+                as_shape: alt,
+            }) {
+                self.trace_sel = None;
+                if !alt {
+                    app.selected_piece = Some(new_id);
+                }
+                app.status = if alt {
+                    "Auswahl als Innenform nachgezeichnet.".into()
+                } else {
+                    "Auswahl als neues Teil nachgezeichnet; es liegt eine Lage weiter außen.".into()
+                };
+            }
+            return true;
+        }
+        if !(resp.clicked() && shift) {
+            return self.trace_sel.is_some() && resp.clicked();
+        }
+        let Some(p) = resp.interact_pointer_pos() else {
+            return true;
+        };
+        let w = self.to_world(rect, p);
+        // nächste Innenlinie oder Kante innerhalb des Fangradius
+        let mut best: Option<(f64, String, Result<usize, String>)> = None;
+        for (pc, off) in project.pieces.iter().zip(offsets) {
+            let local = sub(w, *off);
+            for l in &pc.internal_lines {
+                for seg in l.points.windows(2) {
+                    let d = seg_dist(local, seg[0], seg[1]);
+                    if best.as_ref().is_none_or(|b| d < b.0) {
+                        best = Some((d, pc.id.clone(), Err(l.id.clone())));
+                    }
+                }
+            }
+        }
+        if let Some((id, e, _)) = self.pick_edge(rect, project, offsets, p) {
+            // Kante zählt, wenn sie mindestens so nah ist wie die beste Innenlinie
+            let pc = project.piece(&id).unwrap();
+            let k = project.pieces.iter().position(|x| x.id == id).unwrap();
+            let d = gs_model::geometry::nearest_edge(&pc.outline, sub(w, offsets[k])).dist;
+            if best.as_ref().is_none_or(|b| d <= b.0) {
+                best = Some((d, id, Ok(e)));
+            }
+        }
+        let Some((d, pid, hit)) = best.filter(|b| b.0 * self.scale as f64 <= PICK_PX as f64) else {
+            app.status = "Umschalt+Klick auf eine Kante oder Innenlinie".into();
+            return true;
+        };
+        let _ = d;
+        let sel = self
+            .trace_sel
+            .get_or_insert_with(|| (pid.clone(), vec![], vec![]));
+        if sel.0 != pid {
+            *sel = (pid.clone(), vec![], vec![]);
+        }
+        match hit {
+            Ok(e) => {
+                if let Some(i) = sel.1.iter().position(|x| *x == e) {
+                    sel.1.remove(i);
+                } else {
+                    sel.1.push(e);
+                }
+            }
+            Err(l) => {
+                if let Some(i) = sel.2.iter().position(|x| *x == l) {
+                    sel.2.remove(i);
+                } else {
+                    sel.2.push(l);
+                }
+            }
+        }
+        app.status = format!(
+            "{} Kanten, {} Innenlinien gewählt. Eingabe: als Teil, Alt+Eingabe: als Innenform, Esc: verwerfen.",
+            sel.1.len(),
+            sel.2.len()
+        );
+        true
     }
 
     fn add_topstitch(
@@ -334,6 +674,74 @@ impl PatternView {
             } else {
                 "Steppnaht angelegt. Umschalt+Klick steppt das ganze Teil rundum.".into()
             };
+        }
+    }
+
+    fn pom_click(
+        &mut self,
+        app: &mut GarmentApp,
+        project: &Project,
+        piece_id: String,
+        edge: usize,
+        t: f64,
+        along: bool,
+    ) {
+        let pt = gs_model::MeasurePoint {
+            piece_id,
+            edge,
+            t: snap_fraction(t),
+        };
+        let Some(a) = self.pom_a.take() else {
+            self.pom_a = Some(pt);
+            app.status = "Erster Maßpunkt gesetzt, jetzt den zweiten anklicken.".into();
+            return;
+        };
+        if a.piece_id != pt.piece_id {
+            self.pom_a = Some(a);
+            app.status = "Der zweite Maßpunkt muss auf demselben Teil liegen.".into();
+            return;
+        }
+        let id = project.fresh_id("mass");
+        let m = gs_model::Measure {
+            id: id.clone(),
+            name: format!("Maß {}", project.measures.len() + 1),
+            a,
+            b: pt,
+            kind: if along {
+                gs_model::MeasureKind::Along
+            } else {
+                gs_model::MeasureKind::Straight
+            },
+        };
+        let len = m.length(project);
+        if app.run(Command::SetMeasure(m)) {
+            app.status = format!(
+                "Maßpunkt angelegt: {} cm (Maßtabelle in den Eigenschaften).",
+                len.map_or("–".into(), |l| format!("{:.1}", l / 10.0)
+                    .replace('.', ","))
+            );
+        }
+    }
+
+    fn finish_lacing(&mut self, app: &mut GarmentApp, project: &Project) {
+        let eyelets = std::mem::take(&mut self.lace_pts);
+        if eyelets.len() < 2 {
+            app.status = "Eine Schnürung braucht mindestens zwei Ösen.".into();
+            return;
+        }
+        let id = project.fresh_id("schnuerung");
+        let mut l = Lacing::new(&id, eyelets);
+        if let Some(last) = project.trims.lacings.last() {
+            l.cord = last.cord;
+            l.gap = last.gap;
+            l.color = last.color;
+            l.eyelet_color = last.eyelet_color;
+        }
+        if app.run(Command::SetTrim(Trim::Lacing(l))) {
+            app.selected_trim = Some(id);
+            app.status =
+                "Schnürung angelegt; beim Nähen wird sie bis auf den Reihenabstand angezogen."
+                    .into();
         }
     }
 
@@ -400,6 +808,165 @@ impl PatternView {
                     painter.extend(Shape::dashed_line(&pts, Stroke::new(w, col), 3.0, 2.0));
                 }
             }
+        }
+        // Dampf: gepunkteter Kreis, innen der Bereich voller Wirkung
+        for pc in &project.pieces {
+            for st in &pc.steams {
+                let Some(c) = at(&pc.id, st.at) else { continue };
+                let col = if st.amount < 0.0 {
+                    Color32::from_rgb(70, 140, 220)
+                } else {
+                    Color32::from_rgb(220, 120, 60)
+                };
+                let r = st.radius as f32 * self.scale;
+                let ring: Vec<Pos2> = (0..=48)
+                    .map(|k| {
+                        let a = k as f32 / 48.0 * std::f32::consts::TAU;
+                        c + Vec2::new(a.cos(), a.sin()) * r
+                    })
+                    .collect();
+                painter.extend(Shape::dashed_line(&ring, Stroke::new(1.2, col), 2.0, 3.0));
+                painter.circle_stroke(
+                    c,
+                    r * st.hardness.clamp(0.0, 1.0) as f32,
+                    Stroke::new(0.8, col.gamma_multiply(0.6)),
+                );
+            }
+        }
+        // Heftstiche: gestrichelte Verbindung
+        for h in &t.tacks {
+            let (Some(a), Some(b)) = (at(&h.a_piece, h.a_at), at(&h.b_piece, h.b_at)) else {
+                continue;
+            };
+            let selected = sel == Some(h.id.as_str());
+            let col = if selected {
+                SELECT
+            } else {
+                Color32::from_rgb(230, 190, 40)
+            };
+            painter.extend(Shape::dashed_line(&[a, b], Stroke::new(1.6, col), 4.0, 3.0));
+            painter.circle_filled(a, 3.0, col);
+            painter.circle_filled(b, 3.0, col);
+        }
+        // Maßpunkte: Messstrecke türkis mit Länge in cm
+        for m in &project.measures {
+            let pts: Vec<Pos2> = m
+                .path(project, 2.0)
+                .iter()
+                .filter_map(|p| at(&m.a.piece_id, *p))
+                .collect();
+            if pts.len() < 2 {
+                continue;
+            }
+            let col = Color32::from_rgb(40, 200, 210);
+            painter.add(Shape::line(pts.clone(), Stroke::new(1.6, col)));
+            for p in [pts[0], pts[pts.len() - 1]] {
+                painter.circle_filled(p, 3.0, col);
+            }
+            let mid = pts[pts.len() / 2];
+            let len = m.length(project).unwrap_or(0.0);
+            painter.text(
+                mid + Vec2::new(4.0, -4.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!(
+                    "{}: {} cm",
+                    m.name,
+                    format!("{:.1}", len / 10.0).replace('.', ",")
+                ),
+                egui::FontId::proportional(11.0),
+                col,
+            );
+        }
+        if let Some(a) = &self.pom_a
+            && let Some(pos) = a.position(project)
+            && let Some(p) = at(&a.piece_id, pos)
+        {
+            painter.circle_stroke(p, 5.0, Stroke::new(1.6, SELECT));
+        }
+        // Schnürungen: Ösen als Ringe, Schnur gestrichelt (verbindet Teile)
+        for l in &t.lacings {
+            let selected = sel == Some(l.id.as_str());
+            let col = if selected {
+                SELECT
+            } else {
+                ink(l.eyelet_color)
+            };
+            let pts: Vec<Option<Pos2>> = l.eyelets.iter().map(|e| at(&e.piece_id, e.at)).collect();
+            for w in pts.windows(2) {
+                if let (Some(a), Some(b)) = (w[0], w[1]) {
+                    let cord = if selected { SELECT } else { ink(l.color) };
+                    painter.extend(Shape::dashed_line(
+                        &[a, b],
+                        Stroke::new(1.4, cord),
+                        5.0,
+                        3.0,
+                    ));
+                }
+            }
+            for p in pts.iter().flatten() {
+                painter.circle_stroke(
+                    *p,
+                    (l.cord as f32 * 0.6 * self.scale).max(3.0),
+                    Stroke::new(1.8, col),
+                );
+            }
+        }
+        for (k, e) in self.lace_pts.iter().enumerate() {
+            if let Some(a) = at(&e.piece_id, e.at) {
+                painter.circle_stroke(a, 5.0, Stroke::new(1.6, SELECT));
+                if k > 0
+                    && let Some(b) = at(&self.lace_pts[k - 1].piece_id, self.lace_pts[k - 1].at)
+                {
+                    painter.line_segment([b, a], Stroke::new(1.0, SELECT));
+                }
+            }
+        }
+        // Paspeln: kräftige Linie knapp außerhalb der Kante
+        for x in &t.pipings {
+            let Some(pc) = project.piece(&x.side.piece_id) else {
+                continue;
+            };
+            let selected = sel == Some(x.id.as_str());
+            let col = if selected { SELECT } else { ink(x.color) };
+            let poly = side_polyline(pc, &x.side, 2.0);
+            let pts: Vec<Pos2> = poly.iter().filter_map(|p| at(&pc.id, *p)).collect();
+            let w = (x.diameter as f32 * self.scale).max(2.5);
+            painter.add(Shape::line(pts, Stroke::new(w, col)));
+        }
+        // Klettbänder: Haken dunkel, Flausch heller, Breite maßstäblich
+        for h in &t.hook_loops {
+            let selected = sel == Some(h.id.as_str());
+            for (k, (pid, a, b)) in h.strips().into_iter().enumerate() {
+                let (Some(a), Some(b)) = (at(pid, a), at(pid, b)) else {
+                    continue;
+                };
+                let base = ink(h.color);
+                let col = if selected {
+                    SELECT
+                } else if k == 0 {
+                    base
+                } else {
+                    base.gamma_multiply(0.55)
+                };
+                let w = (h.width as f32 * self.scale).max(2.0);
+                painter.line_segment([a, b], Stroke::new(w, col.gamma_multiply(0.8)));
+                // Pfeil zeigt die Richtung (Anfang auf Anfang)
+                let d = (b - a).normalized();
+                let tip = a + (b - a) * 0.5;
+                let n = egui::vec2(-d.y, d.x) * 4.0;
+                painter.line_segment([tip - d * 6.0 + n, tip], Stroke::new(1.4, Color32::WHITE));
+                painter.line_segment([tip - d * 6.0 - n, tip], Stroke::new(1.4, Color32::WHITE));
+            }
+        }
+        for (pid, p) in &self.hook_loop_pts {
+            if let Some(a) = at(pid, *p) {
+                painter.circle_stroke(a, 5.0, Stroke::new(1.6, SELECT));
+            }
+        }
+        if let Some((pid, p)) = &self.tack_a
+            && let Some(a) = at(pid, *p)
+        {
+            painter.circle_stroke(a, 5.0, Stroke::new(1.6, SELECT));
         }
         for z in &t.zippers {
             let selected = sel == Some(z.id.as_str());
@@ -568,4 +1135,16 @@ impl PatternView {
             })));
         }
     }
+}
+
+/// Abstand eines Punkts zur Strecke a–b (mm).
+fn seg_dist(p: P2, a: P2, b: P2) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 > 0.0 {
+        (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
 }

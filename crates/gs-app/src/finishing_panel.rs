@@ -230,8 +230,11 @@ impl GarmentApp {
     pub fn finishing_panel(&mut self, ui: &mut egui::Ui, project: &Project, pc: &Piece) {
         egui::CollapsingHeader::new("Verarbeitung")
             .id_salt("verarbeitung")
-            .default_open(!pc.elastics.is_empty() || !pc.interfacings.is_empty())
+            .default_open(
+                !pc.elastics.is_empty() || !pc.interfacings.is_empty() || !pc.steams.is_empty(),
+            )
             .show(ui, |ui| {
+                self.steam_list(ui, pc);
                 let edge = self
                     .pattern
                     .selected_edge
@@ -434,6 +437,71 @@ impl GarmentApp {
                     }
                 }
             });
+    }
+}
+
+impl GarmentApp {
+    /// Dampfstellen des Teils mit Stärke, Größe und Härte.
+    fn steam_list(&mut self, ui: &mut egui::Ui, pc: &Piece) {
+        if pc.steams.is_empty() {
+            return;
+        }
+        ui.label("Dampf").on_hover_text(
+            "Negativ schrumpft, positiv weitet den Stoff an der Stelle. Werkzeug Dampf (U).",
+        );
+        for st in &pc.steams {
+            let mut e = st.clone();
+            let mut pct = e.amount * 100.0;
+            let mut dia = e.radius * 2.0;
+            let mut hard = e.hardness * 100.0;
+            let mut go = false;
+            ui.horizontal(|ui| {
+                let r = ui.add(
+                    egui::Slider::new(&mut pct, -50.0..=50.0)
+                        .suffix(" %")
+                        .text("Änderung"),
+                );
+                go |= r.drag_stopped() || (r.changed() && !ui.ctx().egui_is_using_pointer());
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Dampfstelle entfernen")
+                    .clicked()
+                {
+                    self.run(Command::RemoveSteam {
+                        piece_id: pc.id.clone(),
+                        id: Some(st.id.clone()),
+                    });
+                }
+            });
+            let r = ui.add(
+                egui::Slider::new(&mut dia, 10.0..=600.0)
+                    .suffix(" mm")
+                    .text("Durchmesser"),
+            );
+            go |= r.drag_stopped() || (r.changed() && !ui.ctx().egui_is_using_pointer());
+            let r = ui.add(
+                egui::Slider::new(&mut hard, 0.0..=100.0)
+                    .suffix(" %")
+                    .text("Härte"),
+            );
+            go |= r.drag_stopped() || (r.changed() && !ui.ctx().egui_is_using_pointer());
+            e.amount = pct / 100.0;
+            e.radius = dia / 2.0;
+            e.hardness = hard / 100.0;
+            if go && e != *st {
+                self.run(Command::SetSteam {
+                    piece_id: pc.id.clone(),
+                    steam: e,
+                });
+            }
+        }
+        if pc.steams.len() > 1 && ui.button("Allen Dampf entfernen").clicked() {
+            self.run(Command::RemoveSteam {
+                piece_id: pc.id.clone(),
+                id: None,
+            });
+        }
+        ui.separator();
     }
 }
 

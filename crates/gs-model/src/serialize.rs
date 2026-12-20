@@ -141,6 +141,9 @@ pub fn parse_project(json: &str) -> Result<Project, ProjectError> {
             format!("Steppnaht {}: Kante fehlt", x.id)
         })?;
     }
+    for x in &t.pipings {
+        check(side_ok(&x.side), || format!("Paspel {}: Kante fehlt", x.id))?;
+    }
     for z in &t.zippers {
         check(side_ok(&z.a) && side_ok(&z.b), || {
             format!("Reißverschluss {}: Kante fehlt", z.id)
