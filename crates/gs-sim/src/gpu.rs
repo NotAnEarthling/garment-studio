@@ -156,6 +156,10 @@ pub struct GpuSolver {
     settling: bool,
     _keep: Vec<wgpu::Buffer>,
     wind: crate::Wind,
+    /// Scharniere und Membrandreiecke (die Membran trägt den Merker „gerissen“)
+    elements: wgpu::Buffer,
+    tear_staging: wgpu::Buffer,
+    tears: bool,
 }
 
 impl GpuSolver {
@@ -202,13 +206,35 @@ impl GpuSolver {
             .collect();
         let pairs = init("Bedingungen", bytemuck::cast_slice(&cons_data), storage);
         let bits = |v: &[f32; 4]| v.map(f32::to_bits);
+        // Reißen: je Scharnier die Elemente seiner beiden Membrandreiecke (die den Merker
+        // „gerissen“ tragen); u32::MAX = kann nicht reißen
+        let tears = setup.membrane_limits.iter().any(|l| l[2] > 0.0);
+        let mut elem_of_tri = vec![u32::MAX; setup.triangles.len()];
+        if tears {
+            for (k, m) in setup.membranes.iter().enumerate() {
+                if let Some(e) = elem_of_tri.get_mut(m[3] as usize) {
+                    *e = (setup.hinges.len() + k) as u32;
+                }
+            }
+        }
+        let hinge_elems = |k: usize| -> [u32; 4] {
+            match setup.hinge_tris.get(k) {
+                Some(t) if tears => [
+                    elem_of_tri.get(t[0] as usize).copied().unwrap_or(u32::MAX),
+                    elem_of_tri.get(t[1] as usize).copied().unwrap_or(u32::MAX),
+                    0,
+                    0,
+                ],
+                _ => [u32::MAX, u32::MAX, 0, 0],
+            }
+        };
         let hinge_data: Vec<u32> = (0..setup.hinges.len())
             .flat_map(|k| {
                 [
                     setup.hinges[k],
                     bits(&setup.hinge_k[k]),
                     bits(&setup.hinge_params[k]),
-                    [0; 4],
+                    hinge_elems(k),
                 ]
                 .into_iter()
                 .flatten()
@@ -224,7 +250,21 @@ impl GpuSolver {
                 .flatten()
             }))
             .collect();
-        let params = init("Scharniere", bytemuck::cast_slice(&hinge_data), storage);
+        let params = init(
+            "Scharniere",
+            bytemuck::cast_slice(&hinge_data),
+            storage | wgpu::BufferUsages::COPY_SRC,
+        );
+        let tear_staging = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Rücklesen Reißen"),
+            size: if tears {
+                (setup.membranes.len() as u64 * 64).max(64)
+            } else {
+                64
+            },
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let sdf_buf = init(
             "Abstandsfeld",
             bytemuck::cast_slice(&sdf.data),
@@ -311,7 +351,8 @@ impl GpuSolver {
                 entry(3, rw, false),
                 entry(4, ro, false),
                 entry(5, ro, false),
-                entry(6, ro, false),
+                // Scharniere und Membran: Membrandreiecke merken sich, ob sie gerissen sind
+                entry(6, rw, false),
                 entry(7, ro, false),
                 entry(8, rw, false),
             ],
@@ -522,6 +563,9 @@ impl GpuSolver {
             settling: true,
             vel,
             sdf_buf,
+            elements: params.clone(),
+            tear_staging,
+            tears,
             _keep: vec![
                 prev,
                 contact,
@@ -749,6 +793,35 @@ impl Solver for GpuSolver {
         let out = bytemuck::cast_slice::<u8, [f32; 4]>(&view[..]).to_vec();
         drop(view);
         self.staging.unmap();
+        out
+    }
+    fn torn(&mut self) -> Vec<bool> {
+        if !self.tears || self.setup.membranes.is_empty() {
+            return Vec::new();
+        }
+        let n = self.setup.membranes.len() as u64 * 64;
+        let start = self.setup.hinges.len() as u64 * 64;
+        let mut enc = self.ctx.device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(&self.elements, start, &self.tear_staging, 0, n);
+        self.ctx.queue.submit([enc.finish()]);
+        let slice = self.tear_staging.slice(..n);
+        slice.map_async(wgpu::MapMode::Read, |r| {
+            r.expect("Rücklesen fehlgeschlagen")
+        });
+        self.wait();
+        let view = slice.get_mapped_range().expect("Puffer ist abgebildet");
+        let words = bytemuck::cast_slice::<u8, u32>(&view[..]);
+        let mut out = vec![false; self.setup.triangles.len()];
+        for (k, m) in self.setup.membranes.iter().enumerate() {
+            // 16 Wörter je Element, Merker im letzten (lim.w)
+            if f32::from_bits(words[k * 16 + 15]) > 0.5
+                && let Some(t) = out.get_mut(m[3] as usize)
+            {
+                *t = true;
+            }
+        }
+        drop(view);
+        self.tear_staging.unmap();
         out
     }
     fn grab(&mut self, index: usize, target: Option<Vec3>) {

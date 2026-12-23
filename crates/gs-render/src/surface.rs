@@ -757,12 +757,290 @@ pub fn bake_surface(
                 }
             }
         }
+        // Distressing zuletzt: Löcher gehen auch durch Motive
+        paint_distress(&mut atlas, r, scale, project, piece);
     }
     SurfaceBake {
         atlas,
         uv,
         colors,
         px_per_mm: scale as f32,
+    }
+}
+
+/// Franst die Ränder gerissener Stellen in der gebackenen Oberfläche aus: auf den ganzen
+/// Dreiecken neben einem Riss enden die Fäden unregelmäßig, statt dass der Stoff an den
+/// geraden Netzkanten aufhört. `torn` je Dreieck des Netzes.
+pub fn paint_torn(bake: &mut SurfaceBake, project: &Project, mesh: &GarmentMesh, torn: &[bool]) {
+    if !torn.iter().any(|&t| t) || bake.uv.len() != mesh.vertex_count() {
+        return;
+    }
+    const BAND_MM: f64 = 2.5;
+    let (w, h) = (bake.atlas.width() as f64, bake.atlas.height() as f64);
+    // gerissene Dreiecke je Punkt
+    let mut torn_at: Vec<Vec<usize>> = vec![Vec::new(); mesh.vertex_count()];
+    for (k, t) in mesh.triangles.iter().enumerate() {
+        if torn.get(k).copied().unwrap_or(false) {
+            for &v in t {
+                torn_at[v as usize].push(k);
+            }
+        }
+    }
+    let r = &mesh.rest2d;
+    let ss = ((6.0 / bake.px_per_mm as f64).ceil() as u32).clamp(1, 4);
+    for (k, t) in mesh.triangles.iter().enumerate() {
+        if torn.get(k).copied().unwrap_or(false) {
+            continue;
+        }
+        let mut near: Vec<usize> = t
+            .iter()
+            .flat_map(|&v| torn_at[v as usize].clone())
+            .collect();
+        near.sort_unstable();
+        near.dedup();
+        if near.is_empty() {
+            continue;
+        }
+        let pc = &project.pieces[mesh.piece_of[t[0] as usize] as usize];
+        let warp = gs_model::distress::warp_dir(pc.grain);
+        let seed = 0x51ED;
+        let px: Vec<[f64; 2]> = t
+            .iter()
+            .map(|&v| {
+                let uv = bake.uv[v as usize];
+                [uv[0] as f64 * w, uv[1] as f64 * h]
+            })
+            .collect();
+        let q2: Vec<[f64; 2]> = t.iter().map(|&v| r[v as usize]).collect();
+        let det = (px[1][0] - px[0][0]) * (px[2][1] - px[0][1])
+            - (px[2][0] - px[0][0]) * (px[1][1] - px[0][1]);
+        if det.abs() < 1e-9 {
+            continue;
+        }
+        let x0 = px
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::MAX, f64::min)
+            .floor()
+            .max(0.0) as u32;
+        let x1 = (px.iter().map(|p| p[0]).fold(f64::MIN, f64::max).ceil() as u32).min(w as u32);
+        let y0 = px
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::MAX, f64::min)
+            .floor()
+            .max(0.0) as u32;
+        let y1 = (px.iter().map(|p| p[1]).fold(f64::MIN, f64::max).ceil() as u32).min(h as u32);
+        let polys: Vec<Vec<[f64; 2]>> = near
+            .iter()
+            .map(|&o| mesh.triangles[o].iter().map(|&v| r[v as usize]).collect())
+            .collect();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = bake.atlas.get_pixel(x, y).0;
+                let base = crate::distress::Texel {
+                    rgb: [p[0], p[1], p[2]].map(|v| v as f32 / 255.0),
+                    alpha: p[3] as f32 / 255.0,
+                };
+                let mut sum = [0f32; 3];
+                let mut cover = 0f32;
+                let mut inside_any = false;
+                for sy in 0..ss {
+                    for sx in 0..ss {
+                        let s = [
+                            x as f64 + (sx as f64 + 0.5) / ss as f64,
+                            y as f64 + (sy as f64 + 0.5) / ss as f64,
+                        ];
+                        let l1 = ((px[1][0] - s[0]) * (px[2][1] - s[1])
+                            - (px[2][0] - s[0]) * (px[1][1] - s[1]))
+                            / det;
+                        let l2 = ((px[2][0] - s[0]) * (px[0][1] - s[1])
+                            - (px[0][0] - s[0]) * (px[2][1] - s[1]))
+                            / det;
+                        let l3 = 1.0 - l1 - l2;
+                        if l1 < -1e-6 || l2 < -1e-6 || l3 < -1e-6 {
+                            // gehört zum Nachbardreieck: unverändert mitzählen
+                            for c in 0..3 {
+                                sum[c] += base.rgb[c] * base.alpha;
+                            }
+                            cover += base.alpha;
+                            continue;
+                        }
+                        inside_any = true;
+                        let q = [
+                            l1 * q2[0][0] + l2 * q2[1][0] + l3 * q2[2][0],
+                            l1 * q2[0][1] + l2 * q2[1][1] + l3 * q2[2][1],
+                        ];
+                        let d = polys
+                            .iter()
+                            .map(|poly| {
+                                if gs_model::geometry::point_in_polygon(q, poly) {
+                                    0.0
+                                } else {
+                                    gs_model::geometry::dist_to_polygon(q, poly)
+                                }
+                            })
+                            .fold(f64::INFINITY, f64::min);
+                        let u = q[0] * warp[0] + q[1] * warp[1];
+                        let v = q[0] * warp[1] - q[1] * warp[0];
+                        // die Risskante weicht unregelmäßig bis 3 mm hinter die Netzkante
+                        let d = d - 3.0 * gs_model::distress::fbm(q[0] * 0.3, q[1] * 0.3, 0x7EA2);
+                        let tx = crate::distress::torn_fringe(d, BAND_MM, u, v, seed, base);
+                        let a = tx.alpha.min(base.alpha);
+                        for c in 0..3 {
+                            sum[c] += tx.rgb[c] * a;
+                        }
+                        cover += a;
+                    }
+                }
+                if !inside_any {
+                    continue;
+                }
+                let n = (ss * ss) as f32;
+                let rgb = if cover > 1e-6 {
+                    sum.map(|v| v / cover)
+                } else {
+                    base.rgb
+                };
+                *bake.atlas.get_pixel_mut(x, y) = Rgba([
+                    (rgb[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (rgb[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (rgb[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (cover / n * 255.0).round() as u8,
+                ]);
+            }
+        }
+    }
+    // Die gerissenen Dreiecke selbst: durchsichtig, damit die Textur an der Netzkante
+    // nicht halb deckend in den Riss hineinfiltert
+    for (k, t) in mesh.triangles.iter().enumerate() {
+        if !torn.get(k).copied().unwrap_or(false) {
+            continue;
+        }
+        let px: Vec<[f64; 2]> = t
+            .iter()
+            .map(|&v| {
+                let uv = bake.uv[v as usize];
+                [uv[0] as f64 * w, uv[1] as f64 * h]
+            })
+            .collect();
+        let x0 = px
+            .iter()
+            .map(|p| p[0])
+            .fold(f64::MAX, f64::min)
+            .floor()
+            .max(0.0) as u32;
+        let x1 = (px.iter().map(|p| p[0]).fold(f64::MIN, f64::max).ceil() as u32).min(w as u32);
+        let y0 = px
+            .iter()
+            .map(|p| p[1])
+            .fold(f64::MAX, f64::min)
+            .floor()
+            .max(0.0) as u32;
+        let y1 = (px.iter().map(|p| p[1]).fold(f64::MIN, f64::max).ceil() as u32).min(h as u32);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let c = [x as f64 + 0.5, y as f64 + 0.5];
+                if gs_model::geometry::point_in_polygon(c, &px) {
+                    bake.atlas.get_pixel_mut(x, y).0[3] = 0;
+                }
+            }
+        }
+    }
+}
+
+/// Malt die Abnutzungsstellen eines Teils in den Atlas. Fäden sind schmaler als ein
+/// Pixel, daher wird je Pixel mehrfach abgetastet; halb deckende Pixel bekommen ein
+/// Alpha dazwischen, das die Darstellung gestreut verwirft.
+fn paint_distress(
+    atlas: &mut RgbaImage,
+    r: &Rect,
+    scale: f64,
+    project: &Project,
+    piece: &gs_model::Piece,
+) {
+    if piece.distresses.is_empty() {
+        return;
+    }
+    // Denim und Chambray: Kette indigo, Schuss ungefärbt
+    let weft = project
+        .fabric(&piece.fabric_id)
+        .filter(|f| {
+            let id = f.id.to_lowercase();
+            id.starts_with("denim") || id.contains("chambray") || id.contains("jeans")
+        })
+        .map(|_| crate::distress::UNDYED);
+    let pd = crate::distress::PieceDistress {
+        list: &piece.distresses,
+        grain: piece.grain,
+        outline: gs_model::geometry::outline_polygon(&piece.outline, 16),
+        weft,
+    };
+    let ss = ((6.0 / scale).ceil() as u32).clamp(1, 4);
+    let to_q = |x: f64, y: f64| {
+        [
+            r.min[0] + (x - r.at[0] as f64) / scale,
+            r.max[1] - (y - r.at[1] as f64) / scale,
+        ]
+    };
+    // jedes Pixel nur einmal (die Umkreise mehrerer Stellen überlappen)
+    let mut done = vec![false; (r.size[0] as usize) * (r.size[1] as usize)];
+    for (c, rad) in pd.bounds() {
+        let px = |q: f64, lo: f64| (q - lo) * scale;
+        let x0 = (r.at[0] as f64 + px(c[0] - rad, r.min[0]))
+            .floor()
+            .max(r.at[0] as f64) as u32;
+        let x1 = ((r.at[0] as f64 + px(c[0] + rad, r.min[0])).ceil() as u32)
+            .min(r.at[0] + r.size[0])
+            .min(atlas.width());
+        let y0 = (r.at[1] as f64 + (r.max[1] - (c[1] + rad)) * scale)
+            .floor()
+            .max(r.at[1] as f64) as u32;
+        let y1 = ((r.at[1] as f64 + (r.max[1] - (c[1] - rad)) * scale).ceil() as u32)
+            .min(r.at[1] + r.size[1])
+            .min(atlas.height());
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let cell = ((y - r.at[1]) * r.size[0] + (x - r.at[0])) as usize;
+                if std::mem::replace(&mut done[cell], true) {
+                    continue;
+                }
+                let p = atlas.get_pixel(x, y).0;
+                let base = crate::distress::Texel {
+                    rgb: [p[0], p[1], p[2]].map(|v| v as f32 / 255.0),
+                    alpha: p[3] as f32 / 255.0,
+                };
+                let mut sum = [0f32; 3];
+                let mut cover = 0f32;
+                for sy in 0..ss {
+                    for sx in 0..ss {
+                        let q = to_q(
+                            x as f64 + (sx as f64 + 0.5) / ss as f64,
+                            y as f64 + (sy as f64 + 0.5) / ss as f64,
+                        );
+                        let t = pd.shade(q, base);
+                        let a = t.alpha.clamp(0.0, 1.0);
+                        for k in 0..3 {
+                            sum[k] += t.rgb[k] * a;
+                        }
+                        cover += a;
+                    }
+                }
+                let n = (ss * ss) as f32;
+                let rgb = if cover > 1e-6 {
+                    sum.map(|v| v / cover)
+                } else {
+                    base.rgb
+                };
+                let px = atlas.get_pixel_mut(x, y);
+                *px = Rgba([
+                    (rgb[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (rgb[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (rgb[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (cover / n * 255.0).round() as u8,
+                ]);
+            }
+        }
     }
 }
 

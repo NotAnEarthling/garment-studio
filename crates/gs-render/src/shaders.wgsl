@@ -172,6 +172,31 @@ fn fs_mesh(i: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   return vec4f(shade(base, i.nrm, i.world, code == 255u && !front), 1.0);
 }
 
+// Schatten des bedruckten Stoffs: Lücken im Distressing lassen Licht durch.
+struct ShadowPrintOut {
+  @builtin(position) clip: vec4f,
+  @location(0) uv: vec2f,
+};
+
+@vertex
+fn vs_shadow_print(@location(0) pos: vec4f, @location(3) uv: vec2f) -> ShadowPrintOut {
+  var o: ShadowPrintOut;
+  o.clip = cam.light_vp * vec4f(pos.xyz, 1.0);
+  o.uv = uv;
+  return o;
+}
+
+@fragment
+fn fs_shadow_print(i: ShadowPrintOut) {
+  let a = textureSample(surf_tex, surf_samp, i.uv).a;
+  if (a < 0.999 && a <= dither(i.clip.xy)) { discard; }
+}
+
+// Gleichmäßig verteilte Schwelle je Bildpunkt (0..1) für gestreute Transparenz.
+fn dither(p: vec2f) -> f32 {
+  return fract(sin(dot(floor(p), vec2f(12.9898, 78.233))) * 43758.5453);
+}
+
 // Bedruckter Stoff (schneller Entwurf): Farbe und Motive aus dem Atlas, Innenseite in
 // der Teilfarbe. Leichter Stoffglanz am Rand, damit Jersey nicht wie Kunststoff wirkt.
 @group(1) @binding(0) var surf_tex: texture_2d<f32>;
@@ -196,14 +221,30 @@ fn vs_print(@location(0) pos: vec4f, @location(1) nrm: vec4f, @location(2) col: 
   return o;
 }
 
+struct PrintFrag {
+  @location(0) color: vec4f,
+  @builtin(sample_mask) mask: u32,
+};
+
 @fragment
-fn fs_print(i: PrintOut, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+fn fs_print(i: PrintOut, @builtin(front_facing) front: bool) -> PrintFrag {
   // Textur ist sRGB: der Wert kommt schon linear an
-  let t = textureSample(surf_tex, surf_samp, i.uv).rgb;
+  let s = textureSample(surf_tex, surf_samp, i.uv);
+  // Distressing: Löcher und Lücken zwischen Fäden (Alpha < 1) decken nur einen Teil der
+  // Abtastpunkte des Bildpunkts; die Schwelle streut je Bildpunkt, damit halb deckende
+  // Fäden in der Ferne wie ein feiner Schleier wirken statt in Stufen
+  var n = 4u;
+  if (s.a < 0.999) {
+    n = u32(clamp(floor(s.a * 4.0 + dither(i.clip.xy)), 0.0, 4.0));
+  }
+  if (n == 0u) { discard; }
   let inner = pow(i.col.rgb, vec3f(2.2));
-  var base = t;
+  var base = s.rgb;
   if (!front) { base = inner; }
-  return vec4f(shade(base, i.nrm, i.world, !front), 1.0);
+  var o: PrintFrag;
+  o.color = vec4f(shade(base, i.nrm, i.world, !front), 1.0);
+  o.mask = (1u << n) - 1u;
+  return o;
 }
 
 // Durchscheinender Stoff: hell, an flach gesehenen Rändern dichter wie dünner Tüll.

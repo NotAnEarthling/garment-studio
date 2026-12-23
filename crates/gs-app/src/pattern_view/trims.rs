@@ -194,6 +194,60 @@ impl PatternView {
     }
 
     /// Eingaben der Zubehör-Werkzeuge.
+    /// Werkzeug Distressing: neue Abnutzungsstelle an der Klickstelle. Größe und Stärke
+    /// kommen von der letzten Stelle derselben Art.
+    fn add_distress(&mut self, app: &mut GarmentApp, project: &Project, piece_id: String, at: P2) {
+        let Some(pc) = project.piece(&piece_id) else {
+            return;
+        };
+        let kind = self.distress_kind;
+        let prefix = match kind {
+            gs_model::DistressKind::Hole => "loch",
+            gs_model::DistressKind::Destroyed => "destroyed",
+            gs_model::DistressKind::Abrasion => "abrieb",
+            gs_model::DistressKind::Ladder => "laufmasche",
+            gs_model::DistressKind::Fray => "fransen",
+        };
+        let id = (1..)
+            .map(|i| format!("{prefix}{i}"))
+            .find(|id| !pc.distresses.iter().any(|s| &s.id == id))
+            .unwrap();
+        let count: usize = project.pieces.iter().map(|p| p.distresses.len()).sum();
+        let seed = (count as u32 + 1).wrapping_mul(2_654_435_761) >> 8;
+        let mut d = gs_model::Distress::new(&id, kind, at, seed);
+        if let Some(last) = project
+            .pieces
+            .iter()
+            .flat_map(|p| p.distresses.iter())
+            .filter(|x| x.kind == kind)
+            .last()
+        {
+            d.size = last.size;
+            d.rotation = last.rotation;
+            d.amount = last.amount;
+            d.runs = last.runs;
+        }
+        // Kante: auf den nächsten Randpunkt setzen, damit die Fransen am Saum liegen
+        if kind == gs_model::DistressKind::Fray {
+            let poly = gs_model::geometry::outline_polygon(&pc.outline, 16);
+            let (dist, _) = gs_model::distress::nearest_edge_dir(&poly, at);
+            if dist > d.size[0] / 2.0 {
+                app.status = "Für ausgefranste Kanten nahe an die Schnittkante klicken.".into();
+                return;
+            }
+        }
+        let label = kind.label();
+        if app.run(Command::SetDistress {
+            piece_id,
+            distress: d.clone(),
+        }) {
+            app.status = format!(
+                "{label}: {:.0} × {:.0} mm gesetzt. Größe, Drehung und Stärke unter Verarbeitung.",
+                d.size[0], d.size[1]
+            );
+        }
+    }
+
     pub(super) fn trims_input(
         &mut self,
         ui: &egui::Ui,
@@ -392,6 +446,7 @@ impl PatternView {
                     );
                 }
             }
+            Tool::Distress => self.add_distress(app, project, piece_id, at),
             Tool::Tack => match self.tack_a.take() {
                 None => {
                     self.tack_a = Some((piece_id, at));
@@ -831,6 +886,55 @@ impl PatternView {
                     r * st.hardness.clamp(0.0, 1.0) as f32,
                     Stroke::new(0.8, col.gamma_multiply(0.6)),
                 );
+            }
+        }
+        // Distressing: Umriss der Stelle, Laufmaschen als Linien
+        for pc in &project.pieces {
+            for d in &pc.distresses {
+                let col = match d.kind {
+                    gs_model::DistressKind::Abrasion => Color32::from_rgb(150, 170, 200),
+                    gs_model::DistressKind::Fray => Color32::from_rgb(200, 150, 90),
+                    _ => Color32::from_rgb(210, 80, 80),
+                };
+                if matches!(
+                    d.kind,
+                    gs_model::DistressKind::Hole
+                        | gs_model::DistressKind::Destroyed
+                        | gs_model::DistressKind::Abrasion
+                ) {
+                    let mut ring: Vec<Pos2> = d
+                        .outline(2.0)
+                        .iter()
+                        .filter_map(|q| at(&pc.id, *q))
+                        .collect();
+                    if let Some(&first) = ring.first() {
+                        ring.push(first);
+                    }
+                    let stroke = Stroke::new(1.3, col);
+                    if d.kind == gs_model::DistressKind::Abrasion {
+                        painter.extend(Shape::dashed_line(&ring, stroke, 3.0, 3.0));
+                    } else {
+                        painter.add(Shape::line(ring, stroke));
+                    }
+                }
+                for (s, dir, len, _) in d.ladders(pc.grain) {
+                    let e = [s[0] + dir[0] * len, s[1] + dir[1] * len];
+                    if let (Some(a), Some(b)) = (at(&pc.id, s), at(&pc.id, e)) {
+                        painter.line_segment([a, b], Stroke::new(1.0, col));
+                    }
+                }
+                if d.kind == gs_model::DistressKind::Fray
+                    && let Some(c) = at(&pc.id, d.at)
+                {
+                    let r = (d.size[0] / 2.0) as f32 * self.scale;
+                    let ring: Vec<Pos2> = (0..=48)
+                        .map(|k| {
+                            let a = k as f32 / 48.0 * std::f32::consts::TAU;
+                            c + Vec2::new(a.cos(), a.sin()) * r
+                        })
+                        .collect();
+                    painter.extend(Shape::dashed_line(&ring, Stroke::new(1.0, col), 2.0, 3.0));
+                }
             }
         }
         // Heftstiche: gestrichelte Verbindung

@@ -56,6 +56,24 @@ impl GarmentMesh {
         self.rest2d.len()
     }
 
+    /// Dasselbe Netz ohne die Dreiecke mit `drop[k] == true` (z. B. gerissene); die Punkte
+    /// bleiben, die Bereiche der Teile werden angepasst.
+    pub fn without_triangles(&self, drop: &[bool]) -> GarmentMesh {
+        let mut out = self.clone();
+        out.triangles.clear();
+        for info in &mut out.pieces {
+            let start = out.triangles.len();
+            for k in info.tri_start..info.tri_start + info.tri_count {
+                if !drop.get(k).copied().unwrap_or(false) {
+                    out.triangles.push(self.triangles[k]);
+                }
+            }
+            info.tri_start = start;
+            info.tri_count = out.triangles.len() - start;
+        }
+        out
+    }
+
     /// Nahtpaare, die nach dem Nähen verschweißt werden (ohne Knopf und Knopfloch,
     /// die als zwei Lagen übereinander bleiben).
     pub fn weld_pairs(&self) -> Vec<[u32; 2]> {
@@ -361,6 +379,14 @@ pub fn build_garment_mesh(project: &Project) -> GarmentMesh {
                 lines.push(closed);
                 angles.push(None);
                 line_ids.push(None);
+            }
+        }
+        // Löcher aus dem Distressing: feiner abgetastet als das Netz, damit der
+        // gerissene Rand seine Zacken behält
+        for d in pc.distresses.iter().filter(|d| d.cuts_hole()) {
+            let poly = d.outline((h * 0.5).clamp(1.5, 5.0));
+            if poly.len() >= 3 {
+                holes.push(poly);
             }
         }
         for line in &pc.internal_lines {

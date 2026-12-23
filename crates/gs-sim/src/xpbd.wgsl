@@ -54,8 +54,10 @@ struct Con {
 // Elemente mit drei oder vier Punkten: zuerst die Biegescharniere, dahinter die Membrandreiecke.
 // Scharnier: idx = Kante x0-x1, Gegenpunkte x2, x3; a = Gewichte des Biegemodells;
 //            b = Nachgiebigkeit, Knickschwelle, Restanteil, Dämpfungszeit.
+//            lim = Elemente der beiden Membrandreiecke (Bits, 0xffffffff = reißt nicht).
 // Membran:   idx = Punkte a, b, c; a = Inverse der Ruhelage (d00, d01, d10, d11);
-//            b = Nachgiebigkeit Kette, Schuss, Schub, Dämpfungszeit; c = Dehngrenze, Versteifung.
+//            b = Nachgiebigkeit Kette, Schuss, Schub, Dämpfungszeit; c = Dehngrenze,
+//            Versteifung, Reißdehnung (0 = nie), gerissen (1).
 struct Hinge {
   idx: vec4u,
   k: vec4f,
@@ -63,7 +65,7 @@ struct Hinge {
   lim: vec4f,
 };
 @group(0) @binding(5) var<storage, read> cons: array<Con>;
-@group(0) @binding(6) var<storage, read> hinges: array<Hinge>;
+@group(0) @binding(6) var<storage, read_write> hinges: array<Hinge>;
 @group(0) @binding(7) var<storage, read> sdf: array<f32>;
 // Nahtgruppen: zuerst (Gruppen + 1) Offsets, dann die Mitglieder; Offsets zählen ab Pufferanfang.
 @group(0) @binding(8) var<storage, read_write> weldData: array<u32>;
@@ -128,6 +130,11 @@ fn solve(@builtin(global_invocation_id) id: vec3u) {
 fn bend(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= S.colorCount) { return; }
   let h = hinges[S.colorStart + id.x];
+  // an einem gerissenen Dreieck biegt das Scharnier nicht mehr
+  let ta = bitcast<u32>(h.lim.x);
+  let tb = bitcast<u32>(h.lim.y);
+  if (ta != 0xffffffffu && hinges[ta].lim.w > 0.5) { return; }
+  if (tb != 0xffffffffu && hinges[tb].lim.w > 0.5) { return; }
   let p0 = X[h.idx.x];
   let p1 = X[h.idx.y];
   let p2 = X[h.idx.z];
@@ -158,6 +165,16 @@ fn membrane(@builtin(global_invocation_id) id: vec3u) {
   let qa = P[ia].xyz; let qb = P[ib].xyz; let qc = P[ic].xyz;
   var xa = X[ia].xyz; var xb = X[ib].xyz; var xc = X[ic].xyz;
   let d = m.k;
+  // Reißen: über der Reißdehnung in Kette oder Schuss ist das Dreieck durch
+  if (m.lim.z > 0.0) {
+    if (m.lim.w > 0.5) { return; }
+    let s0 = length((xb - xa) * d.x + (xc - xa) * d.z) - 1.0;
+    let s1 = length((xb - xa) * d.y + (xc - xa) * d.w) - 1.0;
+    if (s0 > m.lim.z || s1 > m.lim.z) {
+      hinges[S.colorStart + id.x].lim.w = 1.0;
+      return;
+    }
+  }
   let inv = 1.0 / (S.dt * S.dt);
   let gamma = m.prm.w / S.dt;
   for (var part = 0u; part < 3u; part++) {

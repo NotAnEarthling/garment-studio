@@ -721,6 +721,7 @@ fn convert_piece(
         elastics: vec![],
         interfacings: vec![],
         steams: vec![],
+        distresses: Vec::new(),
         filling: None,
         uv: None,
         layer: 0,

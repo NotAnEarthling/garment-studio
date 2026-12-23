@@ -155,7 +155,7 @@ impl GarmentApp {
             .unwrap_or_else(|| "kleidung.mtl".into());
         let f = write_garment_obj(
             &project,
-            &sim.prep.mesh,
+            &sim.export_mesh(),
             &pos,
             ObjUnit::Millimeter,
             &mtl_name,
@@ -186,7 +186,8 @@ impl GarmentApp {
         else {
             return;
         };
-        let text = write_garment_fbx_binary(&project, &sim.prep.mesh, &pos, ObjUnit::Millimeter);
+        let text =
+            write_garment_fbx_binary(&project, &sim.export_mesh(), &pos, ObjUnit::Millimeter);
         self.status = match std::fs::write(&path, &text) {
             Ok(()) => format!("Exportiert: {} ({} KB)", path.display(), text.len() / 1024),
             Err(e) => format!("Export fehlgeschlagen: {e}"),
@@ -209,7 +210,13 @@ impl GarmentApp {
         else {
             return;
         };
-        let usda = write_garment_usda(&project, &sim.prep.mesh, &[pos], 30.0, ObjUnit::Millimeter);
+        let usda = write_garment_usda(
+            &project,
+            &sim.export_mesh(),
+            &[pos],
+            30.0,
+            ObjUnit::Millimeter,
+        );
         let zipped = path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("usdz"));
@@ -251,7 +258,7 @@ impl GarmentApp {
             return;
         };
         let project = sim.built_from.clone();
-        let mesh = &sim.prep.mesh;
+        let mesh = &sim.export_mesh();
         if frames.first().is_none_or(|f| f.len() < mesh.vertex_count()) {
             self.status = "Die Aufnahme passt nicht mehr zum Schnitt".into();
             return;

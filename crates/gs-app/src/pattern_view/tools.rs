@@ -708,6 +708,23 @@ impl PatternView {
 
     /// Kleine Einstellleiste links oben (Abnäherbreite).
     pub(super) fn tool_options(&mut self, ui: &mut egui::Ui, rect: Rect, app: &GarmentApp) {
+        if app.tool == Tool::Distress {
+            let mut kind = self.distress_kind;
+            egui::Area::new(ui.scope_id().with("werkzeugoptionen"))
+                .fixed_pos(rect.min + Vec2::new(8.0, 8.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label("Distressing:");
+                            for k in gs_model::DistressKind::ALL {
+                                ui.selectable_value(&mut kind, k, k.label());
+                            }
+                        });
+                    });
+                });
+            self.distress_kind = kind;
+            return;
+        }
         if app.tool != Tool::Dart {
             return;
         }

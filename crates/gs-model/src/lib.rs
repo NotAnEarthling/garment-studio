@@ -7,6 +7,7 @@
 pub mod bom;
 pub mod commands;
 pub mod design;
+pub mod distress;
 pub mod geometry;
 pub mod grading;
 pub mod knit;
@@ -18,6 +19,7 @@ pub mod uv;
 
 pub use commands::{Command, History, MirrorAxis, Trim};
 pub use design::{Colorway, Design, FabricPattern, PieceColor, Print};
+pub use distress::{Distress, DistressKind, Weakening};
 pub use grading::{GradeSize, Grading};
 pub use serialize::{ProjectError, parse_project, serialize_project};
 pub use trims::{

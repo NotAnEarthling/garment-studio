@@ -10,6 +10,7 @@ use crate::types::*;
 use serde::{Deserialize, Serialize};
 
 mod cut;
+mod distress;
 mod spread;
 mod trace;
 
@@ -303,6 +304,18 @@ pub enum Command {
         piece_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filling: Option<Filling>,
+    },
+    /// Setzt eine Abnutzungsstelle (Loch, Destroyed, Abrieb, Laufmasche, Fransen) oder
+    /// ersetzt die mit derselben Kennung.
+    SetDistress {
+        piece_id: String,
+        distress: crate::distress::Distress,
+    },
+    /// Entfernt eine Abnutzungsstelle; ohne `id` alle des Teils.
+    RemoveDistress {
+        piece_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
     /// Entfernt eine Dampfstelle; ohne `id` alle des Teils.
     /// Legt einen Maßpunkt an oder ersetzt den mit gleicher `id`.
@@ -1377,6 +1390,27 @@ impl Command {
                     Ok(())
                 })
             }
+            Command::SetDistress { piece_id, distress } => map_piece(p, piece_id, |pc| {
+                distress::check_distress(pc, distress).map(|_| {
+                    match pc.distresses.iter_mut().find(|s| s.id == distress.id) {
+                        Some(s) => *s = distress.clone(),
+                        None => pc.distresses.push(distress.clone()),
+                    }
+                })
+            }),
+            Command::RemoveDistress { piece_id, id } => map_piece(p, piece_id, |pc| {
+                match id {
+                    Some(id) => {
+                        let n = pc.distresses.len();
+                        pc.distresses.retain(|s| &s.id != id);
+                        if pc.distresses.len() == n {
+                            return Err(format!("Abnutzungsstelle {id} gibt es nicht"));
+                        }
+                    }
+                    None => pc.distresses.clear(),
+                }
+                Ok(())
+            }),
             Command::RemoveSteam { piece_id, id } => map_piece(p, piece_id, |pc| {
                 match id {
                     Some(id) => {
@@ -1627,6 +1661,9 @@ fn scale_piece(p: &Project, id: &str, sx: f64, sy: f64) -> Result<Project, Strin
     for st in &mut pc.steams {
         st.at = f(st.at);
     }
+    for d in &mut pc.distresses {
+        d.at = f(d.at);
+    }
     for pin in next.pins.iter_mut().filter(|x| x.piece_id == id) {
         pin.at = f(pin.at);
     }
@@ -1658,6 +1695,10 @@ fn mirrored_piece(pc: &Piece, axis: MirrorAxis) -> Piece {
     }
     for st in &mut out.steams {
         st.at = refl(st.at);
+    }
+    for d in &mut out.distresses {
+        d.at = refl(d.at);
+        d.rotation = -d.rotation;
     }
     out.grain = (-pc.grain).rem_euclid(180.0);
     out

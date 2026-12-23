@@ -46,6 +46,10 @@ pub struct CpuSolver {
     /// Beruhigung nach dem Nähen möglich; endet, sobald die Figur wechselt
     settling: bool,
     wind: crate::Wind,
+    /// gerissene Dreiecke (Index in `setup.triangles`)
+    torn: Vec<std::sync::atomic::AtomicBool>,
+    /// mindestens ein Dreieck kann reißen
+    tears: bool,
 }
 
 impl CpuSolver {
@@ -57,6 +61,10 @@ impl CpuSolver {
         let layered = setup.self_col.cell > 0.0 && crate::selfcol::has_layers(&setup);
         let mut s = Self {
             weld_ref: vec![[0.0; 4]; n],
+            torn: (0..setup.triangles.len())
+                .map(|_| std::sync::atomic::AtomicBool::new(false))
+                .collect(),
+            tears: setup.membrane_limits.iter().any(|l| l[2] > 0.0),
             settling: true,
             wind: Default::default(),
             layered,
@@ -174,8 +182,29 @@ impl CpuSolver {
         let prev = &self.prev;
         // Membran: Kette, Schuss und Schub je Dreieck
         let setup = &self.setup;
+        let torn = &self.torn;
         let membrane = |k: usize| {
             let t = setup.membranes[k];
+            let lim = setup.membrane_limits[k];
+            if lim[2] > 0.0 {
+                use std::sync::atomic::Ordering::Relaxed;
+                let flag = &torn[t[3] as usize];
+                if flag.load(Relaxed) {
+                    return;
+                }
+                let (s0, s1) = membrane_strain(
+                    [
+                        Vec3::from_slice(unsafe { x.at(t[0] as usize) }),
+                        Vec3::from_slice(unsafe { x.at(t[1] as usize) }),
+                        Vec3::from_slice(unsafe { x.at(t[2] as usize) }),
+                    ],
+                    setup.membrane_inv[k],
+                );
+                if s0 > lim[2] || s1 > lim[2] {
+                    flag.store(true, Relaxed);
+                    return;
+                }
+            }
             // Sicherheit: innerhalb einer Farbe berührt jedes Dreieck eigene Punkte.
             let p = unsafe {
                 [
@@ -270,7 +299,18 @@ impl CpuSolver {
             &self.setup.hinge_k,
             &self.setup.hinge_params,
         );
+        let torn = &self.torn;
+        let tearing = self.tears;
+        let hinge_tris = &self.setup.hinge_tris;
         let bend = |k: usize| {
+            if tearing
+                && hinge_tris.get(k).is_some_and(|t| {
+                    use std::sync::atomic::Ordering::Relaxed;
+                    torn[t[0] as usize].load(Relaxed) || torn[t[1] as usize].load(Relaxed)
+                })
+            {
+                return;
+            }
             let h = hinges[k];
             let w4 = hk[k];
             // Sicherheit: innerhalb einer Farbe berührt jedes Scharnier eigene Punkte.
@@ -440,6 +480,15 @@ impl CpuSolver {
 }
 
 impl Solver for CpuSolver {
+    fn torn(&mut self) -> Vec<bool> {
+        if !self.tears {
+            return Vec::new();
+        }
+        self.torn
+            .iter()
+            .map(|t| t.load(std::sync::atomic::Ordering::Relaxed))
+            .collect()
+    }
     fn kind(&self) -> &'static str {
         "CPU"
     }
@@ -514,6 +563,14 @@ impl Solver for CpuSolver {
 
 /// Eine Membranbedingung (Dreieck) in drei Gauss-Seidel-Schritten: Dehnung in Kette,
 /// Dehnung in Schuss, Schub. `q` ist die Lage zu Beginn des Teilschritts (Dämpfung).
+/// Dehnung eines Membrandreiecks in Kette und Schuss (0 = Ruhelage), wie in xpbd.wgsl.
+pub(crate) fn membrane_strain(x: [Vec3; 3], d: [f32; 4]) -> (f32, f32) {
+    let (e1, e2) = (x[1] - x[0], x[2] - x[0]);
+    let f0 = e1 * d[0] + e2 * d[2];
+    let f1 = e1 * d[1] + e2 * d[3];
+    (f0.length() - 1.0, f1.length() - 1.0)
+}
+
 /// Gleiche Rechnung wie `membrane` in xpbd.wgsl.
 pub(crate) fn solve_membrane(
     p: [&mut [f32; 4]; 3],

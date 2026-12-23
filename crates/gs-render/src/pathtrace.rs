@@ -511,7 +511,14 @@ impl Bvh {
     }
 
     /// Nächster Treffer: (t, Dreieck, u, v).
-    fn intersect(&self, o: Vec3, d: Vec3, t_max: f32, any: bool) -> Option<(f32, usize, f32, f32)> {
+    fn intersect(
+        &self,
+        o: Vec3,
+        d: Vec3,
+        t_max: f32,
+        any: bool,
+        accept: &dyn Fn(usize, f32, f32) -> bool,
+    ) -> Option<(f32, usize, f32, f32)> {
         if self.tris.is_empty() {
             return None;
         }
@@ -544,7 +551,7 @@ impl Bvh {
                         continue;
                     }
                     let tt = t.e2.dot(q) * id;
-                    if tt > 0.0 && tt < t_best {
+                    if tt > 0.0 && tt < t_best && accept(ti, u, v) {
                         t_best = tt;
                         best = Some((tt, ti, u, v));
                         if any {
@@ -643,8 +650,30 @@ impl<'a> Tracer<'a> {
         }
     }
 
+    /// Deckt der Stoff an dieser Stelle? Lücken im Distressing (Alpha der Oberfläche)
+    /// lassen Strahlen durch.
+    fn opaque(&self, ti: usize, u: f32, v: f32) -> bool {
+        let tri = &self.bvh.tris[ti];
+        let m = &self.scene.meshes[tri.mesh as usize];
+        let Some(tex) = m
+            .texture
+            .as_ref()
+            .filter(|t| t.uv.len() == m.positions.len())
+        else {
+            return true;
+        };
+        let idx = m.triangles[tri.prim as usize];
+        let w = 1.0 - u - v;
+        let uv = Vec2::from(tex.uv[idx[0] as usize]) * w
+            + Vec2::from(tex.uv[idx[1] as usize]) * u
+            + Vec2::from(tex.uv[idx[2] as usize]) * v;
+        sample_alpha(&tex.image, uv) >= 0.5
+    }
+
     fn trace(&self, o: Vec3, d: Vec3, t_max: f32) -> Option<Hit> {
-        let mesh_hit = self.bvh.intersect(o, d, t_max, false);
+        let mesh_hit = self
+            .bvh
+            .intersect(o, d, t_max, false, &|ti, u, v| self.opaque(ti, u, v));
         let mut t_floor = f32::MAX;
         if let Some((y, _)) = self.scene.floor
             && d.y < -1e-6
@@ -713,7 +742,9 @@ impl<'a> Tracer<'a> {
         {
             return true;
         }
-        self.bvh.intersect(o, d, f32::MAX, true).is_some()
+        self.bvh
+            .intersect(o, d, f32::MAX, true, &|ti, u, v| self.opaque(ti, u, v))
+            .is_some()
     }
 
     /// Ein Pfad: Leuchtdichte und ob der Kamerastrahl etwas getroffen hat.
@@ -855,6 +886,26 @@ fn charlie(n: Vec3, v: Vec3, l: Vec3, alpha: f32) -> f32 {
     let nv = n.dot(v).clamp(1e-4, 1.0);
     let vis = 1.0 / (4.0 * (nl + nv - nl * nv));
     dist * vis
+}
+
+fn sample_alpha(img: &RgbaImage, uv: Vec2) -> f32 {
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    if w == 0 || h == 0 {
+        return 1.0;
+    }
+    let x = uv.x * w as f32 - 0.5;
+    let y = uv.y * h as f32 - 0.5;
+    let (x0, y0) = (x.floor(), y.floor());
+    let (fx, fy) = (x - x0, y - y0);
+    let px = |xi: i64, yi: i64| {
+        img.get_pixel(xi.clamp(0, w - 1) as u32, yi.clamp(0, h - 1) as u32)
+            .0[3] as f32
+            / 255.0
+    };
+    let (x0, y0) = (x0 as i64, y0 as i64);
+    let a = px(x0, y0) * (1.0 - fx) + px(x0 + 1, y0) * fx;
+    let b = px(x0, y0 + 1) * (1.0 - fx) + px(x0 + 1, y0 + 1) * fx;
+    a * (1.0 - fy) + b * fy
 }
 
 fn sample_texture(img: &RgbaImage, uv: Vec2) -> Vec3 {

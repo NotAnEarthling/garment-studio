@@ -89,6 +89,8 @@ pub struct PatternView {
     /// Öffnung und Länge neuer Abnäher (mm); 0 = Vorgabe
     pub dart_width: f64,
     pub dart_depth: f64,
+    /// Art neuer Abnutzungsstellen (Werkzeug Distressing)
+    pub distress_kind: gs_model::DistressKind,
     /// Schnittänderungen legen den Stoff neu um, statt die drapierte Lage zu übernehmen
     pub reset_on_edit: bool,
     /// Zeitpunkt der letzten Übernahme während einer Geste (s)
@@ -912,6 +914,7 @@ impl PatternView {
             | Tool::Zipper
             | Tool::Trace
             | Tool::Steam
+            | Tool::Distress
             | Tool::Tack
             | Tool::HookLoop
             | Tool::Piping

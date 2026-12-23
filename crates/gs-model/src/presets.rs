@@ -122,6 +122,7 @@ pub fn fabrics() -> Vec<Fabric> {
                 damping: r.damping,
                 friction: r.friction,
                 thickness: r.thick,
+                tear_strain: None,
             }
         })
         .collect()
@@ -196,6 +197,7 @@ fn piece(
         elastics: vec![],
         interfacings: vec![],
         steams: vec![],
+        distresses: Vec::new(),
         filling: None,
         uv: None,
     }
@@ -217,6 +219,7 @@ pub fn default_sim() -> SimSettings {
         gravity: 9.81,
         damping: 0.6,
         self_collision: true,
+        tearing: false,
     }
 }
 
@@ -613,6 +616,7 @@ pub fn rectangle_piece(id: &str, name: &str, w: f64, h: f64, x: f64, y: f64) -> 
         elastics: vec![],
         interfacings: vec![],
         steams: vec![],
+        distresses: Vec::new(),
         filling: None,
         uv: None,
     }
