@@ -300,7 +300,7 @@ impl Distress {
         [d[0] * c + d[1] * s, -d[0] * s + d[1] * c]
     }
 
-    fn from_local(&self, l: P2) -> P2 {
+    fn local_to_piece(&self, l: P2) -> P2 {
         let (c, s) = self.rot();
         [
             self.at[0] + l[0] * c - l[1] * s,
@@ -336,7 +336,7 @@ impl Distress {
             .map(|i| {
                 let t = i as f64 / n as f64 * std::f64::consts::TAU;
                 let e = self.edge_factor(t);
-                self.from_local([a * t.cos() * e, b * t.sin() * e])
+                self.local_to_piece([a * t.cos() * e, b * t.sin() * e])
             })
             .collect()
     }

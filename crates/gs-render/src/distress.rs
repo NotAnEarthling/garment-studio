@@ -114,7 +114,7 @@ fn round_shade(s: f64) -> f32 {
 
 /// leichtes Wellen der Fäden (mm)
 fn wave(along: f64, seed: u32, k: i64) -> f64 {
-    0.18 * (along * 0.45 + hash(k as u32, seed, 9) * 6.283).sin()
+    0.18 * (along * 0.45 + hash(k as u32, seed, 9) * std::f64::consts::TAU).sin()
 }
 
 fn abrasion(d: &Distress, q: P2, u: f64, v: f64, t: Texel, weft: Option<[f32; 3]>) -> Texel {

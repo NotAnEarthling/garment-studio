@@ -20,6 +20,8 @@ pub enum Backend {
     Cpu,
 }
 
+// Es gibt je Simulation genau einen Löser; Boxen brächte nichts.
+#[allow(clippy::large_enum_variant)]
 pub enum AnySolver {
     Gpu(GpuSolver),
     Cpu(CpuSolver),

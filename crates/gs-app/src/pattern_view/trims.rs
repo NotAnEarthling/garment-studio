@@ -219,8 +219,7 @@ impl PatternView {
             .pieces
             .iter()
             .flat_map(|p| p.distresses.iter())
-            .filter(|x| x.kind == kind)
-            .last()
+            .rfind(|x| x.kind == kind)
         {
             d.size = last.size;
             d.rotation = last.rotation;

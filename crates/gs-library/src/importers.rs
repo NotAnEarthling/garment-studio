@@ -39,7 +39,7 @@ impl Importer for FabricJsonImporter {
     fn load(&self, path: &Path, bytes: &[u8], _part: u32) -> Result<Asset, LibraryError> {
         let f: gs_model::Fabric = serde_json::from_str(utf8(path, bytes)?)
             .map_err(|e| LibraryError::new(format!("{}: {e}", path.display())))?;
-        Ok(Asset::Fabric(f.sanitized()))
+        Ok(Asset::Fabric(Box::new(f.sanitized())))
     }
 }
 

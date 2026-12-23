@@ -23,6 +23,8 @@ const REFIT_SETTLE_FRAMES: usize = 30;
 /// So lange fällt der Stoff nach dem Nähen in der A-Pose, bevor die Figur die Haltung wechselt.
 const DRESS_SETTLE_S: f32 = 1.0;
 
+// Es gibt je Simulation genau einen Löser; Boxen brächte nichts.
+#[allow(clippy::large_enum_variant)]
 enum AnySolver {
     Gpu(GpuSolver),
     Cpu(CpuSolver),
