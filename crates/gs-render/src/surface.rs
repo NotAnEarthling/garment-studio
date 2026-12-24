@@ -970,11 +970,14 @@ fn paint_distress(
             id.starts_with("denim") || id.contains("chambray") || id.contains("jeans")
         })
         .map(|_| crate::distress::UNDYED);
+    let (outline, free) = gs_model::distress::free_outline(project, piece);
     let pd = crate::distress::PieceDistress {
         list: &piece.distresses,
         grain: piece.grain,
-        outline: gs_model::geometry::outline_polygon(&piece.outline, 16),
+        outline,
+        free,
         weft,
+        texel: 1.0 / scale,
     };
     let ss = ((6.0 / scale).ceil() as u32).clamp(1, 4);
     let to_q = |x: f64, y: f64| {

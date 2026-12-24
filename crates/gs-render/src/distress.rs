@@ -7,7 +7,7 @@
 //! Jeans: Querfäden liegen in Strängen von etwa 0,5 bis 0,9 mm im Abstand ~1,2 mm).
 
 use gs_model::distress::{
-    Distress, DistressKind, fbm, hash, nearest_edge_dir, value_noise, warp_dir,
+    Distress, DistressKind, fbm, hash, nearest_free_edge_dir, value_noise, warp_dir,
 };
 use gs_model::geometry::P2;
 
@@ -27,8 +27,14 @@ pub struct PieceDistress<'a> {
     pub grain: f64,
     /// Kontur des Teils (für Fransen am Rand)
     pub outline: Vec<P2>,
+    /// je Abschnitt der Kontur, ob die Kante offen ist (leer = alle); nur offene
+    /// Kanten fransen aus
+    pub free: Vec<bool>,
     /// Farbe der stehenbleibenden Querfäden (sRGB 0..1), `None` = wie der Stoff
     pub weft: Option<[f32; 3]>,
+    /// Kantenlänge eines Atlas-Pixels in mm. Feinere Fadenmuster als etwa vier Pixel
+    /// werden als mittlere Deckung gemalt, sonst flimmern sie zu Punktreihen.
+    pub texel: f64,
 }
 
 impl PieceDistress<'_> {
@@ -52,9 +58,11 @@ impl PieceDistress<'_> {
             t = match d.kind {
                 DistressKind::Abrasion => abrasion(d, q, u, v, t, self.weft),
                 DistressKind::Destroyed => destroyed(d, q, u, v, t, self.weft),
-                DistressKind::Hole => ladder(d, q, u, self.grain, hole_edge(d, q, u, v, t)),
-                DistressKind::Ladder => ladder(d, q, u, self.grain, t),
-                DistressKind::Fray => fray(d, q, u, v, t, &self.outline, w),
+                DistressKind::Hole => {
+                    ladder(d, q, u, self.grain, self.texel, hole_edge(d, q, u, v, t))
+                }
+                DistressKind::Ladder => ladder(d, q, u, self.grain, self.texel, t),
+                DistressKind::Fray => fray(d, q, u, v, t, (&self.outline, &self.free), w),
             };
         }
         t
@@ -241,42 +249,68 @@ pub fn torn_fringe(edge: f64, band: f64, u: f64, v: f64, seed: u32, t: Texel) ->
 }
 
 /// Laufmasche: offene Reihe mit querlaufenden Fadenbrücken.
-fn ladder(d: &Distress, q: P2, u: f64, grain: f64, t: Texel) -> Texel {
-    let Some((across, width, frac)) = d.ladder_hit(q, grain) else {
+fn ladder(d: &Distress, q: P2, u: f64, grain: f64, texel: f64, t: Texel) -> Texel {
+    // Maschenstäbchen laufen nie ganz gerade: Mitte und Breite schwanken leicht
+    let wob = (value_noise(u * 0.08, 0.5, d.seed ^ 0x1A0) - 0.5) * 0.6;
+    let w = warp_dir(grain);
+    let f = [w[1], -w[0]];
+    let qs = [q[0] - f[0] * wob, q[1] - f[1] * wob];
+    let Some((across, width, frac)) = d.ladder_hit(qs, grain) else {
         return t;
     };
+    let width = width * (0.85 + 0.3 * value_noise(u * 0.05, 3.5, d.seed ^ 0x2B1));
+    if across >= width {
+        return t;
+    }
     let half = 0.5 * width;
     // Spitze der Masche läuft schmal aus
     let taper = 1.0 - smooth(0.8, 1.0, frac);
     let open = half * taper.max(0.15);
+    // Querfäden (Platinenbögen) etwa eine Maschenreihe auseinander, Garn ~0,2 mm
+    const PITCH: f64 = 0.7;
+    const YARN: f64 = 0.22;
+    let rung = scale(t.rgb, 0.92);
     if across < open {
-        // Fadenbrücken: dünne Querfäden etwa alle 0,8 mm
-        if let Some((_, s)) = strand(u, 0.8, 0.25, 0.35, d.seed ^ 0x5151) {
-            return Texel {
-                rgb: scale(scale(t.rgb, 1.15), round_shade(s)),
-                alpha: 1.0,
-            };
+        let k = smooth(0.08, 0.2, texel);
+        // zu fein für den Atlas: mittlere Deckung statt einzelner Fäden
+        let avg = Texel {
+            rgb: rung,
+            alpha: (YARN / PITCH) as f32,
+        };
+        if k >= 1.0 {
+            return avg;
         }
+        let fine = match strand(u, PITCH, YARN * 0.8, YARN * 1.2, d.seed ^ 0x5151) {
+            Some((_, s)) => Texel {
+                rgb: scale(rung, round_shade(s)),
+                alpha: 1.0,
+            },
+            None => Texel {
+                rgb: t.rgb,
+                alpha: 0.0,
+            },
+        };
         return Texel {
-            rgb: t.rgb,
-            alpha: 0.0,
+            rgb: mix(fine.rgb, avg.rgb, k as f32),
+            alpha: fine.alpha + (avg.alpha - fine.alpha) * k as f32,
         };
     }
-    if across < width {
-        // Maschen am Rand sind aufgezogen: heller, dünner
-        let k = 1.0 - (across - open) / (width - open).max(1e-6);
-        return Texel {
-            rgb: mix(t.rgb, scale(t.rgb, 1.2), (0.6 * k) as f32),
-            alpha: t.alpha,
-        };
+    // Rand: die letzten Maschenstäbchen rollen sich ein (schmale Schattenkante),
+    // dahinter sind die Maschen aufgezogen und etwas heller
+    let r = (across - open) / (width - open).max(1e-6);
+    let shadow = 1.0 - smooth(0.0, 0.35, r);
+    let lift = smooth(0.2, 0.45, r) * (1.0 - smooth(0.6, 1.0, r));
+    let rgb = scale(t.rgb, (1.0 - 0.35 * shadow + 0.12 * lift) as f32);
+    Texel {
+        rgb,
+        alpha: t.alpha,
     }
-    t
 }
 
 /// Ausgefranste Schnittkante: die kantenparallelen Fäden fehlen, die querlaufenden
 /// hängen unterschiedlich lang heraus.
-fn fray(d: &Distress, q: P2, u: f64, v: f64, t: Texel, outline: &[P2], w: P2) -> Texel {
-    let edge = |p: P2| nearest_edge_dir(outline, p);
+fn fray(d: &Distress, q: P2, u: f64, v: f64, t: Texel, edges: (&[P2], &[bool]), w: P2) -> Texel {
+    let edge = |p: P2| nearest_free_edge_dir(edges.0, edges.1, p);
     let Some(depth) = d.fray_depth(q, &edge) else {
         return t;
     };
@@ -320,6 +354,8 @@ mod tests {
                 [-200.0, 200.0],
             ],
             weft: Some(UNDYED),
+            free: Vec::new(),
+            texel: 0.05,
         }
     }
 

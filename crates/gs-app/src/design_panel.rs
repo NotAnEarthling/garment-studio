@@ -7,7 +7,8 @@ use egui::Ui;
 use glam::Vec3;
 use gs_model::design::suggested_placement;
 use gs_model::presets::{
-    gathered_skirt_project, jacket_project, shirt_project, skirt_project, tshirt_project,
+    gathered_skirt_project, hoodie_project, jacket_project, shirt_project, skirt_project,
+    trousers_project, tshirt_project,
 };
 use gs_model::{Command, Design, Print, Project};
 use gs_render::mockup::{SIZES, VIEWS, frame_camera, turntable};
@@ -22,12 +23,14 @@ const LIVE_PX_PER_MM: f32 = 2.0;
 const EXPORT_PX_PER_MM: f32 = 4.0;
 
 /// Fertige Vorlagen für den schnellen Entwurf.
-pub const TEMPLATES: [(&str, fn() -> Project); 5] = [
+pub const TEMPLATES: [(&str, fn() -> Project); 7] = [
     ("T-Shirt", tshirt_project),
     ("Hemd", shirt_project),
     ("Jacke", jacket_project),
     ("Rock", skirt_project),
     ("Kräuselrock", gathered_skirt_project),
+    ("Hoodie", hoodie_project),
+    ("Hose", trousers_project),
 ];
 
 /// Was ausgegeben wird: aktuelle Ansicht, eine feste Ansicht oder alle vier.

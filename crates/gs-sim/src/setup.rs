@@ -989,8 +989,8 @@ pub fn distress_weakening(project: &Project, mesh: &GarmentMesh) -> Vec<gs_model
         if pc.distresses.is_empty() {
             continue;
         }
-        let poly = gs_model::geometry::outline_polygon(&pc.outline, 16);
-        let edge = |p: [f64; 2]| gs_model::distress::nearest_edge_dir(&poly, p);
+        let (poly, free) = gs_model::distress::free_outline(project, pc);
+        let edge = |p: [f64; 2]| gs_model::distress::nearest_free_edge_dir(&poly, &free, p);
         let r = &mesh.rest2d;
         for ti in info.tri_start..info.tri_start + info.tri_count {
             let t = mesh.triangles[ti];

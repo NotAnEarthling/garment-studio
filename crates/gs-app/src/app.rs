@@ -6,8 +6,9 @@ use gs_avatar::props::{Prop, scene_sdf};
 use gs_avatar::{AvatarData, Sdf, build_mannequin};
 use gs_export::{ExportOptions, export_garment_glb};
 use gs_model::presets::{
-    elastic_skirt_project, empty_project, gathered_skirt_project, jacket_project, rectangle_piece,
-    shirt_project, skirt_project, skirt_zipper_project, tshirt_graded, tshirt_project,
+    elastic_skirt_project, empty_project, gathered_skirt_project, hoodie_project, jacket_project,
+    rectangle_piece, shirt_project, skirt_project, skirt_zipper_project, trousers_project,
+    tshirt_graded, tshirt_project,
 };
 use gs_model::{
     AvatarSource, Command, Fabric, History, PieceState, PlacementSlot, Project, SeamDirection,
@@ -986,6 +987,8 @@ impl GarmentApp {
                     ("Hemd mit Knopfleiste", shirt_project as fn() -> Project),
                     ("Jacke mit Reißverschluss", jacket_project),
                     ("Rock mit Reißverschluss", skirt_zipper_project),
+                    ("Kapuzenpullover", hoodie_project),
+                    ("Hose", trousers_project),
                 ] {
                     if ui.button(label).clicked() {
                         self.history.replace(make());

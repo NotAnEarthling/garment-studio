@@ -25,6 +25,10 @@ fn main() {
     add(DistressKind::Hole, [-150.0, -60.0], [35.0, 28.0], 60.0);
     add(DistressKind::Ladder, [20.0, -70.0], [2.0, 90.0], 0.0);
     add(DistressKind::Fray, [0.0, -150.0], [500.0, 14.0], 0.0);
+    let px_per_mm: f64 = std::env::args()
+        .nth(3)
+        .and_then(|a| a.parse().ok())
+        .unwrap_or(4.0);
     let pd = PieceDistress {
         list: &list,
         grain: 0.0,
@@ -35,8 +39,9 @@ fn main() {
             [-250.0, 150.0],
         ],
         weft: denim.then_some(UNDYED),
+        free: Vec::new(),
+        texel: 1.0 / px_per_mm,
     };
-    let px_per_mm = 4.0;
     let (w, h) = ((500.0 * px_per_mm) as u32, (320.0 * px_per_mm) as u32);
     let mut img = image::RgbImage::new(w, h);
     let skin = [0.86, 0.68, 0.56];

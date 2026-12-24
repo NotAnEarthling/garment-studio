@@ -549,9 +549,20 @@ pub fn triangle_weakening(
 
 /// Abstand und Richtung der nächsten Kante eines Vielecks.
 pub fn nearest_edge_dir(poly: &[P2], p: P2) -> (f64, P2) {
+    nearest_free_edge_dir(poly, &[], p)
+}
+
+/// Wie [`nearest_edge_dir`], aber nur über die offenen Abschnitte: `free[i]` gilt für
+/// den Abschnitt, der an `poly[i]` endet. Leer = alle offen. Genähte Kanten fransen
+/// nicht aus, die Naht hält die Fäden.
+pub fn nearest_free_edge_dir(poly: &[P2], free: &[bool], p: P2) -> (f64, P2) {
     let n = poly.len();
+    let all = free.len() != n || !free.iter().any(|&f| f);
     let mut best = (f64::INFINITY, [1.0, 0.0]);
     for i in 0..n {
+        if !all && !free[i] {
+            continue;
+        }
         let a = poly[(i + n - 1) % n];
         let b = poly[i];
         let d = [b[0] - a[0], b[1] - a[1]];
@@ -568,6 +579,34 @@ pub fn nearest_edge_dir(poly: &[P2], p: P2) -> (f64, P2) {
         }
     }
     best
+}
+
+/// Feines Polygon der Kontur eines Teils und je Abschnitt, ob seine Kante offen ist
+/// (keine Naht). Abschnitt `i` endet an Punkt `i`, wie in [`nearest_free_edge_dir`].
+pub fn free_outline(project: &crate::Project, piece: &crate::Piece) -> (Vec<P2>, Vec<bool>) {
+    let sewn: Vec<bool> = (0..piece.outline.len())
+        .map(|e| {
+            project.seams.iter().any(|s| {
+                s.a.iter()
+                    .chain(s.b.iter())
+                    .any(|side| side.piece_id == piece.id && side.edge == e)
+            })
+        })
+        .collect();
+    let mut poly = Vec::new();
+    let mut edge_of = Vec::new();
+    for i in 0..piece.outline.len() {
+        let c = crate::geometry::edge_control_points(&piece.outline, i);
+        let k = if crate::geometry::is_straight(&c) { 1 } else { 16 };
+        for s in 0..k {
+            poly.push(crate::geometry::bezier(&c, s as f64 / k as f64));
+            edge_of.push(i);
+        }
+    }
+    let n = poly.len();
+    // Abschnitt i läuft von Punkt i-1 nach i und gehört zur Kante von Punkt i-1
+    let free = (0..n).map(|i| !sewn[edge_of[(i + n - 1) % n]]).collect();
+    (poly, free)
 }
 
 #[cfg(test)]

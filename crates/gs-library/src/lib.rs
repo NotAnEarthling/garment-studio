@@ -369,6 +369,8 @@ fn builtin_templates() -> Vec<(&'static str, Project)> {
         ("skirt", p::skirt_project()),
         ("shirt", p::shirt_project()),
         ("jacket", p::jacket_project()),
+        ("hoodie", p::hoodie_project()),
+        ("trousers", p::trousers_project()),
     ]
 }
 

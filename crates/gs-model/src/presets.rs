@@ -829,3 +829,279 @@ pub fn skirt_zipper_project() -> Project {
     }
     p
 }
+
+/// Spiegelt eine Kontur an der y-Achse. Die Punktfolge wird umgedreht, damit die
+/// Kontur weiter gegen den Uhrzeigersinn läuft; Kante `k` des Originals wird zur
+/// Kante `(n - 2 - k) mod n` (in umgekehrter Richtung).
+fn mirror_outline(outline: &[OutlinePoint]) -> Vec<OutlinePoint> {
+    let flip = |h: Option<Vec2>| h.map(|h| [-h[0], h[1]]);
+    outline
+        .iter()
+        .rev()
+        .map(|p| OutlinePoint {
+            x: -p.x,
+            y: p.y,
+            handle_in: flip(p.handle_out),
+            handle_out: flip(p.handle_in),
+            ..p.clone()
+        })
+        .collect()
+}
+
+fn hem_elastic(id: &str, edge: usize, ratio: f64, force: f64) -> Elastic {
+    Elastic {
+        id: id.into(),
+        along: Along::Edge {
+            edge,
+            from: 0.0,
+            to: 1.0,
+        },
+        kind: ElasticKind::Elastic,
+        ratio,
+        force,
+    }
+}
+
+/// Langer Ärmel (Kanten wie beim T-Shirt-Ärmel: 0 Saum, 1 Unterarm rechts,
+/// 2 Kugel rechts, 3 Kugel links, 4 Unterarm links). 545 mm von der Kugel bis
+/// zum Saum, am Saum 320 mm weit; das Bündchen rafft ihn auf etwa 19 cm. So weit
+/// ist der Saum auch, damit sich der Ärmel beim Anlegen ganz um den Arm legt: eine
+/// offene Unterarmnaht müsste beim Nähen quer durch den Unterarm gezogen werden.
+fn long_sleeve_outline() -> Vec<OutlinePoint> {
+    vec![
+        Op::corner(-160.0, 0.0),
+        Op::corner(160.0, 0.0),
+        Op::corner(190.0, 420.0).with_out([-45.0, 55.0]),
+        Op::smooth(0.0, 545.0),
+        Op::corner(-190.0, 420.0).with_in([45.0, 55.0]),
+    ]
+}
+
+/// Kapuzenpullover aus Sweat: Rumpf wie beim T-Shirt, lange Ärmel, zweiteilige
+/// Kapuze und Kängurutasche. Saum und Ärmelsaum ziehen wie Rippbündchen zusammen
+/// (Gummizug), die Tasche ist mit Heftstichen oben, unten und an den Seiten
+/// aufgesetzt; die schrägen Seiten bleiben als Eingriffe offen.
+///
+/// Kapuze (linke Hälfte, Kanten): 0 Halsausschnitt von vorn nach hinten,
+/// 1 hintere Mitte unten, 2 hintere Mitte über den Scheitel, 3 Gesichtskante.
+/// Die rechte Hälfte ist gespiegelt: 0 Halsausschnitt von hinten nach vorn,
+/// 1 Gesichtskante, 2 Scheitel, 3 hintere Mitte unten.
+pub fn hoodie_project() -> Project {
+    let mut p = tshirt_project();
+    p.name = "Kapuzenpullover".into();
+    for pc in &mut p.pieces {
+        if pc.id.starts_with("sleeve") {
+            pc.outline = long_sleeve_outline();
+            pc.placement.offset = [0.0, -530.0];
+            pc.elastics.push(hem_elastic("buendchen", 0, 0.6, 10.0));
+        } else {
+            pc.elastics.push(hem_elastic("saumbund", 0, 0.88, 12.0));
+        }
+    }
+    // halber Halsausschnitt: hinten von der Mitte zur Schulter, vorn von der
+    // Schulter zur Mitte (Figur links)
+    let len =
+        |id: &str, e: usize| crate::geometry::edge_length(&p.piece(id).expect("Teil").outline, e);
+    let neck = len("back", 5) + len("front", 4);
+    let x0 = (neck * neck - 25.0 * 25.0).max(1.0).sqrt();
+    let hood_l = vec![
+        Op::corner(-x0, 0.0),
+        Op::corner(0.0, 25.0).with_out([30.0, 110.0]),
+        Op::smooth(-40.0, 345.0)
+            .with_in([60.0, -40.0])
+            .with_out([-60.0, 40.0]),
+        Op::corner(-x0 + 10.0, 355.0),
+    ];
+    let hood_r = {
+        // gespiegelt beginnt die Kontur am Scheitel; auf den Halsausschnitt drehen
+        let mut m = mirror_outline(&hood_l);
+        m.rotate_left(2);
+        m
+    };
+    let mut hl = piece(
+        "hoodL",
+        "Kapuze links",
+        hood_l,
+        PlacementSlot::Back,
+        [0.0, 45.0],
+        [-320.0, 760.0],
+    );
+    let mut hr = piece(
+        "hoodR",
+        "Kapuze rechts",
+        hood_r,
+        PlacementSlot::Back,
+        [0.0, 45.0],
+        [320.0, 760.0],
+    );
+    for h in [&mut hl, &mut hr] {
+        h.placement.distance = -90.0;
+    }
+    // Kängurutasche in Koordinaten des Vorderteils
+    let pocket_outline = vec![
+        Op::corner(-190.0, 90.0),
+        Op::corner(190.0, 90.0),
+        Op::corner(190.0, 120.0),
+        Op::corner(130.0, 300.0).with_in([20.0, -70.0]),
+        Op::corner(-130.0, 300.0),
+        Op::corner(-190.0, 120.0).with_out([20.0, 70.0]),
+    ];
+    let mut pocket = piece(
+        "pocket",
+        "Kängurutasche",
+        pocket_outline,
+        PlacementSlot::Front,
+        [0.0, -600.0],
+        [-320.0, -380.0],
+    );
+    pocket.placement.distance = 6.0;
+    pocket.layer = 1;
+    let mut tacks = Vec::new();
+    let mut tack = |x: f64, y: f64| {
+        let id = format!("tasche{}", tacks.len() + 1);
+        tacks.push(crate::trims::Tack::new(
+            &id,
+            "pocket",
+            [x, y],
+            "front",
+            [x, y],
+        ));
+    };
+    for k in 0..=8 {
+        tack(-180.0 + 45.0 * k as f64, 95.0);
+    }
+    for k in 0..=5 {
+        tack(-120.0 + 48.0 * k as f64, 295.0);
+    }
+    for x in [-185.0, 185.0] {
+        tack(x, 115.0);
+    }
+    p.trims.tacks.extend(tacks);
+    p.pieces.extend([hl, hr, pocket]);
+    let part = |id: &str, edge: usize, from: f64, to: f64| SeamSide {
+        piece_id: id.into(),
+        edge,
+        from,
+        to,
+    };
+    p.seams.extend([
+        seam("hood-cb", ("hoodL", 1), ("hoodR", 3)),
+        seam("hood-top", ("hoodL", 2), ("hoodR", 2)),
+        // linke Hälfte von vorn nach hinten: Vorderteil Kante 4 rückwärts, Rücken Kante 5 rückwärts
+        Seam {
+            id: "hood-neck-l".into(),
+            a: vec![SeamSide::whole("hoodL", 0)],
+            b: vec![part("front", 4, 1.0, 0.0), part("back", 5, 1.0, 0.0)],
+            direction: SeamDirection::Same,
+        },
+        // rechte Hälfte von hinten nach vorn: Rücken Kante 4 rückwärts, Vorderteil Kante 5 rückwärts
+        Seam {
+            id: "hood-neck-r".into(),
+            a: vec![SeamSide::whole("hoodR", 0)],
+            b: vec![part("back", 4, 1.0, 0.0), part("front", 5, 1.0, 0.0)],
+            direction: SeamDirection::Same,
+        },
+    ]);
+    for pc in &mut p.pieces {
+        pc.fabric_id = "french-terry".into();
+    }
+    p
+}
+
+/// Lange Hose aus Denim mit vier Teilen (je Bein Vorder- und Hinterhose), Größe 38:
+/// Bundweite 80 cm, Hüftweite 96 cm, Saumweite 36 cm, Schrittlänge 68 cm, Leibhöhe 28 cm. Der Bund
+/// zieht mit einem Gummizug leicht zusammen.
+///
+/// Kanten der linken Vorderhose: 0 Saum, 1 Seitennaht unten, 2 Seitennaht oben,
+/// 3 Bund, 4 vordere Mitte, 5 Schrittrundung, 6 Innennaht. Linke Hinterhose:
+/// 0 Saum, 1 Innennaht, 2 Schrittrundung, 3 hintere Mitte, 4 Bund, 5 Seitennaht
+/// oben, 6 Seitennaht unten. Die rechten Teile sind gespiegelt und so gedreht, dass
+/// Kante 0 der Saum ist; Kante `k` links entspricht dort Kante `(7 - k) mod 7`.
+pub fn trousers_project() -> Project {
+    let front_l = vec![
+        Op::corner(-80.0, 40.0),
+        Op::corner(90.0, 40.0),
+        Op::corner(125.0, 820.0).with_in([0.0, -300.0]),
+        Op::corner(105.0, 1000.0).with_in([12.0, -80.0]),
+        Op::corner(-85.0, 995.0),
+        Op::corner(-95.0, 800.0).with_out([0.0, -45.0]),
+        Op::corner(-140.0, 720.0).with_in([28.0, 8.0]),
+    ];
+    let back_l = vec![
+        Op::corner(-100.0, 40.0),
+        Op::corner(90.0, 40.0),
+        Op::corner(230.0, 720.0),
+        Op::corner(120.0, 830.0).with_in([20.0, -55.0]),
+        Op::corner(100.0, 1025.0),
+        Op::corner(-110.0, 1000.0),
+        Op::corner(-140.0, 820.0).with_in([-12.0, 80.0]),
+        // Seitennaht unten läuft vom Hüftpunkt gerade zum Saum
+    ];
+    let mirrored = |o: &[OutlinePoint]| {
+        let mut m = mirror_outline(o);
+        m.rotate_left(5);
+        m
+    };
+    // Schritt etwas unter der Körperhöhe des Schritts, Bund an der Taille
+    let offset = [0.0, -837.0];
+    let mut pieces = vec![
+        piece(
+            "frontL",
+            "Vorderhose links",
+            front_l.clone(),
+            PlacementSlot::LegLeftFront,
+            offset,
+            [-260.0, 0.0],
+        ),
+        piece(
+            "backL",
+            "Hinterhose links",
+            back_l.clone(),
+            PlacementSlot::LegLeftBack,
+            offset,
+            [-700.0, 0.0],
+        ),
+        piece(
+            "frontR",
+            "Vorderhose rechts",
+            mirrored(&front_l),
+            PlacementSlot::LegRightFront,
+            offset,
+            [260.0, 0.0],
+        ),
+        piece(
+            "backR",
+            "Hinterhose rechts",
+            mirrored(&back_l),
+            PlacementSlot::LegRightBack,
+            offset,
+            [700.0, 0.0],
+        ),
+    ];
+    for (id, edge) in [("frontL", 3), ("frontR", 4), ("backL", 4), ("backR", 3)] {
+        let pc = pieces.iter_mut().find(|p| p.id == id).expect("Teil");
+        pc.elastics.push(hem_elastic("bund", edge, 0.93, 15.0));
+    }
+    for pc in &mut pieces {
+        pc.fabric_id = "denim".into();
+    }
+    let seams = vec![
+        seam("innen-l", ("frontL", 6), ("backL", 1)),
+        seam("seite-unten-l", ("frontL", 1), ("backL", 6)),
+        seam("seite-oben-l", ("frontL", 2), ("backL", 5)),
+        seam("innen-r", ("frontR", 1), ("backR", 6)),
+        seam("seite-unten-r", ("frontR", 6), ("backR", 1)),
+        seam("seite-oben-r", ("frontR", 5), ("backR", 2)),
+        seam("vorn-mitte", ("frontL", 4), ("frontR", 3)),
+        seam("vorn-schritt", ("frontL", 5), ("frontR", 2)),
+        seam("hinten-mitte", ("backL", 3), ("backR", 4)),
+        seam("hinten-schritt", ("backL", 2), ("backR", 5)),
+    ];
+    Project {
+        name: "Hose".into(),
+        pieces,
+        seams,
+        grading: None,
+        ..tshirt_project()
+    }
+}

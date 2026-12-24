@@ -11,7 +11,7 @@ use gs_model::{Project, parse_project};
 use std::path::Path;
 
 /// Mitgelieferte Vorlagen: (Kennung, Beschreibung).
-pub const TEMPLATES: [(&str, &str); 10] = [
+pub const TEMPLATES: [(&str, &str); 12] = [
     ("tshirt", "T-Shirt"),
     ("tshirt_gradiert", "T-Shirt mit Größensatz 34 bis 46"),
     ("hemd", "Hemd mit Knopfleiste"),
@@ -20,6 +20,8 @@ pub const TEMPLATES: [(&str, &str); 10] = [
     ("rock_gummizug", "Rock mit Gummizug"),
     ("rock_kraeuseln", "Rock mit Kräuselung"),
     ("rock_reissverschluss", "Rock mit Reißverschluss"),
+    ("hoodie", "Kapuzenpullover mit Kängurutasche"),
+    ("hose", "Lange Hose aus Denim"),
     ("lagen", "Zwei T-Shirts übereinander (Lagentest)"),
     ("leer", "Leeres Projekt"),
 ];
@@ -34,6 +36,8 @@ pub fn template(id: &str) -> Result<Project, String> {
         "rock_gummizug" => presets::elastic_skirt_project(),
         "rock_kraeuseln" => presets::gathered_skirt_project(),
         "rock_reissverschluss" => presets::skirt_zipper_project(),
+        "hoodie" => presets::hoodie_project(),
+        "hose" => presets::trousers_project(),
         "lagen" => presets::layered_tshirts("jersey", "42", 1),
         "leer" => presets::empty_project(),
         _ => {

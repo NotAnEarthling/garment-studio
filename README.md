@@ -179,7 +179,7 @@ Größen. Einzelheiten: [docs/gradierung-und-ausgabe.md](docs/gradierung-und-aus
 ## Easy-Design (schneller Entwurf)
 
 **Ansicht → Easy-Design-Modus** (oder Knopf „Easy-Design“) blendet die Schnittkonstruktion aus:
-fertige Vorlage wählen (T-Shirt, Hemd, Jacke, Rock, Kräuselrock), Stoff und Farben setzen,
+fertige Vorlage wählen (T-Shirt, Hemd, Jacke, Hoodie, Rock, Kräuselrock, Hose), Stoff und Farben setzen,
 Druckmotive (PNG/JPEG mit Transparenz) auflegen und mit Reglern verschieben, drehen,
 skalieren, oder direkt in der 3D-Ansicht anklicken und mit der Maus über den Stoff ziehen, auch
 auf ein anderes Teil wie den Ärmel (Umschalt+Rad: Größe, Strg+Rad: Drehung). **Allover-Muster** wiederholen ein Bild als Kachel über

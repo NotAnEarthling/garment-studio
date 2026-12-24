@@ -52,7 +52,11 @@ fn template(name: &str) -> Project {
         "jacke" => jacket_project(),
         "rock" => skirt_project(),
         "kraeuselrock" => gathered_skirt_project(),
-        _ => panic!("unbekannte Vorlage {name} (tshirt, hemd, jacke, rock, kraeuselrock)"),
+        "hoodie" => gs_model::presets::hoodie_project(),
+        "hose" => gs_model::presets::trousers_project(),
+        _ => panic!(
+            "unbekannte Vorlage {name} (tshirt, hemd, jacke, rock, kraeuselrock, hoodie, hose)"
+        ),
     }
 }
 
