@@ -597,7 +597,11 @@ pub fn free_outline(project: &crate::Project, piece: &crate::Piece) -> (Vec<P2>,
     let mut edge_of = Vec::new();
     for i in 0..piece.outline.len() {
         let c = crate::geometry::edge_control_points(&piece.outline, i);
-        let k = if crate::geometry::is_straight(&c) { 1 } else { 16 };
+        let k = if crate::geometry::is_straight(&c) {
+            1
+        } else {
+            16
+        };
         for s in 0..k {
             poly.push(crate::geometry::bezier(&c, s as f64 / k as f64));
             edge_of.push(i);
