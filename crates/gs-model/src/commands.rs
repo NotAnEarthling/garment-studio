@@ -596,8 +596,18 @@ fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
     match trim {
         Trim::Topstitch(x) => {
             check_side(p, &x.side)?;
+            if let Some(line) = &x.line {
+                let pc = p.piece(&x.side.piece_id).expect("geprüft");
+                if !pc.internal_lines.iter().any(|l| &l.id == line) {
+                    return Err(format!("Innenlinie {line} gibt es an {} nicht", pc.name));
+                }
+            }
             let x = Topstitch {
-                inset: pos(x.inset, 0.0, 200.0),
+                inset: if x.line.is_some() {
+                    x.inset.clamp(-200.0, 200.0)
+                } else {
+                    pos(x.inset, 0.0, 200.0)
+                },
                 rows: x.rows.clamp(1, 3),
                 row_gap: pos(x.row_gap, 1.0, 100.0),
                 stitch_length: pos(x.stitch_length, 1.0, 20.0),

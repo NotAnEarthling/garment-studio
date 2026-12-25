@@ -312,6 +312,7 @@ pub fn place_garment(project: &Project, mesh: &GarmentMesh, body: &BodyFrames) -
         frame.radius += lift;
         frame.radius_side += lift;
         let range = info.vertex_start..info.vertex_start + info.vertex_count;
+        let torso = pelvis_frame(project, mesh, body, piece, &frame, lift);
         // Teile, die deutlich über Ellbogen oder Knie hinausreichen, knicken dort mit
         // der Gliedmaße ab; kurze Ärmel bleiben auf dem Oberarmzylinder.
         let bottom = range
@@ -373,7 +374,99 @@ pub fn place_garment(project: &Project, mesh: &GarmentMesh, body: &BodyFrames) -
                 }
                 _ => wrap_point(&up, x, p[1] + oy),
             };
+            // Hosenteile oberhalb des Schritts um Gesäß und Taille statt um das Bein
+            if let Some((t, x_in, inward)) = &torso {
+                let w = smoothstep(
+                    body.crotch_y + PELVIS_START,
+                    body.crotch_y + PELVIS_START + PELVIS_BLEND,
+                    out[v].y,
+                );
+                if w > 0.0 {
+                    // Mittelkante der obersten Reihe auf die Körpermitte; was darunter
+                    // weiter zur Mitte reicht (Schritt), bleibt auf der Körpermitte
+                    // liegen statt in die andere Hosenhälfte zu ragen
+                    let u = if *inward {
+                        (x - x_in).min(0.0)
+                    } else {
+                        (x - x_in).max(0.0)
+                    };
+                    let q = wrap_point(t, u, p[1] + oy);
+                    out[v] = out[v].lerp(q, w);
+                }
+            }
         }
     }
     out
+}
+
+/// Länge des Übergangs vom Bein- in den Beckenzylinder (m).
+const PELVIS_BLEND: f32 = 0.08;
+/// Beginn des Übergangs über dem Schritt (m); darunter bleibt der Schritt auf
+/// dem Beinzylinder.
+const PELVIS_START: f32 = 0.05;
+
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Beckenzylinder für Hosenteile (Anordnungspunkt am Bein), dazu die 2D-x-Lage
+/// der Mittelkante (mm; zur Körpermitte zeigendes Ende der obersten 15 mm des
+/// Teils, bei angehefteten Teilen des Grundteils) und ob die Körpermitte auf der
+/// Seite des größeren 2D-x liegt. Auf dem Beinzylinder erreicht die vordere oder hintere Mitte die
+/// Körpermitte nicht; die Mittelnaht müsste beim Nähen eine Lücke zuziehen und
+/// staucht dabei den Bund. Auf dem Beckenzylinder liegt die zur Körpermitte
+/// zeigende Kante der obersten Reihe direkt auf der Körpermitte.
+fn pelvis_frame(
+    project: &Project,
+    mesh: &GarmentMesh,
+    body: &BodyFrames,
+    piece: &gs_model::Piece,
+    leg: &SlotFrame,
+    lift: f32,
+) -> Option<(SlotFrame, f64, bool)> {
+    use PlacementSlot as S;
+    if !matches!(
+        piece.placement.slot,
+        S::LegLeftFront | S::LegLeftBack | S::LegRightFront | S::LegRightBack
+    ) {
+        return None;
+    }
+    let base = tacked_base(project, piece).unwrap_or(piece);
+    let info = mesh.pieces.iter().find(|i| i.piece_id == base.id)?;
+    let range = info.vertex_start..info.vertex_start + info.vertex_count;
+    let top = range
+        .clone()
+        .map(|v| mesh.rest2d[v][1])
+        .fold(f64::NEG_INFINITY, f64::max);
+    let hip = body.hip;
+    let center = Vec3::new(hip.center[0], leg.center.y, hip.center[1]);
+    let r = leg.axis.cross(leg.normal);
+    let inward = r.dot(center - leg.center) > 0.0;
+    let row = range.filter(|&v| mesh.rest2d[v][1] >= top - 15.0);
+    let x_in = if inward {
+        row.map(|v| mesh.rest2d[v][0])
+            .fold(f64::NEG_INFINITY, f64::max)
+    } else {
+        row.map(|v| mesh.rest2d[v][0]).fold(f64::INFINITY, f64::min)
+    } + base.placement.offset[0];
+    let normal = Vec3::new(leg.normal.x, 0.0, leg.normal.z).normalize_or(Vec3::Z);
+    let gap = 0.025 + piece.placement.distance as f32 / 1000.0 + lift;
+    let frame = SlotFrame {
+        center,
+        axis: Vec3::Y,
+        normal,
+        // Taille und Hüfte haben verschiedene Mitten (Bauch vorn, Gesäß hinten)
+        radius: [hip, body.waist]
+            .iter()
+            .map(|r| (r.center[1] - hip.center[1]).abs() + r.radius[1])
+            .fold(0.0, f32::max)
+            + gap,
+        radius_side: [hip, body.waist]
+            .iter()
+            .map(|r| (r.center[0] - hip.center[0]).abs() + r.radius[0])
+            .fold(0.0, f32::max)
+            + gap,
+    };
+    Some((frame, x_in, inward))
 }

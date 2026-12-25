@@ -1112,16 +1112,15 @@ fn add_rib_bands(p: &mut Project) {
 /// eingeschnittene Taschen, hinten aufgesetzte Taschen, angenähter Bund aus vier
 /// Teilen mit Knopf, Kappnähte und Ziernähte in Kupfergarn.
 ///
-/// Die Vordertasche ist als Taschenbeleg gebaut, der auf der Vorderhose liegt und
-/// an Seite und Bund dicht angeheftet ist; seine runde Kante mit Ziernaht ist die Taschenöffnung. Ein
-/// echter, unter einer ausgeschnittenen Vorderhose liegender Beleg wäre näher an
-/// der Fertigung, ließ sich aber nicht zuverlässig innen halten.
+/// Die Öffnung der Vordertasche ist eine Innenlinie der Vorderhose mit doppelter
+/// Ziernaht. Ein aufgelegter Taschenbeleg warf beim Anlegen Knitter, ein echter
+/// Beleg unter einer ausgeschnittenen Vorderhose blieb nicht zuverlässig innen.
 ///
 /// Kanten der linken Vorderhose: 0 Saum, 1 Seitennaht unten, 2 Seitennaht oben,
 /// 3 Bund, 4 vordere Mitte, 5 Schrittrundung, 6 Innennaht. Linke Hinterhose:
 /// 0 Saum, 1 Innennaht, 2 Schrittrundung, 3 hintere Mitte, 4 Bund, 5 Seitennaht
 /// oben, 6 Seitennaht unten. Bundteile: 0 unten (angenäht), 1 rechts, 2 oben,
-/// 3 links. Taschenbeleg: 0 Seite, 1 Bund, 2 Taschenöffnung. Die rechten Teile
+/// 3 links. Die rechten Teile
 /// sind gespiegelt; Kante `k` links ist dort Kante `(n - k) mod n` bei `n` Kanten.
 pub fn trousers_project() -> Project {
     const HEM: f64 = 90.0;
@@ -1149,17 +1148,21 @@ pub fn trousers_project() -> Project {
             .with_in([-12.0, 80.0])
             .with_out([2.0, -300.0]),
     ];
-    // Taschenbeleg in Koordinaten der Vorderhose: von der Seitennaht 12 cm unter
-    // dem Bund in einem Bogen zum Bund, 8,5 cm von der Seite
-    // Der Beleg bleibt 6 mm hinter Seitennaht und 10 mm unter der Bundnaht: als
-    // obere Lage darf er Hinterhose und Bund nicht berühren, sonst drückt die
-    // Lagenkollision sie nach innen und der Bund verzieht sich.
-    let opening = [[110.0, 885.0], [82.0, 912.0], [62.0, 975.0], [22.0, 990.0]];
-    let facing_l = vec![
-        Op::corner(opening[0][0], opening[0][1]).with_in([-28.0, 27.0]),
-        Op::corner(106.0, 990.0),
-        Op::corner(opening[3][0], opening[3][1]).with_out([40.0, -15.0]),
-    ];
+    // Taschenöffnung in Koordinaten der Vorderhose: von der Seitennaht 12 cm unter
+    // dem Bund im Bogen zur Bundnaht, 9 cm von der Seite
+    let opening: Vec<[f64; 2]> = {
+        let c = [[116.0, 880.0], [88.0, 905.0], [66.0, 975.0], [24.0, 997.0]];
+        (0..=12)
+            .map(|k| {
+                let t = k as f64 / 12.0;
+                let u = 1.0 - t;
+                let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                let x: f64 = (0..4).map(|j| w[j] * c[j][0]).sum();
+                let y: f64 = (0..4).map(|j| w[j] * c[j][1]).sum();
+                [(x * 10.0).round() / 10.0, (y * 10.0).round() / 10.0]
+            })
+            .collect()
+    };
     let rect = |x0: f64, x1: f64, y0: f64, h: f64| {
         vec![
             Op::corner(x0, y0),
@@ -1195,7 +1198,7 @@ pub fn trousers_project() -> Project {
     // Schritt etwas unter der Körperhöhe des Schritts, Bund an der Taille
     let offset = [0.0, -837.0];
     use PlacementSlot as S;
-    let parts: [(&str, &str, &Vec<OutlinePoint>, S, S, f64); 6] = [
+    let parts: [(&str, &str, &Vec<OutlinePoint>, S, S, f64); 5] = [
         (
             "front",
             "Vorderhose",
@@ -1203,14 +1206,6 @@ pub fn trousers_project() -> Project {
             S::LegLeftFront,
             S::LegRightFront,
             260.0,
-        ),
-        (
-            "facing",
-            "Taschenbeleg",
-            &facing_l,
-            S::LegLeftFront,
-            S::LegRightFront,
-            520.0,
         ),
         (
             "back",
@@ -1260,7 +1255,15 @@ pub fn trousers_project() -> Project {
                 [sx, 0.0],
             );
             pc.fabric_id = "denim".into();
-            if id == "facing" || id == "pocket" {
+            if id == "front" {
+                let sign = if side == "L" { 1.0 } else { -1.0 };
+                pc.internal_lines.push(InternalLine {
+                    id: "tasche".into(),
+                    points: opening.iter().map(|q| [sign * q[0], q[1]]).collect(),
+                    fold_angle: 180.0,
+                });
+            }
+            if id == "pocket" {
                 // aufgesetzt, angeheftet
                 pc.layer = 1;
                 pc.placement.distance = 4.0;
@@ -1312,48 +1315,10 @@ pub fn trousers_project() -> Project {
         for (n, q) in spots.into_iter().enumerate() {
             tack(format!("gesaess{side}{n}"), &pocket, &back, q);
         }
-        // Taschenbeleg: an Seite und Bund dicht geheftet wie eine Naht (die
-        // Kanten liegen genau auf Seitennaht und Bundnaht der Vorderhose; dieselbe
-        // Kante kann nicht in zwei Nähten liegen), an der Öffnung 8 mm hinter der
-        // Kante
-        let (facing, front) = (format!("facing{side}"), format!("front{side}"));
-        let mut n = 0;
-        let mut put = |q: [f64; 2]| {
-            tack(format!("beleg{side}{n}"), &facing, &front, at(q[0], q[1]));
-            n += 1;
-        };
-        for k in 0..=11 {
-            // Seitennaht gerade von (118, 820) nach (112, 1000), 3 mm innen
-            let y = 890.0 + 8.5 * k as f64;
-            put([118.0 - 6.0 * (y - 820.0) / 180.0 - 9.0, y]);
-        }
-        for k in 0..=8 {
-            put([30.0 + 9.0 * k as f64, 987.0]);
-        }
-        for k in 0..=5 {
-            let t = (k as f64 + 0.6) / 6.6;
-            let u = 1.0 - t;
-            let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
-            let dw = [
-                -3.0 * u * u,
-                3.0 * u * u - 6.0 * u * t,
-                6.0 * u * t - 3.0 * t * t,
-                3.0 * t * t,
-            ];
-            let (mut q, mut d) = ([0.0; 2], [0.0; 2]);
-            for j in 0..4 {
-                for a in 0..2 {
-                    q[a] += w[j] * opening[j][a];
-                    d[a] += dw[j] * opening[j][a];
-                }
-            }
-            let l = d[0].hypot(d[1]).max(1e-9);
-            // rechts der Laufrichtung (Seite zum Bund) liegt der Beleg
-            put([q[0] + d[1] / l * 8.0, q[1] - d[0] / l * 8.0]);
-        }
     }
     // Ziernähte in Kupfergarn
     const COPPER: crate::trims::Rgb = [196, 132, 58];
+    let mut line_stitches = Vec::new();
     let mut stitch = |id: &str, piece: &str, edge: usize, inset: f64, rows: u32| {
         let mut t = crate::trims::Topstitch::new(id, SeamSide::whole(piece, edge));
         t.inset = inset;
@@ -1367,11 +1332,10 @@ pub fn trousers_project() -> Project {
     for s in ["L", "R"] {
         // Kantennummer auf dieser Seite bei n Kanten
         let e = |n: usize, k: usize| if s == "L" { k } else { (n - k) % n };
-        let (front, back, pocket, facing) = (
+        let (front, back, pocket) = (
             format!("front{s}"),
             format!("back{s}"),
             format!("pocket{s}"),
-            format!("facing{s}"),
         );
         stitch(&format!("saum-v{s}"), &front, 0, 14.0, 1);
         stitch(&format!("saum-h{s}"), &back, 0, 14.0, 1);
@@ -1379,7 +1343,18 @@ pub fn trousers_project() -> Project {
         stitch(&format!("innen{s}"), &front, e(7, 6), 3.0, 2);
         stitch(&format!("schritt-h{s}"), &back, e(7, 2), 3.0, 2);
         stitch(&format!("mitte-h{s}"), &back, e(7, 3), 3.0, 2);
-        stitch(&format!("tasche-v{s}"), &facing, e(3, 2), 4.0, 2);
+        // Taschenöffnung: zwei Reihen auf der Vorderhose (links der Laufrichtung
+        // von der Seite zum Bund; rechts gespiegelt)
+        let mut t =
+            crate::trims::Topstitch::new(&format!("tasche-v{s}"), SeamSide::whole(&front, e(7, 2)));
+        t.line = Some("tasche".into());
+        t.inset = if s == "L" { 3.0 } else { -3.0 };
+        t.rows = 2;
+        t.row_gap = 6.0;
+        t.stitch_length = 3.2;
+        t.thread = 0.9;
+        t.color = COPPER;
+        line_stitches.push(t);
         for k in [0, 1, 2, 4] {
             stitch(&format!("gesaess{s}{k}"), &pocket, e(5, k), 2.0, 2);
         }
@@ -1391,6 +1366,7 @@ pub fn trousers_project() -> Project {
     }
     // Schlitz vorn (auf der linken Vorderhose) und Jeansknopf am Bund
     stitch("schlitz", "frontL", 4, 32.0, 2);
+    trims.topstitches.extend(line_stitches);
     let mut b = crate::trims::Button::new("jeansknopf", "bandFL", [-70.0, 1000.0 + BAND / 2.0]);
     b.style = crate::trims::ButtonStyle::Snap;
     b.diameter = 17.0;

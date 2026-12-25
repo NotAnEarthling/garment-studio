@@ -30,6 +30,11 @@ pub struct Topstitch {
     /// Fadenstärke (sichtbare Breite eines Stichs, mm)
     pub thread: f64,
     pub color: Rgb,
+    /// Innenlinie des Teils (`side.piece_id`), der die Naht statt der Kante folgt,
+    /// etwa die Öffnung einer eingeschnittenen Tasche. `inset` zählt dann zur
+    /// linken Seite der Laufrichtung, negativ zur rechten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
 }
 
 impl Topstitch {
@@ -43,6 +48,7 @@ impl Topstitch {
             stitch_length: 3.0,
             thread: 0.8,
             color: [235, 200, 120],
+            line: None,
         }
     }
 }
@@ -666,6 +672,21 @@ fn resample_between(poly: &[P2], s0: f64, s1: f64) -> Vec<P2> {
 /// Ecke, beginnt die Reihe um ihren Abstand später, damit sich Steppnähte
 /// benachbarter Kanten in der Ecke treffen.
 pub fn topstitch_rows(piece: &Piece, t: &Topstitch) -> Vec<Vec<P2>> {
+    if let Some(id) = &t.line {
+        let Some(line) = piece.internal_lines.iter().find(|l| &l.id == id) else {
+            return vec![];
+        };
+        let base: Vec<P2> = line.points.clone();
+        if base.len() < 2 {
+            return vec![];
+        }
+        return (0..t.rows.clamp(1, 3))
+            .map(|r| {
+                let d = t.inset + t.row_gap * r as f64 * t.inset.signum();
+                inset_polyline(&base, d, false)
+            })
+            .collect();
+    }
     let base = side_polyline(piece, &t.side, 2.0);
     if base.len() < 2 {
         return vec![];

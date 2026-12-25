@@ -103,7 +103,7 @@ fn heftpunkte_der_hose_liegen_in_beiden_teilen() {
         let pc = p.piece(id).unwrap();
         geometry::point_in_polygon(q, &geometry::outline_polygon(&pc.outline, 16))
     };
-    assert!(p.trims.tacks.len() >= 40);
+    assert!(p.trims.tacks.len() >= 30);
     for t in &p.trims.tacks {
         assert!(inside(&t.a_piece, t.a_at), "{} in {}", t.id, t.a_piece);
         assert!(inside(&t.b_piece, t.b_at), "{} in {}", t.id, t.b_piece);
