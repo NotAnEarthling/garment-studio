@@ -662,6 +662,115 @@ fn add_piping(out: &mut TrimMesh, project: &Project, x: &Piping, locs: &Locators
     }
 }
 
+/// Stoffdicke an den Kanten: Ein Flächennetz hat keine Dicke, offene Kanten
+/// sähen messerscharf aus und Nähte unsichtbar. Offene Kanten bekommen deshalb
+/// einen runden Rand wie ein umgeschlagener Saum (Durchmesser zwei Stofflagen,
+/// bei doppelt gelegtem Stoff wie Bündchen eine Bruchkante), Nähte einen
+/// flachen Wulst, wie ihn die Nahtzugabe darunter aufwirft. Ausgefranste Teile
+/// behalten ihre offene Schnittkante.
+fn add_edge_rims(out: &mut TrimMesh, project: &Project, locs: &Locators) {
+    const SIDES: usize = 8;
+    const STEP: f64 = 4.0;
+    for pc in &project.pieces {
+        let Some(l) = locs.get(&pc.id) else {
+            continue;
+        };
+        if pc
+            .distresses
+            .iter()
+            .any(|d| d.kind == gs_model::distress::DistressKind::Fray)
+        {
+            continue;
+        }
+        let fabric = project.fabric(&pc.fabric_id);
+        let t = fabric.map(|f| f.thickness).unwrap_or(1.0).clamp(0.3, 8.0);
+        let doubled = pc.fabric_id.ends_with("doppelt");
+        let base = project.design.color_of(&pc.id).unwrap_or([200, 200, 200]);
+        for e in 0..pc.outline.len() {
+            // Den Wulst trägt die kürzere Seite der Naht: die längere wird
+            // eingehalten und kräuselt sich, ein Wulst darauf säße unruhig.
+            let mut sewn = false;
+            let mut first = false;
+            for sm in &project.seams {
+                let in_a = sm.a.iter().any(|x| x.piece_id == pc.id && x.edge == e);
+                let in_b = sm.b.iter().any(|x| x.piece_id == pc.id && x.edge == e);
+                if !(in_a || in_b) {
+                    continue;
+                }
+                sewn = true;
+                let len = |sides: &[gs_model::SeamSide]| -> f64 {
+                    sides
+                        .iter()
+                        .filter_map(|x| {
+                            let o = &project.piece(&x.piece_id)?.outline;
+                            (x.edge < o.len()).then(|| {
+                                gs_model::geometry::edge_length(o, x.edge) * (x.to - x.from).abs()
+                            })
+                        })
+                        .sum()
+                };
+                let (la, lb) = (len(&sm.a), len(&sm.b));
+                let a_owns = la <= lb * 1.02;
+                // bei einer Naht des Teils mit sich selbst zählt nur eine Seite
+                first |= if a_owns { in_a } else { in_b && !in_a };
+            }
+            if sewn && !first {
+                continue;
+            }
+            // Die Stoffdicke im Projekt ist zugleich Kollisionsabstand und eher
+            // reichlich; die sichtbaren Ränder sind deshalb begrenzt.
+            let (r, inset, z, color) = if sewn {
+                let r = (0.25 * t).clamp(0.4, 1.2);
+                (r, 0.0, -0.5 * r, shade(base, 0.9))
+            } else if doubled {
+                let r = (0.35 * t).clamp(0.6, 2.2);
+                (r, r, 0.0, base)
+            } else {
+                let r = (0.6 * t).clamp(0.6, 1.8);
+                (r, r, 0.0, base)
+            };
+            let poly = side_polyline(pc, &gs_model::SeamSide::whole(&pc.id, e), 1.0);
+            if poly.len() < 2 {
+                continue;
+            }
+            let len: f64 = poly
+                .windows(2)
+                .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                .sum();
+            let n = ((len / STEP).ceil() as usize).max(1);
+            for k in 0..n {
+                let (t0, t1) = (k as f64 / n as f64, (k + 1) as f64 / n as f64);
+                let (p0, _, o0) = side_frame(&poly, false, t0);
+                let (p1, _, o1) = side_frame(&poly, false, t1);
+                let m = [(p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0];
+                let mut bld = Builder {
+                    out,
+                    anchor: l.locate(m),
+                    color: rgba(color),
+                    metal: false,
+                };
+                let ring = |bld: &mut Builder, p: P2, o: P2| -> Vec<u32> {
+                    let c = [p[0] - m[0] - o[0] * inset, p[1] - m[1] - o[1] * inset];
+                    (0..SIDES)
+                        .map(|j| {
+                            let th = std::f64::consts::TAU * j as f64 / SIDES as f64;
+                            let (sn, co) = th.sin_cos();
+                            let nrm = [o[0] * co, o[1] * co, sn];
+                            bld.vertex([c[0] + nrm[0] * r, c[1] + nrm[1] * r, z + nrm[2] * r], nrm)
+                        })
+                        .collect()
+                };
+                let a = ring(&mut bld, p0, o0);
+                let b = ring(&mut bld, p1, o1);
+                for j in 0..SIDES {
+                    let jn = (j + 1) % SIDES;
+                    bld.quad(a[j], a[jn], b[jn], b[j]);
+                }
+            }
+        }
+    }
+}
+
 /// Richtung (2D, Einheitsvektor) von `p` zum nächsten Punkt der Kontur.
 fn toward_outline(pc: &Piece, p: P2) -> P2 {
     let poly = gs_model::geometry::outline_polygon(&pc.outline, 8);
@@ -930,8 +1039,19 @@ pub fn measure_length_3d(
 /// Baut das Netz für alles Zubehör. `project` ist das simulierte Projekt
 /// (gleiche Größe wie `mesh`).
 pub fn build_trim_mesh(project: &Project, mesh: &GarmentMesh) -> TrimMesh {
+    build(project, mesh, false)
+}
+
+/// Wie [`build_trim_mesh`], dazu die Stoffdicke an Kanten und Nähten (runde
+/// Saumkanten, Nahtwülste) für die Darstellung. Für den Export ins Spiel bleibt
+/// sie weg: sie ist nur ein Bild der Dicke und würde das Netz stark vergrößern.
+pub fn build_display_trim_mesh(project: &Project, mesh: &GarmentMesh) -> TrimMesh {
+    build(project, mesh, true)
+}
+
+fn build(project: &Project, mesh: &GarmentMesh, rims: bool) -> TrimMesh {
     let mut out = TrimMesh::default();
-    if project.trims.is_empty() {
+    if project.trims.is_empty() && !rims {
         return out;
     }
     let locs = Locators(
@@ -940,6 +1060,12 @@ pub fn build_trim_mesh(project: &Project, mesh: &GarmentMesh) -> TrimMesh {
             .filter_map(|p| Some((p.piece_id.clone(), Locator::new(mesh, &p.piece_id)?)))
             .collect(),
     );
+    if rims {
+        add_edge_rims(&mut out, project, &locs);
+    }
+    if project.trims.is_empty() {
+        return out;
+    }
     let loc = |id: &str| locs.get(id);
     add_topstitches(&mut out, project, &locs);
     for h in &project.trims.buttonholes {

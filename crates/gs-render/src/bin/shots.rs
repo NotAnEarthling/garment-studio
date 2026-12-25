@@ -1168,7 +1168,7 @@ fn trim_shots(dir: &str, frames: usize, only: Option<&str>) {
             &colors,
         );
         cloth.upload(&ctx.queue, solver.x());
-        let trim_mesh = gs_mesh::build_trim_mesh(&project, &prep.mesh);
+        let trim_mesh = gs_mesh::build_display_trim_mesh(&project, &prep.mesh);
         let trims = TrimGpu::new(&renderer, &ctx.device, &cloth, &trim_mesh);
         println!(
             "  Zubehör: {} Punkte, {} Dreiecke",

@@ -592,9 +592,20 @@ pub fn bake_surface(
             .color_of(&piece.id)
             .unwrap_or_else(|| color_of(info.piece_index));
         let fill = Rgba([rgb[0], rgb[1], rgb[2], 255]);
+        let weave = crate::weave::Weave::of(&piece.fabric_id);
         for y in r.at[1]..(r.at[1] + r.size[1]).min(atlas.height()) {
             for x in r.at[0]..(r.at[0] + r.size[0]).min(atlas.width()) {
-                atlas.put_pixel(x, y, fill);
+                if weave == crate::weave::Weave::None {
+                    atlas.put_pixel(x, y, fill);
+                    continue;
+                }
+                let q = [
+                    r.min[0] + (x as f64 + 0.5 - r.at[0] as f64) / scale,
+                    r.max[1] - (y as f64 + 0.5 - r.at[1] as f64) / scale,
+                ];
+                let (light, weft) = crate::weave::shade(weave, q, piece.grain, 1.0 / scale);
+                let c = crate::weave::apply(rgb, light, weft, [232, 224, 207]);
+                atlas.put_pixel(x, y, Rgba([c[0], c[1], c[2], 255]));
             }
         }
         for v in info.vertex_start..info.vertex_start + info.vertex_count {
@@ -1143,10 +1154,11 @@ mod tests {
             [255, 0, 0, 255],
             "Motiv reicht nicht auf den Ärmel"
         );
-        assert_eq!(
-            color_at(true),
-            [128, 128, 128, 255],
-            "abgeschnittenes Motiv auf dem Ärmel"
+        // Stoffstruktur (Maschenkorn) verschiebt die Grundfarbe um wenige Stufen
+        let c = color_at(true);
+        assert!(
+            c[..3].iter().all(|&v| v.abs_diff(128) <= 4) && c[3] == 255,
+            "abgeschnittenes Motiv auf dem Ärmel: {c:?}"
         );
     }
 

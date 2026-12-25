@@ -802,7 +802,7 @@ impl EasyDesign {
             };
             let mut project = sim.built_from.clone();
             project.design = app.history.present().design.clone();
-            let trims = gs_mesh::build_trim_mesh(&sim.built_from, &sim.prep.mesh);
+            let trims = gs_mesh::build_display_trim_mesh(&sim.built_from, &sim.prep.mesh);
             let pt = gs_render::pathtrace::garment_scene(
                 &project,
                 &sim.export_mesh(),

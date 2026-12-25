@@ -9,4 +9,4 @@ pub use garment::{BUTTON_PAIR, FoldEdge, GarmentMesh, PieceMeshInfo, build_garme
 pub use triangulate::{
     Mesh2D, Mesh2DWith, resample_closed, resample_polyline, triangulate_polygon, triangulate_with,
 };
-pub use trims::{Anchor, TrimMesh, TrimVertex, build_trim_mesh};
+pub use trims::{Anchor, TrimMesh, TrimVertex, build_display_trim_mesh, build_trim_mesh};

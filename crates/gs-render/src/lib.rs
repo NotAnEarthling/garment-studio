@@ -11,6 +11,7 @@ pub mod pathtrace;
 mod renderer;
 mod surface;
 pub mod video;
+pub mod weave;
 
 pub use camera::OrbitCamera;
 pub use renderer::{

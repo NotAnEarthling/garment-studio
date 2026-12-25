@@ -2,7 +2,7 @@
 
 use glam::Vec3;
 use gs_avatar::{AvatarData, Sdf};
-use gs_mesh::build_trim_mesh;
+use gs_mesh::build_display_trim_mesh as build_trim_mesh;
 use gs_model::{PieceState, Project, serialize_project};
 use gs_render::{ClothGpu, Renderer, TrimGpu, piece_color};
 use gs_sim::refit::{RefitPlan, RefitRun, RefitStep};

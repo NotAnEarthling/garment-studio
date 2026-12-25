@@ -320,7 +320,9 @@ fn paspel_liegt_als_rundschnur_an_der_kante() {
     let mm = |i: usize, k: usize| pos[i][k] * 1000.0;
     let (mut xmin, mut xmax, mut ymin, mut ymax, mut zmin, mut zmax) =
         (f32::MAX, f32::MIN, f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-    for i in 0..pos.len() {
+    // nur die Paspel, nicht die Stoffränder
+    let c = p.trims.pipings[0].color;
+    for i in (0..pos.len()).filter(|&i| tm.vertices[i].color[..3] == c[..]) {
         xmin = xmin.min(mm(i, 0));
         xmax = xmax.max(mm(i, 0));
         ymin = ymin.min(mm(i, 1));
@@ -383,4 +385,44 @@ fn masspunkt_misst_auf_dem_stoff_im_raum() {
     println!("Maßpunkt flach {lf:.2} mm, gebogen {lb:.2} mm");
     assert!((lf - 100.0).abs() < 0.01, "{lf}");
     assert!((lb - 100.0).abs() < 1.0, "{lb}");
+}
+
+#[test]
+fn offene_kanten_bekommen_einen_runden_rand_naehte_einen_wulst() {
+    let mut p = tshirt_project();
+    let c = [10, 200, 30];
+    for id in ["front", "back", "sleeveL", "sleeveR"] {
+        p.design.set_color(id, Some(c));
+    }
+    let mesh = build_garment_mesh(&p);
+    let tm = gs_mesh::trims::build_display_trim_mesh(&p, &mesh);
+    // Ränder in Stofffarbe, Nahtwülste etwas dunkler
+    let rims = tm.vertices.iter().filter(|v| v.color[..3] == c[..]).count();
+    let ridges = tm
+        .vertices
+        .iter()
+        .filter(|v| v.color[..3] != c[..] && v.color[1] > 150)
+        .count();
+    assert!(rims > 1000, "Ränder {rims}");
+    assert!(ridges > 1000, "Nahtwülste {ridges}");
+    // ausgefranste Teile behalten die offene Schnittkante
+    let mut d = gs_model::distress::Distress::new(
+        "f",
+        gs_model::distress::DistressKind::Fray,
+        [0.0, 10.0],
+        1,
+    );
+    d.size = [300.0, 15.0];
+    p.pieces[0].distresses.push(d);
+    let tm2 = gs_mesh::trims::build_display_trim_mesh(&p, &build_garment_mesh(&p));
+    assert!(tm2.vertices.len() < tm.vertices.len());
+}
+
+#[test]
+fn export_netz_ohne_stoffraender() {
+    // ohne Zubehör bleibt das Zubehörnetz für den Export leer
+    let p = tshirt_project();
+    let mesh = build_garment_mesh(&p);
+    assert!(gs_mesh::build_trim_mesh(&p, &mesh).is_empty());
+    assert!(!gs_mesh::build_display_trim_mesh(&p, &mesh).is_empty());
 }

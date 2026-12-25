@@ -329,9 +329,11 @@ pub fn place_garment(project: &Project, mesh: &GarmentMesh, body: &BodyFrames) -
                 PlacementSlot::ArmLeft | PlacementSlot::ArmRight
             ))
         .then(|| row_extent(mesh, range.clone()));
-        let arm_r = body.upper_arm[usize::from(piece.placement.slot == PlacementSlot::ArmRight)]
-            .radius
-            + 0.01;
+        let side = usize::from(piece.placement.slot == PlacementSlot::ArmRight);
+        let arm_r = body.upper_arm[side].radius + 0.01;
+        // am Unterarm darf eine Reihe bis auf den Unterarm selbst eng werden
+        // (Bündchen am Handgelenk), am Oberarm nicht unter den Oberarm
+        let fore_r = body.forearm[side].radius + 0.008;
         for v in range {
             let p = mesh.rest2d[v];
             let a = ((p[1] + oy) / 1000.0) as f32;
@@ -339,8 +341,12 @@ pub fn place_garment(project: &Project, mesh: &GarmentMesh, body: &BodyFrames) -
             let mut up = frame;
             if let Some(rows) = &rows {
                 let (lo, hi) = rows.at(p[1]);
+                let below = lower.map_or(0.0, |(upper, _)| {
+                    ((JOINT_BLEND - (a + upper)) / (2.0 * JOINT_BLEND)).clamp(0.0, 1.0)
+                });
+                let min_r = arm_r.min(MAX_SLEEVE_RADIUS) * (1.0 - below) + fore_r * below;
                 let r = ((hi - lo) as f32 / 1000.0 / std::f32::consts::TAU * 1.03)
-                    .max(arm_r.min(MAX_SLEEVE_RADIUS))
+                    .max(min_r)
                     .min(MAX_SLEEVE_RADIUS);
                 up.radius = r;
                 up.radius_side = r;

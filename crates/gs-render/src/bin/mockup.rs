@@ -531,7 +531,7 @@ fn main() {
         a
     };
     cloth.set_surface(&renderer, &ctx.device, &ctx.queue, Some(&bake));
-    let trim_mesh = gs_mesh::build_trim_mesh(&project, &prep.mesh);
+    let trim_mesh = gs_mesh::build_display_trim_mesh(&project, &prep.mesh);
     let trims = TrimGpu::new(&renderer, &ctx.device, &cloth, &trim_mesh);
     let mut photo_scene: Option<gs_render::pathtrace::PtScene> = None;
     let mut avatar_gpu = AvatarGpu::new(&ctx.device, &shown(&body));
