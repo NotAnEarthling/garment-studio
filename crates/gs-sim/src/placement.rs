@@ -399,6 +399,8 @@ pub fn place_garment(project: &Project, mesh: &GarmentMesh, body: &BodyFrames) -
     out
 }
 
+/// Abstand des Beckenzylinders vom Körper (m).
+const PELVIS_GAP: f32 = 0.008;
 /// Länge des Übergangs vom Bein- in den Beckenzylinder (m).
 const PELVIS_BLEND: f32 = 0.08;
 /// Beginn des Übergangs über dem Schritt (m); darunter bleibt der Schritt auf
@@ -451,7 +453,11 @@ fn pelvis_frame(
         row.map(|v| mesh.rest2d[v][0]).fold(f64::INFINITY, f64::min)
     } + base.placement.offset[0];
     let normal = Vec3::new(leg.normal.x, 0.0, leg.normal.z).normalize_or(Vec3::Z);
-    let gap = 0.025 + piece.placement.distance as f32 / 1000.0 + lift;
+    // eng um den Körper: mit dem sonst üblichen Abstand ist der Zylinder an der
+    // Hüfte rund 14 cm weiter als die Hose, Vorder- und Hinterhose beginnen an der
+    // Seite je etwa 10 cm auseinander, und das Zuziehen der Seitennähte wirft den
+    // Stoff beim Nähen durcheinander
+    let gap = PELVIS_GAP + piece.placement.distance as f32 / 1000.0 + lift;
     let frame = SlotFrame {
         center,
         axis: Vec3::Y,
