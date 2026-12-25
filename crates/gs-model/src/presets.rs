@@ -957,12 +957,13 @@ pub fn hoodie_project() -> Project {
             [x, y],
         ));
     };
-    // dicht gesetzt wie eine durchgehende Naht, sonst zeichnen sich Punkte ab
-    for k in 0..=18 {
-        tack(-180.0 + 20.0 * k as f64, py + 5.0);
+    // Heftpunkte alle 4,5 cm: dichter gesetzt staucht der eingehaltene Saumbund
+    // den Stoff unter der Tasche zu Knittern
+    for k in 0..=8 {
+        tack(-180.0 + 45.0 * k as f64, py + 5.0);
     }
-    for k in 0..=12 {
-        tack(-120.0 + 20.0 * k as f64, py + 205.0);
+    for k in 0..=5 {
+        tack(-120.0 + 48.0 * k as f64, py + 205.0);
     }
     for x in [-185.0, 185.0] {
         tack(x, py + 15.0);
@@ -1169,8 +1170,6 @@ pub fn trousers_project() -> Project {
     };
     const BAND: f64 = 40.0;
     let band_f = rect(-85.0, 112.0, 1000.0, BAND);
-    // über der höchsten Stelle der hinteren Bundkante, sonst steckt der Bund beim
-    // Anlegen in der Hinterhose
     // folgt der schrägen hinteren Bundkante, sonst treffen sich die Bundhälften
     // in der hinteren Mitte im Knick
     let band_b = vec![
