@@ -24,6 +24,21 @@ fn main() {
             "{:8} {:5} Punkte, {:4} in der Figur",
             info.piece_id, info.vertex_count, inside
         );
+        for v in r
+            .clone()
+            .filter(|&v| sdf.value(prep.initial[v]) < 0.0)
+            .take(8)
+        {
+            let p = prep.initial[v];
+            println!(
+                "   in der Figur: 2D {:?} -> 3D [{:.3} {:.3} {:.3}] Abstand {:.3}",
+                prep.mesh.rest2d[v],
+                p.x,
+                p.y,
+                p.z,
+                sdf.value(p)
+            );
+        }
         for v in r.step_by(info.vertex_count / 6 + 1) {
             let p = prep.initial[v];
             println!(
