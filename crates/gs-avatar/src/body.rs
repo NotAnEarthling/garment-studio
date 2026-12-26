@@ -24,6 +24,9 @@ pub struct Limb {
     pub top: Vec3,
     pub bottom: Vec3,
     pub radius: f32,
+    /// Waagerechter Versatz der Querschnittsmitte in halber Länge gegenüber der
+    /// Achse (m): Die Wade liegt hinter der Linie Knie–Knöchel.
+    pub bulge: Vec3,
 }
 
 impl Limb {
@@ -203,6 +206,7 @@ pub fn body_frames(av: &AvatarData) -> BodyFrames {
         top: a.shoulder,
         bottom: a.elbow,
         radius: limb_radius(av, a.shoulder, a.elbow, lm.arm_radius * 1.5, lm.arm_radius),
+        bulge: Vec3::ZERO,
     });
     let forearm = arms.map(|a| {
         let wrist = a.elbow + forearm_dir(av, a) * 0.15 * h;
@@ -210,6 +214,7 @@ pub fn body_frames(av: &AvatarData) -> BodyFrames {
             top: a.elbow,
             bottom: wrist,
             radius: limb_radius(av, a.elbow, wrist, lm.arm_radius * 1.5, lm.arm_radius * 0.8),
+            bulge: Vec3::ZERO,
         }
     });
 
@@ -237,16 +242,23 @@ pub fn body_frames(av: &AvatarData) -> BodyFrames {
         let ankle = leg_center(ankle_y, left);
         let top = Vec3::new(top.x, hip.y, top.z);
         let r_fallback = hip.radius[0] * 0.5;
+        let bulge = |a: Vec3, b: Vec3| {
+            let m = (a + b) * 0.5;
+            let c = leg_center(m.y, left);
+            Vec3::new(c.x - m.x, 0.0, c.z - m.z)
+        };
         (
             Limb {
                 top,
                 bottom: knee,
                 radius: limb_radius(av, top, knee, r_fallback * 1.6, r_fallback),
+                bulge: bulge(top, knee),
             },
             Limb {
                 top: knee,
                 bottom: ankle,
                 radius: limb_radius(av, knee, ankle, r_fallback * 1.3, r_fallback * 0.7),
+                bulge: bulge(knee, ankle),
             },
         )
     });

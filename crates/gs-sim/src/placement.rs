@@ -330,6 +330,45 @@ pub fn place_garment(project: &Project, mesh: &GarmentMesh, body: &BodyFrames) -
                 PlacementSlot::ArmLeft | PlacementSlot::ArmRight
             ))
         .then(|| row_extent(mesh, range.clone()));
+        // Hosenbeine: unterhalb des Schritts jede Reihe so eng, wie die halbe Weite des
+        // Teils um das Bein reicht. Auf dem tiefen Beckenzylinder starteten Vorder- und
+        // Hinterhose an Knie und Wade über 20 cm auseinander, und das Zuziehen der
+        // Seiten- und Schrittnähte warf den Stoff beim Nähen durcheinander.
+        let leg = matches!(
+            piece.placement.slot,
+            PlacementSlot::LegLeftFront
+                | PlacementSlot::LegLeftBack
+                | PlacementSlot::LegRightFront
+                | PlacementSlot::LegRightBack
+        );
+        let leg_rows = leg.then(|| {
+            let base = tacked_base(project, piece).unwrap_or(piece);
+            let bi = mesh.pieces.iter().find(|i| i.piece_id == base.id);
+            let rows = bi.map_or_else(
+                || row_extent(mesh, range.clone()),
+                |i| row_extent(mesh, i.vertex_start..i.vertex_start + i.vertex_count),
+            );
+            (rows, base.placement.offset)
+        });
+        let leg_side = usize::from(matches!(
+            piece.placement.slot,
+            PlacementSlot::LegRightFront | PlacementSlot::LegRightBack
+        ));
+        // ob größeres 2D-x zur Körpermitte zeigt
+        let leg_inward = {
+            let r = frame.axis.cross(frame.normal);
+            r.dot(Vec3::new(body.hip.center[0], frame.center.y, body.hip.center[1]) - frame.center)
+                > 0.0
+        };
+        // Abstand der Hüftoberfläche vorn bzw. hinten von der Oberschenkelachse: Die
+        // Oberschenkel liegen vor der Hüftmitte, vorn ist es also flacher als hinten
+        let hip_depth = {
+            let t = body.thigh[leg_side].top;
+            let n = frame.normal.z.signum();
+            (body.hip.center[1] - t.z) * n + body.hip.radius[1] + LEG_ROW_GAP + 0.01 + lift
+        };
+        let thigh_r = body.thigh[leg_side].radius + LEG_ROW_GAP + lift;
+        let shin_r = body.shin[leg_side].radius + LEG_ROW_GAP + lift;
         let side = usize::from(piece.placement.slot == PlacementSlot::ArmRight);
         let arm_r = body.upper_arm[side].radius + 0.01;
         // am Unterarm darf eine Reihe bis auf den Unterarm selbst eng werden
@@ -339,7 +378,9 @@ pub fn place_garment(project: &Project, mesh: &GarmentMesh, body: &BodyFrames) -
             let p = mesh.rest2d[v];
             let a = ((p[1] + oy) / 1000.0) as f32;
             let mut x = p[0] + ox;
+            let x0 = x;
             let mut up = frame;
+            let mut shift = Vec3::ZERO;
             if let Some(rows) = &rows {
                 let (lo, hi) = rows.at(p[1]);
                 let below = lower.map_or(0.0, |(upper, _)| {
@@ -352,6 +393,43 @@ pub fn place_garment(project: &Project, mesh: &GarmentMesh, body: &BodyFrames) -
                 up.radius = r;
                 up.radius_side = r;
                 x = p[0] - 0.5 * (lo + hi);
+            }
+            if let Some((rows, [bx, by])) = &leg_rows {
+                let below = lower.map_or(0.0, |(upper, _)| {
+                    ((JOINT_BLEND - (a + upper)) / (2.0 * JOINT_BLEND)).clamp(0.0, 1.0)
+                });
+                let min_r = thigh_r * (1.0 - below) + shin_r * below;
+                let row = |y_mm: f64| {
+                    let (lo, hi) = rows.at(y_mm - by);
+                    (lo + bx, hi + bx)
+                };
+                // Höhe über dem Schritt ungefähr entlang der Oberschenkelachse
+                let y = frame.center.y + a * frame.axis.y;
+                let y_ref = body.crotch_y - LEG_ROW_END;
+                let (lo, hi) = row(p[1] + oy);
+                let (c, r) = if y <= y_ref {
+                    let r = ((hi - lo) as f32 / 1000.0 / std::f32::consts::PI).max(min_r);
+                    (0.5 * (lo + hi), r)
+                } else {
+                    // Zum Schritt hin wird das Teil zur Mitte breiter (Schrittzunge):
+                    // Mitte der Reihe unter dem Schritt beibehalten, die Außenkante
+                    // bleibt auf der Seite, die Schrittzunge läuft innen ums Bein
+                    let a_ref = (y_ref - frame.center.y) / frame.axis.y.max(0.1);
+                    let (rl, rh) = row(f64::from(a_ref) * 1000.0);
+                    let c = 0.5 * (rl + rh);
+                    let out_edge = if leg_inward { lo } else { hi };
+                    let r = ((out_edge - c).abs() as f32 / 1000.0 / std::f32::consts::FRAC_PI_2)
+                        .max(min_r);
+                    (c, r)
+                };
+                shift =
+                    body.thigh[leg_side].bulge * (1.0 - below) + body.shin[leg_side].bulge * below;
+                // zum Becken hin vorn und hinten so tief wie der Beinzylinder (Gesäß),
+                // seitlich eng
+                let t = smoothstep(y_ref - LEG_ROW_DEEP, body.crotch_y + PELVIS_START, y);
+                up.radius = r + (hip_depth - r).max(0.0) * t;
+                up.radius_side = r;
+                x -= c;
             }
             out[v] = match lower {
                 // Am Gelenk biegt sich der Schlauch auf einem Bogen von der oberen in
@@ -373,7 +451,7 @@ pub fn place_garment(project: &Project, mesh: &GarmentMesh, body: &BodyFrames) -
                     c + turn * radial
                 }
                 _ => wrap_point(&up, x, p[1] + oy),
-            };
+            } + shift;
             // Hosenteile oberhalb des Schritts um Gesäß und Taille statt um das Bein
             if let Some((t, x_in, inward)) = &torso {
                 let w = smoothstep(
@@ -386,9 +464,9 @@ pub fn place_garment(project: &Project, mesh: &GarmentMesh, body: &BodyFrames) -
                     // weiter zur Mitte reicht (Schritt), bleibt auf der Körpermitte
                     // liegen statt in die andere Hosenhälfte zu ragen
                     let u = if *inward {
-                        (x - x_in).min(0.0)
+                        (x0 - x_in).min(0.0)
                     } else {
-                        (x - x_in).max(0.0)
+                        (x0 - x_in).max(0.0)
                     };
                     let q = wrap_point(t, u, p[1] + oy);
                     out[v] = out[v].lerp(q, w);
@@ -399,6 +477,14 @@ pub fn place_garment(project: &Project, mesh: &GarmentMesh, body: &BodyFrames) -
     out
 }
 
+/// Mindestabstand der Hosenbeine vom Bein (m).
+const LEG_ROW_GAP: f32 = 0.008;
+/// Höhe unter dem Schritt (m), ab der die Reihenmitte nicht mehr mitwandert:
+/// Darüber verbreitert die Schrittzunge das Teil nur zur Körpermitte hin.
+const LEG_ROW_END: f32 = 0.03;
+/// Unter dieser Strecke unter [`LEG_ROW_END`] beginnt das Hosenbein vorn und
+/// hinten zum Becken hin tiefer zu werden (m).
+const LEG_ROW_DEEP: f32 = 0.06;
 /// Abstand des Beckenzylinders vom Körper (m).
 const PELVIS_GAP: f32 = 0.008;
 /// Länge des Übergangs vom Bein- in den Beckenzylinder (m).
