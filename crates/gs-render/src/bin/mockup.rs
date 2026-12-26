@@ -19,7 +19,10 @@
 //! Gehen in Bewegung), `--sekunden S` (Vorgabe 6), `--fps N` (Vorgabe 30),
 //! `--ohne-drehung` (Video aus fester Ansicht, erste von `--ansichten`),
 //! `--foto` (Ansichten fotorealistisch durch Pfadverfolgung), `--rauschschwelle X` (Vorgabe 0,05),
-//! `--licht studio|tag`.
+//! `--licht studio|tag`, `--stoff [TEILE=]STOFF` (z. B. `denim` oder `front,back=denim`),
+//! `--abnutzung ART,TEIL,X,Y,B,H[,DREH,STAERKE,LAUFMASCHEN]` (Distressing; ART: loch,
+//! destroyed, abrieb, laufmasche, fransen; mm im Teil), `--reissen` (Stoff kann reißen),
+//! `--ziehen TEIL,X,Y,DX,DY,DZ` (nach dem Drapieren die Stelle um den Weg in mm ziehen).
 //!
 //! `gs-mockup --vorlage hemd --wind 30,6,0.6 --gehen --video hemd.mp4 -o bilder`
 
@@ -49,7 +52,11 @@ fn template(name: &str) -> Project {
         "jacke" => jacket_project(),
         "rock" => skirt_project(),
         "kraeuselrock" => gathered_skirt_project(),
-        _ => panic!("unbekannte Vorlage {name} (tshirt, hemd, jacke, rock, kraeuselrock)"),
+        "hoodie" => gs_model::presets::hoodie_project(),
+        "hose" => gs_model::presets::trousers_project(),
+        _ => panic!(
+            "unbekannte Vorlage {name} (tshirt, hemd, jacke, rock, kraeuselrock, hoodie, hose)"
+        ),
     }
 }
 
@@ -89,6 +96,8 @@ fn main() {
     let mut cpu = false;
     let mut wind = Wind::default();
     let mut walk = false;
+    // Ziehen nach dem Drapieren: Teil, Stelle (mm) und Weg (mm, x rechts, y oben, z vorn)
+    let mut pull: Option<(String, [f64; 2], Vec3)> = None;
     let mut animation: Option<String> = None;
     let mut video: Option<PathBuf> = None;
     let mut seconds = 6.0f32;
@@ -201,6 +210,18 @@ fn main() {
             "--ansichten" => views = next(&mut it, a).split(',').map(String::from).collect(),
             "--transparent" => transparent = true,
             "--cpu" => cpu = true,
+            "--reissen" => project.sim.tearing = true,
+            "--ziehen" => {
+                let v = next(&mut it, a);
+                let f: Vec<&str> = v.split(',').collect();
+                assert!(f.len() == 6, "--ziehen TEIL,X,Y,DX,DY,DZ (mm)");
+                let n = |i: usize| -> f64 { f[i].parse().expect("Zahl") };
+                pull = Some((
+                    f[0].to_string(),
+                    [n(1), n(2)],
+                    Vec3::new(n(3) as f32, n(4) as f32, n(5) as f32) / 1000.0,
+                ));
+            }
             "--bilder" => frames = next(&mut it, a).parse().expect("Zahl"),
             "--dreh" => turn = next(&mut it, a).parse().expect("Zahl"),
             "-o" => {
@@ -208,6 +229,68 @@ fn main() {
                 out_given = true;
             }
             "--speichern" => save = Some(PathBuf::from(next(&mut it, a))),
+            "--stoff" => {
+                let v = next(&mut it, a);
+                let (ids, fab) = match v.split_once('=') {
+                    Some((teile, f)) => (
+                        teile.split(',').map(str::to_string).collect(),
+                        f.to_string(),
+                    ),
+                    None => (
+                        project
+                            .pieces
+                            .iter()
+                            .map(|p| p.id.clone())
+                            .collect::<Vec<_>>(),
+                        v,
+                    ),
+                };
+                assert!(project.fabric(&fab).is_some(), "Stoff {fab} gibt es nicht");
+                for p in project.pieces.iter_mut().filter(|p| ids.contains(&p.id)) {
+                    p.fabric_id = fab.clone();
+                }
+            }
+            "--abnutzung" => {
+                let v = next(&mut it, a);
+                let f: Vec<&str> = v.split(',').collect();
+                assert!(
+                    f.len() >= 6,
+                    "--abnutzung ART,TEIL,X,Y,B,H[,DREH,STAERKE,LAUFMASCHEN]"
+                );
+                let kind = match f[0] {
+                    "loch" => gs_model::DistressKind::Hole,
+                    "destroyed" => gs_model::DistressKind::Destroyed,
+                    "abrieb" => gs_model::DistressKind::Abrasion,
+                    "laufmasche" => gs_model::DistressKind::Ladder,
+                    "fransen" => gs_model::DistressKind::Fray,
+                    k => panic!("Art {k}: loch, destroyed, abrieb, laufmasche, fransen"),
+                };
+                let num = |i: usize| -> Option<f64> {
+                    f.get(i)
+                        .map(|s| s.parse().unwrap_or_else(|_| panic!("{s} ist keine Zahl")))
+                };
+                let piece = project
+                    .piece(f[1])
+                    .unwrap_or_else(|| panic!("Teil {} gibt es nicht", f[1]));
+                let seed =
+                    piece.distresses.len() as u32 * 7919 + project.pieces.len() as u32 * 31 + 17;
+                let mut d = gs_model::Distress::new(
+                    &format!("{}{}", f[0], piece.distresses.len() + 1),
+                    kind,
+                    [num(2).unwrap(), num(3).unwrap()],
+                    seed,
+                );
+                d.size = [num(4).unwrap(), num(5).unwrap()];
+                d.rotation = num(6).unwrap_or(0.0);
+                d.amount = num(7).unwrap_or(1.0);
+                d.runs = num(8).unwrap_or(0.0);
+                project = gs_model::Command::SetDistress {
+                    piece_id: f[1].to_string(),
+                    distress: d,
+                }
+                .apply(&project)
+                .unwrap_or_else(|e| panic!("--abnutzung {v}: {e}"));
+            }
             "--wind" => {
                 let v: Vec<f32> = next(&mut it, a)
                     .split(',')
@@ -318,6 +401,42 @@ fn main() {
         frames,
         t0.elapsed().as_secs_f32()
     );
+    // Ziehen: die Stelle wie mit zwei Fingern greifen (alle Punkte im Umkreis von 8 mm),
+    // in 1,5 s auf den Weg bringen und eine halbe Sekunde halten
+    if let Some((piece, at, way)) = &pull {
+        let info = prep
+            .mesh
+            .piece(piece)
+            .unwrap_or_else(|| panic!("--ziehen: Teil {piece} gibt es nicht"));
+        let r = &prep.mesh.rest2d;
+        let mut held: Vec<usize> = (info.vertex_start..info.vertex_start + info.vertex_count)
+            .filter(|&v| (r[v][0] - at[0]).hypot(r[v][1] - at[1]) <= 8.0)
+            .collect();
+        if held.is_empty() {
+            held.push(prep.mesh.nearest_vertex(piece, *at).expect("Punkt im Teil") as usize);
+        }
+        let solver = dyn_solver(&mut cpu_solver, &mut gpu_solver);
+        let x0 = solver.positions();
+        for k in 1..=120 {
+            let t = (k as f32 / 90.0).min(1.0);
+            for &v in &held {
+                solver.set_fixed(v, Some(Vec3::from_slice(&x0[v][..3]) + *way * t));
+            }
+            solver.step(1, 1.0 / 60.0);
+        }
+        let torn = solver.torn().iter().filter(|&&t| t).count();
+        println!(
+            "gezogen: {:.0} mm an {piece} ({:.0}, {:.0}); {torn} Dreiecke gerissen",
+            way.length() * 1000.0,
+            at[0],
+            at[1]
+        );
+    }
+    let torn = gs_sim::visible_torn(
+        &prep.mesh.triangles,
+        &dyn_solver(&mut cpu_solver, &mut gpu_solver).torn(),
+    );
+    let shown_mesh = prep.mesh.without_triangles(&torn);
     // Wind und Gehen: erst einschwingen lassen (Übergang in den Gang, zwei Doppelschritte)
     let mut run = walk_plan.map(|(plan, from)| {
         if walk {
@@ -373,7 +492,7 @@ fn main() {
         eprintln!("Motiv fehlt: {e}");
     }
     let max_tex = ctx.device.limits().max_texture_dimension_2d.min(8192);
-    let bake = bake_surface(
+    let mut bake = bake_surface(
         &project,
         &prep.mesh,
         &images,
@@ -384,6 +503,7 @@ fn main() {
         4.0,
         max_tex,
     );
+    paint_torn(&mut bake, &project, &prep.mesh, &torn);
     println!(
         "Oberfläche {} × {} Pixel ({:.1} Pixel je mm)",
         bake.atlas.width(),
@@ -402,6 +522,7 @@ fn main() {
     if gpu_solver.is_none() {
         cloth.upload(&ctx.queue, &x);
     }
+    cloth.set_torn(&ctx.queue, &torn);
     let shown = |b: &Option<Vec<Vec3>>| {
         let mut a = avatar.clone();
         if let Some(b) = b {
@@ -410,7 +531,7 @@ fn main() {
         a
     };
     cloth.set_surface(&renderer, &ctx.device, &ctx.queue, Some(&bake));
-    let trim_mesh = gs_mesh::build_trim_mesh(&project, &prep.mesh);
+    let trim_mesh = gs_mesh::build_display_trim_mesh(&project, &prep.mesh);
     let trims = TrimGpu::new(&renderer, &ctx.device, &cloth, &trim_mesh);
     let mut photo_scene: Option<gs_render::pathtrace::PtScene> = None;
     let mut avatar_gpu = AvatarGpu::new(&ctx.device, &shown(&body));
@@ -423,7 +544,19 @@ fn main() {
     };
     let opts = RenderOptions { transparent };
     let aspect = size[0] as f32 / size[1] as f32;
-    let pts = || x.iter().map(|p| Vec3::new(p[0], p[1], p[2]));
+    // Bildausschnitt nur über Punkte, die noch an Dreiecken hängen (abgerissene fallen)
+    let mut used = vec![false; x.len()];
+    for t in &shown_mesh.triangles {
+        for &v in t {
+            used[v as usize] = true;
+        }
+    }
+    let pts = || {
+        x.iter()
+            .zip(&used)
+            .filter(|(_, u)| **u)
+            .map(|(p, _)| Vec3::new(p[0], p[1], p[2]))
+    };
     for name in &views {
         let yaw = VIEWS
             .iter()
@@ -437,7 +570,7 @@ fn main() {
             photo_scene.get_or_insert_with(|| {
                 gs_render::pathtrace::garment_scene(
                     &project,
-                    &prep.mesh,
+                    &shown_mesh,
                     &x,
                     Some(&bake),
                     Some(&trim_mesh),

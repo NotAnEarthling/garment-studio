@@ -53,6 +53,7 @@ pub(super) fn trace_area(p: &Project, id: &str, at: Vec2, new_id: &str) -> Resul
             elastics: Vec::new(),
             interfacings: Vec::new(),
             steams: Vec::new(),
+            distresses: Vec::new(),
             ..pc.clone()
         }
     } else {
@@ -105,6 +106,7 @@ pub(super) fn trace_area(p: &Project, id: &str, at: Vec2, new_id: &str) -> Resul
         let mut t = work.pieces.remove(0);
         t.id = new_id.into();
         t.steams.clear();
+        t.distresses.clear();
         t
     };
     traced.name = format!("{} (nachgezeichnet)", pc.name);
@@ -240,6 +242,7 @@ pub(super) fn trace_lines(
         elastics: Vec::new(),
         interfacings: Vec::new(),
         steams: Vec::new(),
+        distresses: Vec::new(),
         filling: None,
         uv: None,
         ..pc.clone()

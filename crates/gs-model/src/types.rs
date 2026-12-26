@@ -187,6 +187,9 @@ pub struct Piece {
     /// Dampf: Stellen, an denen der Stoff geschrumpft oder geweitet wird.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steams: Vec<Steam>,
+    /// Distressing: Löcher, Destroyed-Stellen, Abrieb, Laufmaschen, Fransen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub distresses: Vec<crate::distress::Distress>,
     /// Füllung (Daunen oder Vlies) zwischen diesem Teil und einer zweiten Lage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub filling: Option<Filling>,
@@ -701,6 +704,11 @@ pub struct Fabric {
     /// zu ändern. Hohe Werte fallen ruhiger und langsamer.
     #[serde(default = "default_fabric_damping")]
     pub damping: f64,
+    /// Reißdehnung (Anteil, 0,3 = 30 %): so weit gedehnt reißt der Stoff, wenn die
+    /// Simulation Reißen erlaubt. Ohne Wert aus der Dehngrenze geschätzt
+    /// ([`Fabric::tear_limit`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tear_strain: Option<f64>,
 }
 
 fn default_stretch_limit() -> f64 {
@@ -734,11 +742,22 @@ impl Default for Fabric {
             stretch_limit: default_stretch_limit(),
             stretch_stiffening: 1.0,
             damping: default_fabric_damping(),
+            tear_strain: None,
         }
     }
 }
 
 impl Fabric {
+    /// Dehnung, bei der der Stoff reißt. Ohne eigenen Wert: das Vierfache der Dehngrenze,
+    /// mindestens 15 % (Gewebe wie Denim reißen bei 15 bis 25 % Dehnung, Maschenware erst
+    /// weit über 100 %).
+    pub fn tear_limit(&self) -> f64 {
+        match self.tear_strain {
+            Some(t) if t.is_finite() => t.clamp(0.02, 10.0),
+            _ => (4.0 * self.stretch_limit).clamp(0.15, 3.0),
+        }
+    }
+
     /// Zugsteifigkeit (N/m) in Richtung `angle` (Bogenmaß) zur Kette, nach dem
     /// Ansatz für orthotrope Flächen mit Querdehnzahl 0,2.
     pub fn stretch_at(&self, angle: f64) -> f64 {
@@ -846,6 +865,9 @@ pub struct SimSettings {
     /// Stoff stößt an sich selbst und an anderen Teilen.
     #[serde(default = "yes")]
     pub self_collision: bool,
+    /// Stoff reißt, wenn er über seine Reißdehnung gezogen wird.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tearing: bool,
 }
 
 fn yes() -> bool {

@@ -6,8 +6,9 @@ use gs_avatar::props::{Prop, scene_sdf};
 use gs_avatar::{AvatarData, Sdf, build_mannequin};
 use gs_export::{ExportOptions, export_garment_glb};
 use gs_model::presets::{
-    elastic_skirt_project, empty_project, gathered_skirt_project, jacket_project, rectangle_piece,
-    shirt_project, skirt_project, skirt_zipper_project, tshirt_graded, tshirt_project,
+    elastic_skirt_project, empty_project, gathered_skirt_project, hoodie_project, jacket_project,
+    rectangle_piece, shirt_project, skirt_project, skirt_zipper_project, trousers_project,
+    tshirt_graded, tshirt_project,
 };
 use gs_model::{
     AvatarSource, Command, Fabric, History, PieceState, PlacementSlot, Project, SeamDirection,
@@ -44,10 +45,11 @@ pub enum Tool {
     Lacing,
     Pom,
     Styleline,
+    Distress,
 }
 
 impl Tool {
-    pub const ALL: [(Tool, &'static str, &'static str); 24] = [
+    pub const ALL: [(Tool, &'static str, &'static str); 25] = [
         (Tool::Select, "Auswählen", "V"),
         (Tool::Draw, "Polygon", "P"),
         (Tool::Rect, "Rechteck", "R"),
@@ -72,6 +74,7 @@ impl Tool {
         (Tool::Lacing, "Schnürung", "L"),
         (Tool::Pom, "Maßpunkt", "A"),
         (Tool::Styleline, "Linie in 3D", "Y"),
+        (Tool::Distress, "Distressing", "F"),
     ];
 
     /// Kurzhilfe für die Statuszeile beim Wechsel auf das Werkzeug.
@@ -109,6 +112,11 @@ impl Tool {
                 "In ein Teil klicken: der Stoff dort schrumpft (Wert unter Verarbeitung einstellbar)."
             }
             Tool::Tack => "Erste Stelle anklicken, dann die zweite (auch auf einem anderen Teil).",
+            Tool::Distress => {
+                "In ein Teil klicken: Loch, Destroyed, Abrieb oder Laufmasche setzen (Art links \
+                 oben); für ausgefranste Kanten nahe an die Schnittkante klicken. Größe und \
+                 Stärke unter Verarbeitung."
+            }
             Tool::Styleline => {
                 "Im 3D-Fenster Punkte auf den Stoff klicken; Doppelklick oder Eingabe legt sie \
                  als Innenlinie in den Schnitt."
@@ -866,7 +874,7 @@ impl GarmentApp {
         let project = &sim.built_from;
         let glb = export_garment_glb(
             project,
-            &sim.prep.mesh,
+            &sim.export_mesh(),
             &pos,
             Some(&self.avatar),
             &ExportOptions::default(),
@@ -979,6 +987,8 @@ impl GarmentApp {
                     ("Hemd mit Knopfleiste", shirt_project as fn() -> Project),
                     ("Jacke mit Reißverschluss", jacket_project),
                     ("Rock mit Reißverschluss", skirt_zipper_project),
+                    ("Kapuzenpullover", hoodie_project),
+                    ("Hose", trousers_project),
                 ] {
                     if ui.button(label).clicked() {
                         self.history.replace(make());
@@ -1640,6 +1650,12 @@ impl GarmentApp {
         ui.add(egui::Slider::new(&mut sim.substeps, 5..=120).text("Teilschritte je Bild"));
         ui.add(egui::Slider::new(&mut sim.sew_time, 0.0..=3.0).text("Nähzeit (s)"));
         ui.add(egui::Slider::new(&mut sim.damping, 0.0..=3.0).text("Dämpfung"));
+        ui.checkbox(&mut sim.tearing, "Stoff kann reißen")
+            .on_hover_text(
+                "Wird der Stoff über seine Reißdehnung gezogen (z. B. mit „Stoff ziehen“), reißt \
+             er dort. Gewebe wie Denim reißen bei etwa 15 bis 25 % Dehnung, Maschenware erst \
+             weit darüber. Feinere Qualität gibt feinere Risskanten.",
+            );
         let mut follow = !self.pattern.reset_on_edit;
         ui.checkbox(&mut follow, "Stoff folgt Schnittänderungen")
             .on_hover_text(

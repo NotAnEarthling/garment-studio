@@ -77,6 +77,9 @@ pub struct SimSetup {
     /// Nachgiebigkeit, Knickschwelle (m), Restanteil nach dem Knicken, frei
     pub hinge_params: Vec<[f32; 4]>,
     pub hinge_color_offsets: Vec<u32>,
+    /// Die beiden Dreiecke (Index in `triangles`) an jedem Scharnier, parallel zu
+    /// `hinges`: reißt eines, biegt das Scharnier nicht mehr.
+    pub hinge_tris: Vec<[u32; 2]>,
     /// Membran je Dreieck (Kette, Schuss, Schub getrennt): Punkte a, b, c, frei;
     /// nach Farben sortiert
     pub membranes: Vec<[u32; 4]>,
@@ -473,13 +476,17 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             as f32
     };
 
+    // Distressing: Schwächung je Dreieck (Destroyed, Abrieb, Laufmaschen, Fransen)
+    let weak = distress_weakening(project, mesh);
     // Massen aus den Dreiecksflächen
     let mut mass = vec![0f64; n];
-    for t in &mesh.triangles {
+    for (ti, t) in mesh.triangles.iter().enumerate() {
         let (a, b, c) = (r[t[0] as usize], r[t[1] as usize], r[t[2] as usize]);
         let area =
             ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0 / 1e6;
-        let kg = area * fabric_of[mesh.piece_of[t[0] as usize] as usize].density / 1000.0 / 3.0;
+        let kg = area * fabric_of[mesh.piece_of[t[0] as usize] as usize].density * weak[ti].mass
+            / 1000.0
+            / 3.0;
         for &v in t {
             mass[v as usize] += kg;
         }
@@ -509,19 +516,33 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
     // Kanten mit gegenüberliegenden Punkten (für Biegung), in fester Reihenfolge
     let mut edges: HashMap<(u32, u32), usize> = HashMap::new();
     let mut edge_list: Vec<((u32, u32), Vec<u32>)> = Vec::new();
-    for t in &mesh.triangles {
+    // anliegende Dreiecke je Kante (parallel zu `edge_list`)
+    let mut edge_tris: Vec<Vec<usize>> = Vec::new();
+    for (ti, t) in mesh.triangles.iter().enumerate() {
         for e in 0..3 {
             let (a, b, c) = (t[e], t[(e + 1) % 3], t[(e + 2) % 3]);
             let key = (a.min(b), a.max(b));
             match edges.get(&key) {
-                Some(&k) => edge_list[k].1.push(c),
+                Some(&k) => {
+                    edge_list[k].1.push(c);
+                    edge_tris[k].push(ti);
+                }
                 None => {
                     edges.insert(key, edge_list.len());
                     edge_list.push((key, vec![c]));
+                    edge_tris.push(vec![ti]);
                 }
             }
         }
     }
+    // mittlere Schwächung der Dreiecke an einer Kante
+    let edge_weak = |k: usize| {
+        let ts = &edge_tris[k];
+        let n = ts.len().max(1) as f64;
+        let s =
+            |f: fn(&gs_model::Weakening) -> f64| ts.iter().map(|&t| f(&weak[t])).sum::<f64>() / n;
+        (s(|w| w.bend), 0.5 * (s(|w| w.warp) + s(|w| w.weft)))
+    };
     let folds: HashMap<(u32, u32), f32> = mesh
         .fold_edges
         .iter()
@@ -565,25 +586,36 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
             continue;
         };
         let comp = |e: f64| (1.0 / (e.max(1e-3) * area)) as f32;
+        let w = weak[ti];
         membrane_list.push((
             [t[0], t[1], t[2], ti as u32],
             inv.map(|x| x as f32),
             [
-                comp(f.stretch_warp),
-                comp(f.stretch_weft),
-                comp(f.shear),
+                comp(f.stretch_warp * w.warp),
+                comp(f.stretch_weft * w.weft),
+                comp(f.shear * w.shear),
                 (f.damping.clamp(0.0, 1.0) * DAMPING_TAU) as f32,
             ],
             [
                 f.stretch_limit.max(1e-3) as f32,
-                f.stretch_stiffening.max(1.0) as f32,
-                0.0,
+                // durchtrennte Fäden versteifen auch überdehnt nicht mehr
+                (1.0 + (f.stretch_stiffening.max(1.0) - 1.0) * w.warp.min(w.weft).min(1.0)) as f32,
+                // Reißdehnung (0 = reißt nie); geschwächter Stoff reißt früher
+                // Fasern sind nie gleich fest: ±30 % je Dreieck, damit ein Riss
+                // unregelmäßig weiterläuft statt dem Netz zu folgen
+                if project.sim.tearing {
+                    let spread = 0.7 + 0.6 * gs_model::distress::hash(ti as u32, 0x7EA2, 5);
+                    (f.tear_limit() * spread * w.warp.max(w.weft).sqrt().clamp(0.3, 1.0)) as f32
+                } else {
+                    0.0
+                },
+                // gerissen (1) oder ganz (0)
                 0.0,
             ],
         ));
     }
     let mut list: Vec<Raw> = Vec::new();
-    let mut hinge_list: Vec<([u32; 4], [f32; 4], [f32; 4])> = Vec::new();
+    let mut hinge_list: Vec<([u32; 4], [f32; 4], [f32; 4], [u32; 2])> = Vec::new();
     let mut edges = Vec::with_capacity(edge_list.len());
     let mut edge_rest = Vec::with_capacity(edge_list.len());
     for (k, ((i, j), opp)) in edge_list.iter().enumerate() {
@@ -594,7 +626,8 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         edge_rest.push(len_m as f32);
         // Kantenfeder, nur noch für Gummizug und Kräuseln (siehe `finish_membranes`);
         // Federsteifigkeit der Kante aus der Flächensteifigkeit: k = E·A/L²
-        let k_edge = f.stretch_at(theta) * edge_area[k] / (len_m * len_m).max(1e-12);
+        let (bend_k, stretch_k) = edge_weak(k);
+        let k_edge = f.stretch_at(theta) * stretch_k * edge_area[k] / (len_m * len_m).max(1e-12);
         list.push(Raw {
             i: *i,
             j: *j,
@@ -613,7 +646,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
                 r[d as usize],
                 angle as f64,
             ) / 1000.0;
-            let b = f.bend_at(theta).max(1e-9);
+            let b = (f.bend_at(theta) * bend_k).max(1e-9);
             list.push(Raw {
                 i: c,
                 j: d,
@@ -631,9 +664,10 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         if w.iter().any(|x| !x.is_finite()) {
             continue;
         }
-        let b = f.bend_at(theta).max(1e-12);
+        let b = (f.bend_at(theta) * bend_k).max(1e-12);
         let compliance = edge_area[k] / (3.0 * b);
         let threshold = hinge_measure_at(pts, w, BUCKLE_ANGLE_DEG.to_radians());
+        let tris = &edge_tris[k];
         hinge_list.push((
             [*i, *j, c, d],
             w.map(|x| x as f32),
@@ -643,6 +677,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
                 f.buckling_at(theta) as f32,
                 (f.damping.clamp(0.0, 1.0) * DAMPING_TAU) as f32,
             ],
+            [tris[0] as u32, tris.get(1).map_or(tris[0], |&t| t) as u32],
         ));
     }
     for ([i, j], &si) in mesh.seam_pairs.iter().zip(&mesh.seam_of_pair) {
@@ -870,6 +905,7 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
         hinge_k: hinges_sorted.iter().map(|h| h.1).collect(),
         hinge_params: hinges_sorted.iter().map(|h| h.2).collect(),
         hinge_color_offsets,
+        hinge_tris: hinges_sorted.iter().map(|h| h.3).collect(),
         membranes: membrane_list.iter().map(|m| m.0).collect(),
         membrane_inv: membrane_list.iter().map(|m| m.1).collect(),
         membrane_params: membrane_list.iter().map(|m| m.2).collect(),
@@ -899,6 +935,74 @@ pub fn build_sim_setup(project: &Project, mesh: &GarmentMesh, initial: &[Vec3]) 
     crate::finishing::apply_finishing(project, mesh, &mut setup);
     finish_membranes(&mut setup, &before);
     setup
+}
+
+/// Gerissene Dreiecke für die Anzeige: dazu kommen Dreiecke, die nach dem Riss an
+/// keiner Kante mehr mit dem Stoff verbunden sind (sie hingen nur noch an Ecken).
+pub fn visible_torn(triangles: &[[u32; 3]], torn: &[bool]) -> Vec<bool> {
+    let mut out: Vec<bool> = (0..triangles.len())
+        .map(|k| torn.get(k).copied().unwrap_or(false))
+        .collect();
+    if !out.iter().any(|&t| t) {
+        return out;
+    }
+    let mut by_edge: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+    for (k, t) in triangles.iter().enumerate() {
+        for e in 0..3 {
+            let (a, b) = (t[e], t[(e + 1) % 3]);
+            by_edge.entry((a.min(b), a.max(b))).or_default().push(k);
+        }
+    }
+    for _ in 0..2 {
+        let snapshot = out.clone();
+        for (k, t) in triangles.iter().enumerate() {
+            if snapshot[k] {
+                continue;
+            }
+            let mut intact = 0;
+            let mut torn_next = 0;
+            for e in 0..3 {
+                let (a, b) = (t[e], t[(e + 1) % 3]);
+                for &o in &by_edge[&(a.min(b), a.max(b))] {
+                    if o != k {
+                        if snapshot[o] {
+                            torn_next += 1;
+                        } else {
+                            intact += 1;
+                        }
+                    }
+                }
+            }
+            if intact == 0 && torn_next > 0 {
+                out[k] = true;
+            }
+        }
+    }
+    out
+}
+
+/// Schwächung je Dreieck durch Distressing (1 überall, wo keine Abnutzung liegt).
+pub fn distress_weakening(project: &Project, mesh: &GarmentMesh) -> Vec<gs_model::Weakening> {
+    let mut out = vec![gs_model::Weakening::NONE; mesh.triangles.len()];
+    for info in &mesh.pieces {
+        let pc = &project.pieces[info.piece_index];
+        if pc.distresses.is_empty() {
+            continue;
+        }
+        let (poly, free) = gs_model::distress::free_outline(project, pc);
+        let edge = |p: [f64; 2]| gs_model::distress::nearest_free_edge_dir(&poly, &free, p);
+        let r = &mesh.rest2d;
+        for ti in info.tri_start..info.tri_start + info.tri_count {
+            let t = mesh.triangles[ti];
+            out[ti] = gs_model::distress::triangle_weakening(
+                &pc.distresses,
+                t.map(|v| r[v as usize]),
+                pc.grain,
+                &edge,
+            );
+        }
+    }
+    out
 }
 
 /// Verteilt die Dehnung auf Membran und Kantenfedern, nachdem die Stoffverarbeitung

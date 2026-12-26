@@ -47,7 +47,7 @@ impl AssetKind {
 /// Geladener Inhalt.
 #[derive(Clone, Debug)]
 pub enum Asset {
-    Fabric(Fabric),
+    Fabric(Box<Fabric>),
     Avatar(Box<AvatarData>),
     Template(Box<Project>),
 }
@@ -307,7 +307,7 @@ impl Library {
                 AssetKind::Fabric => gs_model::presets::fabrics()
                     .into_iter()
                     .nth(*i)
-                    .map(Asset::Fabric)
+                    .map(|f| Asset::Fabric(Box::new(f)))
                     .ok_or_else(|| LibraryError::new("eingebauter Stoff fehlt")),
                 AssetKind::Template => builtin_templates()
                     .into_iter()
@@ -369,6 +369,8 @@ fn builtin_templates() -> Vec<(&'static str, Project)> {
         ("skirt", p::skirt_project()),
         ("shirt", p::shirt_project()),
         ("jacket", p::jacket_project()),
+        ("hoodie", p::hoodie_project()),
+        ("trousers", p::trousers_project()),
     ]
 }
 

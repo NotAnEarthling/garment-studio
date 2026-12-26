@@ -24,7 +24,7 @@ pub use setup::{
     BUCKLE_ANGLE_DEG, ConstraintKind, DAMPING_TAU, SETTLE_DAMPING, SETTLE_FADE, SETTLE_HOLD,
     SimSetup, build_sim_setup, color_constraints, color_hinges, fixed_vertices, folded_distance,
     grain_angle_of, gravity_scale, hinge_measure_at, hinge_weights, membrane_rest, pinned_vertices,
-    seam_scale, settle_damping, weld_groups, weld_strength,
+    seam_scale, settle_damping, visible_torn, weld_groups, weld_strength,
 };
 pub use wind::{Wind, wind_at};
 
@@ -71,6 +71,10 @@ pub trait Solver {
     fn set_time(&mut self, t: f32);
     /// Wind für die Vorschau (Vorgabe: windstill).
     fn set_wind(&mut self, wind: Wind);
+    /// Gerissene Dreiecke (je Dreieck des Netzes); leer, wenn nichts reißen kann.
+    fn torn(&mut self) -> Vec<bool> {
+        Vec::new()
+    }
 }
 
 /// Datenmodell -> Netz -> Ausgangslage -> Solver-Eingabe.

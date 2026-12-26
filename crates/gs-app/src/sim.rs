@@ -2,7 +2,7 @@
 
 use glam::Vec3;
 use gs_avatar::{AvatarData, Sdf};
-use gs_mesh::build_trim_mesh;
+use gs_mesh::build_display_trim_mesh as build_trim_mesh;
 use gs_model::{PieceState, Project, serialize_project};
 use gs_render::{ClothGpu, Renderer, TrimGpu, piece_color};
 use gs_sim::refit::{RefitPlan, RefitRun, RefitStep};
@@ -20,6 +20,8 @@ pub enum Backend {
     Cpu,
 }
 
+// Es gibt je Simulation genau einen Löser; Boxen brächte nichts.
+#[allow(clippy::large_enum_variant)]
 pub enum AnySolver {
     Gpu(GpuSolver),
     Cpu(CpuSolver),
@@ -132,6 +134,12 @@ pub struct Simulation {
     resume: bool,
     /// Aufnahme für Animations-Caches: Punktlagen mit 30 Bildern je Sekunde
     pub recording: Option<Vec<Vec<[f32; 4]>>>,
+    /// gerissene Dreiecke (leer, solange nichts reißt)
+    pub torn: Vec<bool>,
+    torn_count: usize,
+    /// Zahl gerissener Dreiecke, sobald sie sich nicht mehr ändert (dann wird die
+    /// Oberfläche mit ausgefransten Risskanten neu gebacken)
+    pub torn_settled: usize,
 }
 
 /// Höchstens so viele Bilder nimmt eine Aufnahme auf (60 s bei 30 Bildern/s).
@@ -269,6 +277,9 @@ impl Simulation {
             walk_speed: 0.0,
             resume: false,
             recording: None,
+            torn: Vec::new(),
+            torn_count: 0,
+            torn_settled: 0,
         })
     }
 
@@ -374,11 +385,42 @@ impl Simulation {
                 r.push(x);
             }
         }
+        // Reißen: gerissene Dreiecke regelmäßig ausblenden
+        if self.frames.is_multiple_of(6) {
+            self.sync_torn(ctx);
+        }
         // beim Gehen passt das Abstandsfeld der stehenden Figur nicht
         if self.frames.is_multiple_of(30) && !self.walking() && !self.animating() {
             self.update_metrics(sdf);
         }
         out
+    }
+
+    /// Netz für die Ausgabe: ohne gerissene Dreiecke.
+    pub fn export_mesh(&self) -> std::borrow::Cow<'_, gs_mesh::GarmentMesh> {
+        let mesh = &self.prep.mesh;
+        if !self.torn.iter().any(|&t| t) {
+            return std::borrow::Cow::Borrowed(mesh);
+        }
+        let out = mesh.without_triangles(&self.torn);
+        std::borrow::Cow::Owned(out)
+    }
+
+    /// Liest gerissene Dreiecke aus dem Solver und blendet sie in der Ansicht aus.
+    pub fn sync_torn(&mut self, ctx: &GpuContext) {
+        let raw = self.solver.as_dyn().torn();
+        if raw.is_empty() {
+            return;
+        }
+        let count = raw.iter().filter(|&&t| t).count();
+        if count != self.torn_count {
+            self.torn_count = count;
+            let torn = gs_sim::visible_torn(&self.prep.mesh.triangles, &raw);
+            self.cloth.set_torn(&ctx.queue, &torn);
+            self.torn = torn;
+        } else {
+            self.torn_settled = count;
+        }
     }
 
     pub fn update_metrics(&mut self, sdf: &Sdf) {

@@ -93,7 +93,7 @@ impl gs_library::Importer for RefProjectImporter {
         }
         Self::own_fabrics(&p)
             .get(part as usize - 1)
-            .map(|f| Asset::Fabric((*f).clone()))
+            .map(|f| Asset::Fabric(Box::new((*f).clone())))
             .ok_or_else(|| {
                 gs_library::LibraryError::new(format!("{}: Stoff {part} fehlt", path.display()))
             })
@@ -474,7 +474,7 @@ impl GarmentApp {
                     self.status = "Erst ein Schnittteil wählen".into();
                     return;
                 };
-                let (f, new) = fabric_into_project(self.history.present(), f);
+                let (f, new) = fabric_into_project(self.history.present(), *f);
                 let id = f.id.clone();
                 let name = f.name.clone();
                 if new && !self.run(Command::AddFabric(f)) {

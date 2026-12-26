@@ -10,6 +10,7 @@ use crate::types::*;
 use serde::{Deserialize, Serialize};
 
 mod cut;
+mod distress;
 mod spread;
 mod trace;
 
@@ -304,6 +305,18 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filling: Option<Filling>,
     },
+    /// Setzt eine Abnutzungsstelle (Loch, Destroyed, Abrieb, Laufmasche, Fransen) oder
+    /// ersetzt die mit derselben Kennung.
+    SetDistress {
+        piece_id: String,
+        distress: crate::distress::Distress,
+    },
+    /// Entfernt eine Abnutzungsstelle; ohne `id` alle des Teils.
+    RemoveDistress {
+        piece_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     /// Entfernt eine Dampfstelle; ohne `id` alle des Teils.
     /// Legt einen Maßpunkt an oder ersetzt den mit gleicher `id`.
     SetMeasure(Measure),
@@ -583,8 +596,18 @@ fn set_trim(p: &Project, trim: &Trim) -> Result<Project, String> {
     match trim {
         Trim::Topstitch(x) => {
             check_side(p, &x.side)?;
+            if let Some(line) = &x.line {
+                let pc = p.piece(&x.side.piece_id).expect("geprüft");
+                if !pc.internal_lines.iter().any(|l| &l.id == line) {
+                    return Err(format!("Innenlinie {line} gibt es an {} nicht", pc.name));
+                }
+            }
             let x = Topstitch {
-                inset: pos(x.inset, 0.0, 200.0),
+                inset: if x.line.is_some() {
+                    x.inset.clamp(-200.0, 200.0)
+                } else {
+                    pos(x.inset, 0.0, 200.0)
+                },
                 rows: x.rows.clamp(1, 3),
                 row_gap: pos(x.row_gap, 1.0, 100.0),
                 stitch_length: pos(x.stitch_length, 1.0, 20.0),
@@ -1377,6 +1400,27 @@ impl Command {
                     Ok(())
                 })
             }
+            Command::SetDistress { piece_id, distress } => map_piece(p, piece_id, |pc| {
+                distress::check_distress(pc, distress).map(|_| {
+                    match pc.distresses.iter_mut().find(|s| s.id == distress.id) {
+                        Some(s) => *s = distress.clone(),
+                        None => pc.distresses.push(distress.clone()),
+                    }
+                })
+            }),
+            Command::RemoveDistress { piece_id, id } => map_piece(p, piece_id, |pc| {
+                match id {
+                    Some(id) => {
+                        let n = pc.distresses.len();
+                        pc.distresses.retain(|s| &s.id != id);
+                        if pc.distresses.len() == n {
+                            return Err(format!("Abnutzungsstelle {id} gibt es nicht"));
+                        }
+                    }
+                    None => pc.distresses.clear(),
+                }
+                Ok(())
+            }),
             Command::RemoveSteam { piece_id, id } => map_piece(p, piece_id, |pc| {
                 match id {
                     Some(id) => {
@@ -1627,6 +1671,9 @@ fn scale_piece(p: &Project, id: &str, sx: f64, sy: f64) -> Result<Project, Strin
     for st in &mut pc.steams {
         st.at = f(st.at);
     }
+    for d in &mut pc.distresses {
+        d.at = f(d.at);
+    }
     for pin in next.pins.iter_mut().filter(|x| x.piece_id == id) {
         pin.at = f(pin.at);
     }
@@ -1658,6 +1705,10 @@ fn mirrored_piece(pc: &Piece, axis: MirrorAxis) -> Piece {
     }
     for st in &mut out.steams {
         st.at = refl(st.at);
+    }
+    for d in &mut out.distresses {
+        d.at = refl(d.at);
+        d.rotation = -d.rotation;
     }
     out.grain = (-pc.grain).rem_euclid(180.0);
     out

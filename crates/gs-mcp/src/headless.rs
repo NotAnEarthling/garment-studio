@@ -9,7 +9,7 @@ use glam::Vec3;
 use gs_avatar::human::{Human, HumanParams, Pose, build_human};
 use gs_avatar::props::{Prop, prop_for, scene_sdf};
 use gs_avatar::{AvatarData, Sdf};
-use gs_mesh::build_trim_mesh;
+use gs_mesh::build_display_trim_mesh as build_trim_mesh;
 use gs_model::{Command, History, Project};
 use gs_render::{AvatarGpu, ClothGpu, Renderer, Scene, TrimGpu, piece_color};
 use gs_sim::refit::{RefitPlan, refit_solver_with};
@@ -23,6 +23,8 @@ const REFIT_SETTLE_FRAMES: usize = 30;
 /// So lange fällt der Stoff nach dem Nähen in der A-Pose, bevor die Figur die Haltung wechselt.
 const DRESS_SETTLE_S: f32 = 1.0;
 
+// Es gibt je Simulation genau einen Löser; Boxen brächte nichts.
+#[allow(clippy::large_enum_variant)]
 enum AnySolver {
     Gpu(GpuSolver),
     Cpu(CpuSolver),

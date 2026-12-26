@@ -222,6 +222,8 @@ pub struct ClothGpu {
     piece_colors: Vec<[u8; 4]>,
     /// Farben gerade von einer Auswertungskarte überschrieben
     colors_overridden: std::sync::atomic::AtomicBool,
+    /// Dreiecke beim Anlegen (für das Ausblenden gerissener Dreiecke)
+    tri_list: Vec<[u32; 3]>,
 }
 
 /// Texturkoordinaten und Atlas einer gebackenen Oberfläche.
@@ -372,8 +374,9 @@ impl ClothGpu {
             indices: buf(
                 "Stoff Dreiecke",
                 bytemuck::cast_slice(&flat),
-                wgpu::BufferUsages::INDEX,
+                wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             ),
+            tri_list: triangles.to_vec(),
             index_count: flat.len() as u32,
             count: count as u32,
             normal_group,
@@ -475,6 +478,26 @@ impl ClothGpu {
     }
 
     /// Hat der Stoff eine gebackene Oberfläche?
+    /// Blendet gerissene Dreiecke aus (`torn` je Dreieck; leer = alle zeigen).
+    pub fn set_torn(&self, queue: &wgpu::Queue, torn: &[bool]) {
+        if self.tri_list.is_empty() {
+            return;
+        }
+        let flat: Vec<u32> = self
+            .tri_list
+            .iter()
+            .enumerate()
+            .flat_map(|(k, t)| {
+                if torn.get(k).copied().unwrap_or(false) {
+                    [t[0]; 3]
+                } else {
+                    *t
+                }
+            })
+            .collect();
+        queue.write_buffer(&self.indices, 0, bytemuck::cast_slice(&flat));
+    }
+
     pub fn has_surface(&self) -> bool {
         self.surface.is_some()
     }
@@ -672,6 +695,7 @@ pub struct Renderer {
     shadow_view: wgpu::TextureView,
     shadow_group: wgpu::BindGroup,
     shadow_pipe: wgpu::RenderPipeline,
+    shadow_print_pipe: wgpu::RenderPipeline,
     mesh_pipe: wgpu::RenderPipeline,
     ghost_pipe: wgpu::RenderPipeline,
     line_pipe: wgpu::RenderPipeline,
@@ -1038,6 +1062,53 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        // Schatten des bedruckten Stoffs (Lücken im Distressing lassen Licht durch)
+        let shadow_print_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("Schatten Oberfläche"),
+            bind_group_layouts: &[Some(&shadow_layout), Some(&surface_layout)],
+            immediate_size: 0,
+        });
+        let shadow_print_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Schatten Oberfläche"),
+            layout: Some(&shadow_print_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_shadow_print"),
+                compilation_options: Default::default(),
+                buffers: &[
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: 16,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: pos_attr,
+                    }),
+                    vb(8, uv_attr),
+                ],
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_shadow_print"),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
 
         let e = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -1108,6 +1179,7 @@ impl Renderer {
             shadow_view,
             shadow_group,
             shadow_pipe,
+            shadow_print_pipe,
             mesh_pipe,
             ghost_pipe,
             line_pipe,
@@ -1211,7 +1283,15 @@ impl Renderer {
             if let Some(c) = scene.cloth.filter(|c| c.index_count > 0) {
                 pass.set_vertex_buffer(0, c.positions.slice(..));
                 pass.set_index_buffer(c.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..c.index_count, 0, 0..1);
+                if let Some(s) = c.surface.as_ref() {
+                    pass.set_pipeline(&self.shadow_print_pipe);
+                    pass.set_bind_group(1, &s.group, &[]);
+                    pass.set_vertex_buffer(1, s.uv.slice(..));
+                    pass.draw_indexed(0..c.index_count, 0, 0..1);
+                    pass.set_pipeline(&self.shadow_pipe);
+                } else {
+                    pass.draw_indexed(0..c.index_count, 0, 0..1);
+                }
             }
             if let Some(t) = scene.trims.filter(|t| t.index_count > 0) {
                 pass.set_vertex_buffer(0, t.positions.slice(..));

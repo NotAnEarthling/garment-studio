@@ -293,10 +293,14 @@ pub(super) fn cut_piece(
         elastics: Vec::new(),
         interfacings: Vec::new(),
         steams: Vec::new(),
+        distresses: Vec::new(),
         ..p1.clone()
     };
     for st in std::mem::take(&mut p1.steams) {
         if in2(st.at) { &mut p2 } else { &mut p1 }.steams.push(st);
+    }
+    for d in std::mem::take(&mut p1.distresses) {
+        if in2(d.at) { &mut p2 } else { &mut p1 }.distresses.push(d);
     }
     let (lines, shapes): (Vec<_>, Vec<_>) = (
         std::mem::take(&mut p1.internal_lines),

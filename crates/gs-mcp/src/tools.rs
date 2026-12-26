@@ -175,6 +175,10 @@ pub fn list() -> Vec<Value> {
              \"tackStart\", \"boxed\"}: Messer- oder Kellerfalten), SpreadFan ({\"id\", \"start\", \"end\", \"left\", \
              \"amount\"}: Fülle auffächern), SetSteam ({\"pieceId\", \"steam\": {\"id\", \"at\", \
              \"radius\", \"hardness\", \"amount\"}}: Dampf, negativ schrumpft), RemoveSteam, \
+             SetDistress ({\"pieceId\", \"distress\": {\"id\", \"kind\": hole|destroyed|abrasion|ladder|fray, \
+             \"at\", \"size\": [b, h], \"rotation\", \"amount\" 0..1, \"seed\", \"runs\"}}: Distressing, schwächt den Stoff; \
+             fray an der Kante), RemoveDistress ({\"pieceId\", \"id\"}), SetSim mit \"tearing\": true \
+             (Stoff reißt bei Überdehnung, Grenze Fabric.tearStrain), \
              SetFilling ({\"pieceId\", \"filling\": {\"partner\", \"kind\": {\"type\": \"down\", \
              \"fillPower\"} oder {\"type\": \"batting\", \"thickness\"}, \"weight\"}}: Daunen- oder \
              Vliesfüllung zwischen zwei Lagen, Gewicht in g/m²), \

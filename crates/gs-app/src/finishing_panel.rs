@@ -231,10 +231,14 @@ impl GarmentApp {
         egui::CollapsingHeader::new("Verarbeitung")
             .id_salt("verarbeitung")
             .default_open(
-                !pc.elastics.is_empty() || !pc.interfacings.is_empty() || !pc.steams.is_empty(),
+                !pc.elastics.is_empty()
+                    || !pc.interfacings.is_empty()
+                    || !pc.steams.is_empty()
+                    || !pc.distresses.is_empty(),
             )
             .show(ui, |ui| {
                 self.steam_list(ui, pc);
+                self.distress_list(ui, pc);
                 let edge = self
                     .pattern
                     .selected_edge
@@ -441,6 +445,88 @@ impl GarmentApp {
 }
 
 impl GarmentApp {
+    /// Abnutzungsstellen (Distressing) des Teils: Art, Größe, Drehung, Stärke.
+    fn distress_list(&mut self, ui: &mut egui::Ui, pc: &Piece) {
+        if pc.distresses.is_empty() {
+            return;
+        }
+        ui.label("Distressing").on_hover_text(
+            "Löcher, Destroyed-Stellen, Abrieb, Laufmaschen und Fransen. Werkzeug Distressing (F).",
+        );
+        for d in &pc.distresses {
+            let mut e = d.clone();
+            let mut go = false;
+            let slider = |ui: &mut egui::Ui, v: &mut f64, range, suffix: &str, text: &str| {
+                let r = ui.add(egui::Slider::new(v, range).suffix(suffix).text(text));
+                r.drag_stopped() || (r.changed() && !ui.ctx().egui_is_using_pointer())
+            };
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt(("distress", &d.id))
+                    .selected_text(e.kind.label())
+                    .show_ui(ui, |ui| {
+                        for k in gs_model::DistressKind::ALL {
+                            if ui.selectable_value(&mut e.kind, k, k.label()).changed() {
+                                go = true;
+                            }
+                        }
+                    });
+                if ui
+                    .small_button("Neu")
+                    .on_hover_text("Andere zufällige Form und Fäden")
+                    .clicked()
+                {
+                    e.seed = e.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    go = true;
+                }
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Stelle entfernen")
+                    .clicked()
+                {
+                    self.run(Command::RemoveDistress {
+                        piece_id: pc.id.clone(),
+                        id: Some(d.id.clone()),
+                    });
+                }
+            });
+            let (wl, hl) = match e.kind {
+                gs_model::DistressKind::Ladder => ("Breite", "Länge"),
+                gs_model::DistressKind::Fray => ("Randlänge", "Fransentiefe"),
+                _ => ("Breite", "Höhe"),
+            };
+            go |= slider(ui, &mut e.size[0], 0.5..=600.0, " mm", wl);
+            go |= slider(ui, &mut e.size[1], 0.5..=600.0, " mm", hl);
+            if !matches!(
+                e.kind,
+                gs_model::DistressKind::Ladder | gs_model::DistressKind::Fray
+            ) {
+                go |= slider(ui, &mut e.rotation, -180.0..=180.0, "°", "Drehung");
+            }
+            let mut pct = e.amount * 100.0;
+            go |= slider(ui, &mut pct, 0.0..=100.0, " %", "Stärke");
+            e.amount = pct / 100.0;
+            if e.kind == gs_model::DistressKind::Hole {
+                go |= slider(ui, &mut e.runs, 0.0..=400.0, " mm", "Laufmaschen");
+            }
+            if go && e != *d {
+                if e.kind != d.kind {
+                    e.size = e.kind.default_size();
+                }
+                self.run(Command::SetDistress {
+                    piece_id: pc.id.clone(),
+                    distress: e,
+                });
+            }
+        }
+        if pc.distresses.len() > 1 && ui.button("Alle Abnutzungen entfernen").clicked() {
+            self.run(Command::RemoveDistress {
+                piece_id: pc.id.clone(),
+                id: None,
+            });
+        }
+        ui.separator();
+    }
+
     /// Dampfstellen des Teils mit Stärke, Größe und Härte.
     fn steam_list(&mut self, ui: &mut egui::Ui, pc: &Piece) {
         if pc.steams.is_empty() {

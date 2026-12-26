@@ -122,6 +122,7 @@ pub fn fabrics() -> Vec<Fabric> {
                 damping: r.damping,
                 friction: r.friction,
                 thickness: r.thick,
+                tear_strain: None,
             }
         })
         .collect()
@@ -196,6 +197,7 @@ fn piece(
         elastics: vec![],
         interfacings: vec![],
         steams: vec![],
+        distresses: Vec::new(),
         filling: None,
         uv: None,
     }
@@ -217,6 +219,7 @@ pub fn default_sim() -> SimSettings {
         gravity: 9.81,
         damping: 0.6,
         self_collision: true,
+        tearing: false,
     }
 }
 
@@ -613,6 +616,7 @@ pub fn rectangle_piece(id: &str, name: &str, w: f64, h: f64, x: f64, y: f64) -> 
         elastics: vec![],
         interfacings: vec![],
         steams: vec![],
+        distresses: Vec::new(),
         filling: None,
         uv: None,
     }
@@ -824,4 +828,558 @@ pub fn skirt_zipper_project() -> Project {
         p.trims.topstitches.push(t);
     }
     p
+}
+
+/// Spiegelt eine Kontur an der y-Achse. Die Punktfolge wird umgedreht, damit die
+/// Kontur weiter gegen den Uhrzeigersinn läuft; Kante `k` des Originals wird zur
+/// Kante `(n - 2 - k) mod n` (in umgekehrter Richtung).
+fn mirror_outline(outline: &[OutlinePoint]) -> Vec<OutlinePoint> {
+    let flip = |h: Option<Vec2>| h.map(|h| [-h[0], h[1]]);
+    outline
+        .iter()
+        .rev()
+        .map(|p| OutlinePoint {
+            x: -p.x,
+            y: p.y,
+            handle_in: flip(p.handle_out),
+            handle_out: flip(p.handle_in),
+            ..p.clone()
+        })
+        .collect()
+}
+
+/// Langer Ärmel (Kanten wie beim T-Shirt-Ärmel: 0 Saum, 1 Unterarm rechts,
+/// 2 Kugel rechts, 3 Kugel links, 4 Unterarm links). Am Saum 280 mm weit; das
+/// angenähte Rippbündchen (180 mm) hält ihn ein. So weit ist der Saum auch, damit
+/// sich der Ärmel beim Anlegen ganz um den Arm legt: eine offene Unterarmnaht
+/// müsste beim Nähen quer durch den Unterarm gezogen werden.
+fn long_sleeve_outline() -> Vec<OutlinePoint> {
+    vec![
+        Op::corner(-140.0, 0.0),
+        Op::corner(140.0, 0.0),
+        Op::corner(190.0, 260.0).with_out([-45.0, 55.0]),
+        Op::smooth(0.0, 385.0),
+        Op::corner(-190.0, 260.0).with_in([45.0, 55.0]),
+    ]
+}
+
+/// Kapuzenpullover aus Sweat: Rumpf wie beim T-Shirt, lange Ärmel, zweiteilige
+/// Kapuze und Kängurutasche. Saum und Ärmelsaum ziehen wie Rippbündchen zusammen
+/// (Gummizug), die Tasche ist mit Heftstichen oben, unten und an den Seiten
+/// aufgesetzt; die schrägen Seiten bleiben als Eingriffe offen.
+///
+/// Kapuze (linke Hälfte, Kanten): 0 Halsausschnitt von vorn nach hinten,
+/// 1 hintere Mitte unten, 2 hintere Mitte über den Scheitel, 3 Gesichtskante.
+/// Die rechte Hälfte ist gespiegelt: 0 Halsausschnitt von hinten nach vorn,
+/// 1 Gesichtskante, 2 Scheitel, 3 hintere Mitte unten.
+pub fn hoodie_project() -> Project {
+    let mut p = tshirt_project();
+    p.name = "Kapuzenpullover".into();
+    for pc in &mut p.pieces {
+        if pc.id.starts_with("sleeve") {
+            pc.outline = long_sleeve_outline();
+            pc.placement.offset = [0.0, SLEEVE_OFFSET];
+        } else {
+            // Rumpf kürzer als beim T-Shirt, der Saumbund kommt darunter
+            for k in [0, 1] {
+                pc.outline[k].y = BODY_HEM;
+            }
+        }
+    }
+    // halber Halsausschnitt: hinten von der Mitte zur Schulter, vorn von der
+    // Schulter zur Mitte (Figur links)
+    let len =
+        |id: &str, e: usize| crate::geometry::edge_length(&p.piece(id).expect("Teil").outline, e);
+    let neck = len("back", 5) + len("front", 4);
+    let x0 = (neck * neck - 25.0 * 25.0).max(1.0).sqrt();
+    let hood_l = vec![
+        Op::corner(-x0, 0.0),
+        Op::corner(0.0, 25.0).with_out([30.0, 110.0]),
+        Op::smooth(-40.0, 345.0)
+            .with_in([60.0, -40.0])
+            .with_out([-60.0, 40.0]),
+        Op::corner(-x0 + 10.0, 355.0),
+    ];
+    let hood_r = {
+        // gespiegelt beginnt die Kontur am Scheitel; auf den Halsausschnitt drehen
+        let mut m = mirror_outline(&hood_l);
+        m.rotate_left(2);
+        m
+    };
+    let mut hl = piece(
+        "hoodL",
+        "Kapuze links",
+        hood_l,
+        PlacementSlot::Back,
+        [0.0, 45.0],
+        [-320.0, 760.0],
+    );
+    let mut hr = piece(
+        "hoodR",
+        "Kapuze rechts",
+        hood_r,
+        PlacementSlot::Back,
+        [0.0, 45.0],
+        [320.0, 760.0],
+    );
+    for h in [&mut hl, &mut hr] {
+        h.placement.distance = -90.0;
+    }
+    // Kängurutasche in Koordinaten des Vorderteils
+    // Unterkante der Tasche über der eingehaltenen Saumnaht
+    let py = BODY_HEM + 50.0;
+    let pocket_outline = vec![
+        Op::corner(-190.0, py),
+        Op::corner(190.0, py),
+        Op::corner(190.0, py + 30.0),
+        Op::corner(130.0, py + 210.0).with_in([20.0, -70.0]),
+        Op::corner(-130.0, py + 210.0),
+        Op::corner(-190.0, py + 30.0).with_out([20.0, 70.0]),
+    ];
+    let mut pocket = piece(
+        "pocket",
+        "Kängurutasche",
+        pocket_outline,
+        PlacementSlot::Front,
+        [0.0, -600.0],
+        [-320.0, -380.0],
+    );
+    pocket.placement.distance = 6.0;
+    pocket.layer = 1;
+    let mut tacks = Vec::new();
+    let mut tack = |x: f64, y: f64| {
+        let id = format!("tasche{}", tacks.len() + 1);
+        tacks.push(crate::trims::Tack::new(
+            &id,
+            "pocket",
+            [x, y],
+            "front",
+            [x, y],
+        ));
+    };
+    // Heftpunkte alle 4,5 cm: dichter gesetzt staucht der eingehaltene Saumbund
+    // den Stoff unter der Tasche zu Knittern
+    for k in 0..=8 {
+        tack(-180.0 + 45.0 * k as f64, py + 5.0);
+    }
+    for k in 0..=5 {
+        tack(-120.0 + 48.0 * k as f64, py + 205.0);
+    }
+    for x in [-185.0, 185.0] {
+        tack(x, py + 15.0);
+        tack(x, py + 25.0);
+    }
+    p.trims.tacks.extend(tacks);
+    p.pieces.extend([hl, hr, pocket]);
+    add_rib_bands(&mut p);
+    let part = |id: &str, edge: usize, from: f64, to: f64| SeamSide {
+        piece_id: id.into(),
+        edge,
+        from,
+        to,
+    };
+    p.seams.extend([
+        seam("hood-cb", ("hoodL", 1), ("hoodR", 3)),
+        seam("hood-top", ("hoodL", 2), ("hoodR", 2)),
+        // linke Hälfte von vorn nach hinten: Vorderteil Kante 4 rückwärts, Rücken Kante 5 rückwärts
+        Seam {
+            id: "hood-neck-l".into(),
+            a: vec![SeamSide::whole("hoodL", 0)],
+            b: vec![part("front", 4, 1.0, 0.0), part("back", 5, 1.0, 0.0)],
+            direction: SeamDirection::Same,
+        },
+        // rechte Hälfte von hinten nach vorn: Rücken Kante 4 rückwärts, Vorderteil Kante 5 rückwärts
+        Seam {
+            id: "hood-neck-r".into(),
+            a: vec![SeamSide::whole("hoodR", 0)],
+            b: vec![part("back", 4, 1.0, 0.0), part("front", 5, 1.0, 0.0)],
+            direction: SeamDirection::Same,
+        },
+    ]);
+    for pc in &mut p.pieces {
+        if !pc.id.contains("band") {
+            pc.fabric_id = "french-terry".into();
+        }
+    }
+    p
+}
+
+const SLEEVE_OFFSET: f64 = -370.0;
+/// Saumhöhe des Hoodie-Rumpfs im Schnitt (mm über dem T-Shirt-Saum)
+const BODY_HEM: f64 = 110.0;
+
+/// Doppelt gelegter Rippstrick für Bündchen und Saumbund: doppelte Masse, Dicke
+/// und Zugsteifigkeit, deutlich biegesteifer als eine Lage.
+fn double_rib(p: &Project) -> Option<Fabric> {
+    let mut f = p.fabric("rib")?.clone();
+    f.id = "rib-doppelt".into();
+    f.name = "Rippstrick doppelt gelegt".into();
+    f.density *= 2.0;
+    f.stretch_warp *= 2.0;
+    f.stretch_weft *= 2.0;
+    f.shear *= 2.0;
+    // zwei lose aufeinanderliegende Lagen: etwa dreifache Biegesteifigkeit
+    f.bend_warp *= 3.0;
+    f.bend_weft *= 3.0;
+    f.thickness *= 2.0;
+    Some(f)
+}
+
+/// Ärmelbündchen und Saumbund aus Rippstrick, angenäht. Die Bündchen sind enger
+/// als der Ärmelsaum bzw. der Rumpf, der Sweat wird beim Annähen eingehalten und
+/// kräuselt sich an der Naht wie beim echten Kapuzenpullover.
+///
+/// Kanten eines Bunds: 0 untere Bruchkante, 1 rechte Seite, 2 obere Kante
+/// (angenäht), 3 linke Seite.
+fn add_rib_bands(p: &mut Project) {
+    if let Some(f) = double_rib(p) {
+        p.fabrics.retain(|x| x.id != f.id);
+        p.fabrics.push(f);
+    }
+    let band = |id: &str, name: &str, half: f64, h: f64, slot, offset, sheet| {
+        let mut b = piece(
+            id,
+            name,
+            vec![
+                Op::corner(-half, -h),
+                Op::corner(half, -h),
+                Op::corner(half, 0.0),
+                Op::corner(-half, 0.0),
+            ],
+            slot,
+            offset,
+            sheet,
+        );
+        b.fabric_id = "rib-doppelt".into();
+        b
+    };
+    // Handgelenk etwa 16 cm, Bündchen 18 cm Umfang, 7 cm hoch
+    let off = [0.0, SLEEVE_OFFSET];
+    let hem = [0.0, -600.0 + BODY_HEM];
+    p.pieces.extend([
+        band(
+            "cuffbandL",
+            "Bündchen links",
+            90.0,
+            70.0,
+            PlacementSlot::ArmLeft,
+            off,
+            [-850.0, -380.0],
+        ),
+        band(
+            "cuffbandR",
+            "Bündchen rechts",
+            90.0,
+            70.0,
+            PlacementSlot::ArmRight,
+            off,
+            [850.0, -380.0],
+        ),
+        // Saumbund: 92 cm Umfang (Rumpf 108 cm), 7 cm hoch
+        band(
+            "frontband",
+            "Saumbund vorn",
+            230.0,
+            70.0,
+            PlacementSlot::Front,
+            hem,
+            [-320.0, -500.0],
+        ),
+        band(
+            "backband",
+            "Saumbund hinten",
+            230.0,
+            70.0,
+            PlacementSlot::Back,
+            hem,
+            [320.0, -500.0],
+        ),
+    ]);
+    p.seams.extend([
+        seam("cuff-l", ("sleeveL", 0), ("cuffbandL", 2)),
+        seam("cuff-l-side", ("cuffbandL", 1), ("cuffbandL", 3)),
+        seam("cuff-r", ("sleeveR", 0), ("cuffbandR", 2)),
+        seam("cuff-r-side", ("cuffbandR", 1), ("cuffbandR", 3)),
+        seam("band-front", ("front", 0), ("frontband", 2)),
+        seam("band-back", ("back", 0), ("backband", 2)),
+        seam("band-side-l", ("frontband", 1), ("backband", 3)),
+        seam("band-side-r", ("frontband", 3), ("backband", 1)),
+    ]);
+}
+
+/// Jeans aus Denim, Größe 38: Bundweite 83 cm (mittlere Leibhöhe), Oberschenkel 59 cm, Knie 40 cm,
+/// Saum 35 cm, Schrittlänge 63 cm. Je Bein Vorder- und Hinterhose, vorn
+/// eingeschnittene Taschen, hinten aufgesetzte Taschen, angenähter Bund aus vier
+/// Teilen mit Knopf, Kappnähte und Ziernähte in Kupfergarn.
+///
+/// Die Öffnung der Vordertasche ist eine Innenlinie der Vorderhose mit doppelter
+/// Ziernaht. Ein aufgelegter Taschenbeleg warf beim Anlegen Knitter, ein echter
+/// Beleg unter einer ausgeschnittenen Vorderhose blieb nicht zuverlässig innen.
+///
+/// Kanten der linken Vorderhose: 0 Saum, 1 Seitennaht unten, 2 Seitennaht oben,
+/// 3 Bund, 4 vordere Mitte, 5 Schrittrundung, 6 Innennaht. Linke Hinterhose:
+/// 0 Saum, 1 Innennaht, 2 Schrittrundung, 3 hintere Mitte, 4 Bund, 5 Seitennaht
+/// oben, 6 Seitennaht unten. Bundteile: 0 unten (angenäht), 1 rechts, 2 oben,
+/// 3 links. Die rechten Teile
+/// sind gespiegelt; Kante `k` links ist dort Kante `(n - k) mod n` bei `n` Kanten.
+pub fn trousers_project() -> Project {
+    const HEM: f64 = 90.0;
+    let front_l = vec![
+        Op::corner(-75.0, HEM).with_in([-8.0, 250.0]),
+        Op::corner(85.0, HEM).with_out([8.0, 250.0]),
+        Op::corner(118.0, 820.0).with_in([0.0, -300.0]),
+        Op::corner(112.0, 1000.0),
+        Op::corner(-85.0, 995.0),
+        Op::corner(-95.0, 800.0).with_out([0.0, -45.0]),
+        Op::corner(-140.0, 720.0)
+            .with_in([28.0, 8.0])
+            .with_out([40.0, -200.0]),
+    ];
+    let back_l = vec![
+        Op::corner(-95.0, HEM).with_in([-10.0, 250.0]),
+        Op::corner(90.0, HEM).with_out([8.0, 250.0]),
+        Op::corner(215.0, 720.0).with_in([-50.0, -200.0]),
+        Op::corner(120.0, 830.0).with_in([20.0, -55.0]),
+        // hintere Mitte oben 5 mm eingezogen und nur 8 mm höher als die Seite:
+        // im Hohlkreuz fehlt sonst der Körper unter dem Stoff und der Bund knickt
+        Op::corner(95.0, 1008.0),
+        Op::corner(-118.0, 1000.0),
+        Op::corner(-140.0, 820.0)
+            .with_in([-12.0, 80.0])
+            .with_out([2.0, -300.0]),
+    ];
+    // Taschenöffnung in Koordinaten der Vorderhose: von der Seitennaht 12 cm unter
+    // dem Bund im Bogen zur Bundnaht, 9 cm von der Seite
+    let opening: Vec<[f64; 2]> = {
+        let c = [[116.0, 880.0], [88.0, 905.0], [66.0, 975.0], [24.0, 997.0]];
+        (0..=12)
+            .map(|k| {
+                let t = k as f64 / 12.0;
+                let u = 1.0 - t;
+                let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                let x: f64 = (0..4).map(|j| w[j] * c[j][0]).sum();
+                let y: f64 = (0..4).map(|j| w[j] * c[j][1]).sum();
+                [(x * 10.0).round() / 10.0, (y * 10.0).round() / 10.0]
+            })
+            .collect()
+    };
+    let rect = |x0: f64, x1: f64, y0: f64, h: f64| {
+        vec![
+            Op::corner(x0, y0),
+            Op::corner(x1, y0),
+            Op::corner(x1, y0 + h),
+            Op::corner(x0, y0 + h),
+        ]
+    };
+    const BAND: f64 = 40.0;
+    let band_f = rect(-85.0, 112.0, 1000.0, BAND);
+    // folgt der schrägen hinteren Bundkante, sonst treffen sich die Bundhälften
+    // in der hinteren Mitte im Knick
+    let band_b = vec![
+        Op::corner(-118.0, 1000.0),
+        Op::corner(95.0, 1008.0),
+        Op::corner(95.0, 1008.0 + BAND),
+        Op::corner(-118.0, 1000.0 + BAND),
+    ];
+    let pocket_l = vec![
+        Op::corner(-70.0, 795.0),
+        Op::corner(0.0, 775.0),
+        Op::corner(70.0, 795.0),
+        Op::corner(70.0, 935.0),
+        Op::corner(-70.0, 935.0),
+    ];
+    let mirrored = |o: &[OutlinePoint]| {
+        let mut m = mirror_outline(o);
+        m.rotate_left(o.len() - 2);
+        m
+    };
+    // Kante der rechten Seite zur Kante `k` links
+    let r = |n: usize, k: usize| (n - k) % n;
+    // Schritt etwas unter der Körperhöhe des Schritts, Bund an der Taille
+    let offset = [0.0, -837.0];
+    use PlacementSlot as S;
+    let parts: [(&str, &str, &Vec<OutlinePoint>, S, S, f64); 5] = [
+        (
+            "front",
+            "Vorderhose",
+            &front_l,
+            S::LegLeftFront,
+            S::LegRightFront,
+            260.0,
+        ),
+        (
+            "back",
+            "Hinterhose",
+            &back_l,
+            S::LegLeftBack,
+            S::LegRightBack,
+            760.0,
+        ),
+        (
+            "bandF",
+            "Bund vorn",
+            &band_f,
+            S::LegLeftFront,
+            S::LegRightFront,
+            1050.0,
+        ),
+        (
+            "bandB",
+            "Bund hinten",
+            &band_b,
+            S::LegLeftBack,
+            S::LegRightBack,
+            1300.0,
+        ),
+        (
+            "pocket",
+            "Gesäßtasche",
+            &pocket_l,
+            S::LegLeftBack,
+            S::LegRightBack,
+            1550.0,
+        ),
+    ];
+    let mut pieces = Vec::new();
+    for (id, name, outline, left, right, x) in parts {
+        for (side, word, slot, o, sx) in [
+            ("L", "links", left, (*outline).clone(), -x),
+            ("R", "rechts", right, mirrored(outline), x),
+        ] {
+            let mut pc = piece(
+                &format!("{id}{side}"),
+                &format!("{name} {word}"),
+                o,
+                slot,
+                offset,
+                [sx, 0.0],
+            );
+            pc.fabric_id = "denim".into();
+            if id == "front" {
+                let sign = if side == "L" { 1.0 } else { -1.0 };
+                pc.internal_lines.push(InternalLine {
+                    id: "tasche".into(),
+                    points: opening.iter().map(|q| [sign * q[0], q[1]]).collect(),
+                    fold_angle: 180.0,
+                });
+            }
+            if id == "pocket" {
+                // aufgesetzt, angeheftet
+                pc.layer = 1;
+                pc.placement.distance = 4.0;
+            }
+            pieces.push(pc);
+        }
+    }
+    let seams = vec![
+        seam("innen-l", ("frontL", 6), ("backL", 1)),
+        seam("seite-unten-l", ("frontL", 1), ("backL", 6)),
+        seam("seite-oben-l", ("frontL", 2), ("backL", 5)),
+        seam("innen-r", ("frontR", r(7, 6)), ("backR", r(7, 1))),
+        seam("seite-unten-r", ("frontR", r(7, 1)), ("backR", r(7, 6))),
+        seam("seite-oben-r", ("frontR", r(7, 2)), ("backR", r(7, 5))),
+        seam("vorn-mitte", ("frontL", 4), ("frontR", r(7, 4))),
+        seam("vorn-schritt", ("frontL", 5), ("frontR", r(7, 5))),
+        seam("hinten-mitte", ("backL", 3), ("backR", r(7, 3))),
+        seam("hinten-schritt", ("backL", 2), ("backR", r(7, 2))),
+        // Bund
+        seam("bund-vorn-l", ("frontL", 3), ("bandFL", 0)),
+        seam("bund-vorn-r", ("frontR", r(7, 3)), ("bandFR", 0)),
+        seam("bund-hinten-l", ("backL", 4), ("bandBL", 0)),
+        seam("bund-hinten-r", ("backR", r(7, 4)), ("bandBR", 0)),
+        seam("bund-seite-l", ("bandFL", 1), ("bandBL", 3)),
+        seam("bund-seite-r", ("bandFR", 3), ("bandBR", 1)),
+        seam("bund-vorn", ("bandFL", 3), ("bandFR", 1)),
+        seam("bund-hinten", ("bandBL", 1), ("bandBR", 3)),
+    ];
+    let mut trims = crate::trims::Trims::default();
+    let r1 = |v: f64| (v * 10.0).round() / 10.0;
+    let mut tack = |id: String, a: &str, b: &str, q: [f64; 2]| {
+        let q = [r1(q[0]), r1(q[1])];
+        trims.tacks.push(crate::trims::Tack::new(&id, a, q, b, q));
+    };
+    for (side, sign) in [("L", 1.0), ("R", -1.0)] {
+        let at = |x: f64, y: f64| [sign * x, y];
+        // Gesäßtaschen ringsum angeheftet, oben offen
+        let (pocket, back) = (format!("pocket{side}"), format!("back{side}"));
+        let mut spots = Vec::new();
+        for k in 0..=6 {
+            let x = -64.0 + 64.0 * k as f64 / 3.0;
+            spots.push(at(x, 804.0 - 20.0 * (1.0 - x.abs() / 64.0)));
+        }
+        for k in 1..=4 {
+            let y = 795.0 + 33.0 * k as f64;
+            spots.push(at(-64.0, y));
+            spots.push(at(64.0, y));
+        }
+        for (n, q) in spots.into_iter().enumerate() {
+            tack(format!("gesaess{side}{n}"), &pocket, &back, q);
+        }
+    }
+    // Ziernähte in Kupfergarn
+    const COPPER: crate::trims::Rgb = [196, 132, 58];
+    let mut line_stitches = Vec::new();
+    let mut stitch = |id: &str, piece: &str, edge: usize, inset: f64, rows: u32| {
+        let mut t = crate::trims::Topstitch::new(id, SeamSide::whole(piece, edge));
+        t.inset = inset;
+        t.rows = rows;
+        t.row_gap = 6.0;
+        t.stitch_length = 3.2;
+        t.thread = 0.9;
+        t.color = COPPER;
+        trims.topstitches.push(t);
+    };
+    for s in ["L", "R"] {
+        // Kantennummer auf dieser Seite bei n Kanten
+        let e = |n: usize, k: usize| if s == "L" { k } else { (n - k) % n };
+        let (front, back, pocket) = (
+            format!("front{s}"),
+            format!("back{s}"),
+            format!("pocket{s}"),
+        );
+        stitch(&format!("saum-v{s}"), &front, 0, 14.0, 1);
+        stitch(&format!("saum-h{s}"), &back, 0, 14.0, 1);
+        // Kappnaht innen, Schritt hinten und hintere Mitte
+        stitch(&format!("innen{s}"), &front, e(7, 6), 3.0, 2);
+        stitch(&format!("schritt-h{s}"), &back, e(7, 2), 3.0, 2);
+        stitch(&format!("mitte-h{s}"), &back, e(7, 3), 3.0, 2);
+        // Taschenöffnung: zwei Reihen auf der Vorderhose (links der Laufrichtung
+        // von der Seite zum Bund; rechts gespiegelt)
+        let mut t =
+            crate::trims::Topstitch::new(&format!("tasche-v{s}"), SeamSide::whole(&front, e(7, 2)));
+        t.line = Some("tasche".into());
+        t.inset = if s == "L" { 3.0 } else { -3.0 };
+        t.rows = 2;
+        t.row_gap = 6.0;
+        t.stitch_length = 3.2;
+        t.thread = 0.9;
+        t.color = COPPER;
+        line_stitches.push(t);
+        for k in [0, 1, 2, 4] {
+            stitch(&format!("gesaess{s}{k}"), &pocket, e(5, k), 2.0, 2);
+        }
+        stitch(&format!("gesaess-oben{s}"), &pocket, e(5, 3), 12.0, 2);
+        for band in [format!("bandF{s}"), format!("bandB{s}")] {
+            stitch(&format!("{band}-unten"), &band, e(4, 0), 2.0, 1);
+            stitch(&format!("{band}-oben"), &band, e(4, 2), 2.0, 1);
+        }
+    }
+    // Schlitz vorn (auf der linken Vorderhose) und Jeansknopf am Bund
+    stitch("schlitz", "frontL", 4, 32.0, 2);
+    trims.topstitches.extend(line_stitches);
+    let mut b = crate::trims::Button::new("jeansknopf", "bandFL", [-70.0, 1000.0 + BAND / 2.0]);
+    b.style = crate::trims::ButtonStyle::Snap;
+    b.diameter = 17.0;
+    b.thickness = 4.0;
+    b.color = [150, 140, 120];
+    b.weight = 3.0;
+    trims.buttons.push(b);
+    Project {
+        name: "Hose".into(),
+        pieces,
+        seams,
+        trims,
+        grading: None,
+        ..tshirt_project()
+    }
 }

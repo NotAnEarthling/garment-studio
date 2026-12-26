@@ -7,7 +7,8 @@ use egui::Ui;
 use glam::Vec3;
 use gs_model::design::suggested_placement;
 use gs_model::presets::{
-    gathered_skirt_project, jacket_project, shirt_project, skirt_project, tshirt_project,
+    gathered_skirt_project, hoodie_project, jacket_project, shirt_project, skirt_project,
+    trousers_project, tshirt_project,
 };
 use gs_model::{Command, Design, Print, Project};
 use gs_render::mockup::{SIZES, VIEWS, frame_camera, turntable};
@@ -22,12 +23,14 @@ const LIVE_PX_PER_MM: f32 = 2.0;
 const EXPORT_PX_PER_MM: f32 = 4.0;
 
 /// Fertige Vorlagen für den schnellen Entwurf.
-pub const TEMPLATES: [(&str, fn() -> Project); 5] = [
+pub const TEMPLATES: [(&str, fn() -> Project); 7] = [
     ("T-Shirt", tshirt_project),
     ("Hemd", shirt_project),
     ("Jacke", jacket_project),
     ("Rock", skirt_project),
     ("Kräuselrock", gathered_skirt_project),
+    ("Hoodie", hoodie_project),
+    ("Hose", trousers_project),
 ];
 
 /// Was ausgegeben wird: aktuelle Ansicht, eine feste Ansicht oder alle vier.
@@ -108,7 +111,7 @@ impl Default for EasyDesign {
 fn sim_id(app: &GarmentApp) -> Option<usize> {
     app.sim
         .as_ref()
-        .map(|s| s.prep.setup.particles.as_ptr() as usize)
+        .map(|s| s.prep.setup.particles.as_ptr() as usize ^ (s.torn_settled << 40))
 }
 
 impl EasyDesign {
@@ -155,7 +158,14 @@ impl EasyDesign {
         let Some(sim) = app.sim.as_mut() else {
             return;
         };
-        if design.is_empty() {
+        // Distressing braucht die Oberfläche auch ohne Entwurf (Fäden, Löcher, Ausbleichen)
+        let distressed = sim
+            .built_from
+            .pieces
+            .iter()
+            .any(|p| !p.distresses.is_empty())
+            || sim.torn.iter().any(|&t| t);
+        if design.is_empty() && !distressed {
             sim.cloth
                 .set_surface(&renderer, &ctx.device, &ctx.queue, None);
             app.easy.bake = None;
@@ -178,7 +188,7 @@ impl EasyDesign {
             app.easy.errors = errs;
         }
         let max = ctx.device.limits().max_texture_dimension_2d.min(8192);
-        let bake = bake_surface(
+        let mut bake = bake_surface(
             &project,
             &sim.prep.mesh,
             &app.easy.images,
@@ -189,6 +199,7 @@ impl EasyDesign {
             px_per_mm,
             max,
         );
+        gs_render::paint_torn(&mut bake, &project, &sim.prep.mesh, &sim.torn);
         sim.cloth
             .set_surface(&renderer, &ctx.device, &ctx.queue, Some(&bake));
         app.easy.bake = Some(std::sync::Arc::new(bake));
@@ -791,10 +802,10 @@ impl EasyDesign {
             };
             let mut project = sim.built_from.clone();
             project.design = app.history.present().design.clone();
-            let trims = gs_mesh::build_trim_mesh(&sim.built_from, &sim.prep.mesh);
+            let trims = gs_mesh::build_display_trim_mesh(&sim.built_from, &sim.prep.mesh);
             let pt = gs_render::pathtrace::garment_scene(
                 &project,
-                &sim.prep.mesh,
+                &sim.export_mesh(),
                 &x,
                 app.easy.bake.as_deref(),
                 Some(&trims),

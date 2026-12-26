@@ -131,7 +131,7 @@ impl Importer for Zweiteiler {
     fn load(&self, _: &Path, _: &[u8], part: u32) -> Result<Asset, LibraryError> {
         Ok(match part {
             0 => Asset::Template(Box::new(gs_model::presets::empty_project())),
-            _ => Asset::Fabric(gs_model::presets::fabrics()[0].clone()),
+            _ => Asset::Fabric(Box::new(gs_model::presets::fabrics()[0].clone())),
         })
     }
 }

@@ -173,6 +173,7 @@ impl KnitSwatch {
             damping: 0.2,
             friction: 0.5,
             thickness: round((2.0 * self.yarn_mm * thick_factor).max(1.5)),
+            tear_strain: None,
         };
         KnitResult {
             tex,
